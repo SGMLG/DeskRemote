@@ -1,4 +1,8 @@
 # DeskRemote 1-Click Local Build Script
+param(
+    [switch]$NoUpx
+)
+
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
@@ -42,15 +46,68 @@ if (Test-Path $localFfmpeg) {
 
 # 3. Compile DeskRemote.exe
 Write-Host ">>> [3/4] Compiling DeskRemote.exe..." -ForegroundColor Cyan
+$manifestSource = Join-Path $PSScriptRoot "DeskRemote.exe.manifest"
+$rsrcExe = Join-Path $env:USERPROFILE "go\bin\rsrc.exe"
+if (-not (Test-Path $rsrcExe)) {
+    $rsrcCmd = Get-Command rsrc.exe -ErrorAction SilentlyContinue
+    if ($rsrcCmd) { $rsrcExe = $rsrcCmd.Source }
+}
+if ((Test-Path $rsrcExe) -and (Test-Path $manifestSource)) {
+    Write-Host ">>> Embedding manifest into rsrc.syso..." -ForegroundColor Cyan
+    & $rsrcExe -manifest $manifestSource -arch amd64 -o (Join-Path $PSScriptRoot "rsrc.syso")
+}
 go build -ldflags "-H=windowsgui -s -w" -o "$DistDir\DeskRemote.exe" .
+# Clean up rsrc.syso so that unit tests can run without elevation prompt
+Remove-Item (Join-Path $PSScriptRoot "rsrc.syso") -Force -ErrorAction SilentlyContinue
+# Clean up loose manifest in dist to avoid ERROR_NOT_SUPPORTED (50)
+$distManifest = Join-Path $DistDir "DeskRemote.exe.manifest"
+if (Test-Path $distManifest) {
+    Remove-Item -Force $distManifest
+}
 
-# 4. Release ZIP
-Write-Host ">>> [4/4] Creating Release ZIP..." -ForegroundColor Cyan
+# 4. Optional UPX Compression for Ultra-Light Distribution
+if (-not $NoUpx) {
+    Write-Host ">>> [4/5] Compressing binaries with UPX (-9)..." -ForegroundColor Cyan
+    $upxCmd = Get-Command upx.exe -ErrorAction SilentlyContinue
+    $upxExe = $null
+    if ($upxCmd) {
+        $upxExe = $upxCmd.Source
+    } else {
+        $upxDir = "$env:TEMP\upx_build_tool"
+        $cachedUpx = Get-ChildItem -Path $upxDir -Filter "upx.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cachedUpx) {
+            $upxExe = $cachedUpx.FullName
+        } else {
+            Write-Host ">>> Downloading portable UPX 5.0.0..." -ForegroundColor Cyan
+            $upxZip = "$env:TEMP\upx_temp.zip"
+            Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v5.0.0/upx-5.0.0-win64.zip" -OutFile $upxZip
+            Expand-Archive -Path $upxZip -DestinationPath $upxDir -Force
+            Remove-Item $upxZip -Force -ErrorAction SilentlyContinue
+            $upxExe = (Get-ChildItem -Path $upxDir -Filter "upx.exe" -Recurse).FullName
+        }
+    }
+
+    if ($upxExe -and (Test-Path $upxExe)) {
+        foreach ($bin in @("DeskRemote.exe", "cloudflared.exe", "ffmpeg.exe")) {
+            $binPath = Join-Path $DistDir $bin
+            if (Test-Path $binPath) {
+                Write-Host ">>> Packing $bin with UPX..." -ForegroundColor Cyan
+                & $upxExe -9 $binPath
+            }
+        }
+    } else {
+        Write-Host ">>> UPX not found, skipping compression step." -ForegroundColor Yellow
+    }
+}
+
+# 5. Release ZIP
+Write-Host ">>> [5/5] Creating Release ZIP..." -ForegroundColor Cyan
 $version = Get-Content (Join-Path $PSScriptRoot "VERSION") -ErrorAction SilentlyContinue
-if (-not $version) { $version = "1.3.0" }
+if (-not $version) { $version = "1.4.0" }
 $zipName = "DeskRemote-v$version-Windows-x64.zip"
 $zipPath = Join-Path $PSScriptRoot $zipName
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 Compress-Archive -Path "$DistDir\*" -DestinationPath $zipPath -Force
 
 Write-Host ">>> Build successful! Created $zipName" -ForegroundColor Green
+

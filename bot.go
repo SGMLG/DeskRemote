@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -59,6 +60,7 @@ type TelegramBot struct {
 	pin           string
 	startTime     time.Time
 	currentURL    string
+	currentLANURL string
 	urlMu         sync.RWMutex
 	client        *http.Client
 	ctx           context.Context
@@ -97,10 +99,13 @@ func (b *TelegramBot) Stop() {
 	}
 }
 
-// SetURL updates current active Cloudflare tunnel URL.
-func (b *TelegramBot) SetURL(url string) {
+// SetURL updates current active Cloudflare tunnel URL and optional LAN URL.
+func (b *TelegramBot) SetURL(url string, lanURL ...string) {
 	b.urlMu.Lock()
 	b.currentURL = url
+	if len(lanURL) > 0 && lanURL[0] != "" {
+		b.currentLANURL = lanURL[0]
+	}
 	b.urlMu.Unlock()
 }
 
@@ -111,19 +116,31 @@ func (b *TelegramBot) GetURL() string {
 	return b.currentURL
 }
 
+// GetLANURL returns current active LAN URL.
+func (b *TelegramBot) GetLANURL() string {
+	b.urlMu.RLock()
+	defer b.urlMu.RUnlock()
+	return b.currentLANURL
+}
+
 // NotifyTunnelReady sends automatic notification with fresh link and PIN to the owner.
-func (b *TelegramBot) NotifyTunnelReady(url string, pin string) {
-	b.SetURL(url)
+func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string) {
+	b.SetURL(url, lanURL)
 	if b.allowedChatID == 0 {
 		return
 	}
 
+	lanLine := ""
+	if lanURL != "" {
+		lanLine = fmt.Sprintf("\n🏠 <b>LAN (Wi-Fi 1-2 ms):</b> %s", html.EscapeString(lanURL))
+	}
+
 	msg := fmt.Sprintf(
 		"🟢 <b>DeskRemote готов к подключению!</b>\n\n"+
-			"🔗 <b>Ссылка:</b> %s\n"+
+			"🔗 <b>Ссылка:</b> %s%s\n"+
 			"🔑 <b>PIN-код:</b> <code>%s</code>\n"+
 			"⏱ <i>Сервер запущен и транслирует экран в реальном времени.</i>",
-		url, pin,
+		html.EscapeString(url), lanLine, html.EscapeString(pin),
 	)
 
 	_ = b.sendMessage(b.allowedChatID, msg, b.mainKeyboard())
@@ -223,7 +240,12 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 	}
 
 	// Security: Whitelist Check
-	if b.allowedChatID != 0 && chatID != b.allowedChatID {
+	if b.allowedChatID == 0 {
+		logToFile(fmt.Sprintf("[TelegramBot] Отклонено сообщение от ChatID: %d. Бот не привязан к владельцу.", chatID))
+		_ = b.sendMessage(chatID, "⛔ <b>Бот не настроен.</b>\nЗапустите сервер с флагом -tg-chat <ID>.", nil)
+		return
+	}
+	if chatID != b.allowedChatID {
 		logToFile(fmt.Sprintf("[TelegramBot] Отклонено неавторизованное сообщение от ChatID: %d (@%s)", chatID, fromUser))
 		_ = b.sendMessage(chatID, "⛔ <b>Доступ запрещен.</b>\nЭтот бот привязан к личному ПК владельца DeskRemote.", nil)
 		return
@@ -240,27 +262,31 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 
 	case "/link", "🔗 ссылка":
 		url := b.GetURL()
-		if url == "" {
-			_ = b.sendMessage(chatID, "⏳ Туннель Cloudflare инициализируется, подождите пару секунд...", b.mainKeyboard())
+		lanURL := b.GetLANURL()
+		if url == "" && lanURL == "" {
+			_ = b.sendMessage(chatID, "⏳ Туннель и сеть инициализируются, подождите пару секунд...", b.mainKeyboard())
 			return
 		}
-		reply := fmt.Sprintf(
-			"🔗 <b>Актуальная ссылка DeskRemote:</b>\n%s\n\n"+
-				"🔑 <b>PIN-код:</b> <code>%s</code>",
-			url, b.pin,
-		)
+		reply := "🔗 <b>Актуальные ссылки DeskRemote:</b>\n"
+		if url != "" {
+			reply += fmt.Sprintf("🌐 <b>Туннель:</b> %s\n", html.EscapeString(url))
+		}
+		if lanURL != "" {
+			reply += fmt.Sprintf("🏠 <b>LAN (Wi-Fi 1-2 ms):</b> %s\n", html.EscapeString(lanURL))
+		}
+		reply += fmt.Sprintf("\n🔑 <b>PIN-код:</b> <code>%s</code>", html.EscapeString(b.pin))
 		_ = b.sendMessage(chatID, reply, b.mainKeyboard())
 
 	case "/screen", "📸 скриншот":
 		_ = b.sendMessage(chatID, "📸 <i>Делаю снимок экрана...</i>", nil)
 		imgData, err := captureScreenshotJPEG()
 		if err != nil {
-			_ = b.sendMessage(chatID, fmt.Sprintf("❌ Ошибка захвата экрана: %v\n<i>(Возможно, экран Windows заблокирован)</i>", err), b.mainKeyboard())
+			_ = b.sendMessage(chatID, fmt.Sprintf("❌ Ошибка захвата экрана: %s\n<i>(Возможно, экран Windows заблокирован)</i>", html.EscapeString(err.Error())), b.mainKeyboard())
 			return
 		}
 		caption := fmt.Sprintf("🖥 Снимок экрана (%s)", time.Now().Format("15:04:05"))
 		if err := b.sendPhoto(chatID, imgData, caption); err != nil {
-			_ = b.sendMessage(chatID, fmt.Sprintf("❌ Ошибка отправки фото в Telegram: %v", err), b.mainKeyboard())
+			_ = b.sendMessage(chatID, fmt.Sprintf("❌ Ошибка отправки фото в Telegram: %s", html.EscapeString(err.Error())), b.mainKeyboard())
 		}
 
 	case "/status", "📊 статус":
@@ -271,13 +297,18 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 		runtime.ReadMemStats(&m)
 		memUsageMB := float64(m.Alloc) / 1024 / 1024
 
+		lanLine := ""
+		if lan := b.GetLANURL(); lan != "" {
+			lanLine = fmt.Sprintf("\n🏠 <b>LAN:</b> %s", html.EscapeString(lan))
+		}
+
 		statusMsg := fmt.Sprintf(
 			"📊 <b>Статус сервера DeskRemote</b>\n\n"+
 				"⏱ <b>Время работы:</b> %s\n"+
 				"👥 <b>Активных клиентов WebRTC:</b> %d\n"+
 				"🧠 <b>Память (RAM):</b> %.1f МБ\n"+
-				"🔗 <b>Туннель:</b> %s",
-			uptime, activeClients, memUsageMB, b.GetURL(),
+				"🔗 <b>Туннель:</b> %s%s",
+			uptime, activeClients, memUsageMB, html.EscapeString(b.GetURL()), lanLine,
 		)
 		_ = b.sendMessage(chatID, statusMsg, b.mainKeyboard())
 

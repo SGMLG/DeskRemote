@@ -18,6 +18,10 @@ dist/
 # Logs and Test Outputs
 *.log
 tests/*.png
+test_*.*
+*.h264
+check_live.py
+start_interactive.ps1
 
 # OS & Editor
 .DS_Store

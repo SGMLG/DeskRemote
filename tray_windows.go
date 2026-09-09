@@ -36,6 +36,8 @@ var (
 	procCloseClipboard   = user32.NewProc("CloseClipboard")
 	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
 	procSetClipboardData = user32.NewProc("SetClipboardData")
+	procChangeWindowMessageFilter   = user32.NewProc("ChangeWindowMessageFilter")
+	procChangeWindowMessageFilterEx = user32.NewProc("ChangeWindowMessageFilterEx")
 	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
 	procGlobalLock       = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
@@ -67,6 +69,8 @@ const (
 	CMD_OPEN_BROWSER   = 1002
 	CMD_AUTOSTART      = 1003
 	CMD_EXIT           = 1004
+	CMD_COPY_LAN_URL   = 1005
+	CMD_OPEN_LAN       = 1006
 
 	CF_UNICODETEXT = 13
 	GMEM_MOVEABLE  = 0x0002
@@ -122,6 +126,7 @@ type NOTIFYICONDATAW struct {
 var (
 	trayMu         sync.Mutex
 	currentURL     string
+	currentLANURL  string
 	trayHWnd       uintptr
 	onExitCallback func()
 )
@@ -169,7 +174,9 @@ func openBrowser(url string) {
 	if url == "" {
 		url = "http://localhost:8080"
 	}
-	_ = exec.Command("cmd", "/c", "start", "", url).Start()
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	_ = cmd.Start()
 }
 
 func showTrayMenu(hwnd uintptr) {
@@ -183,16 +190,29 @@ func showTrayMenu(hwnd uintptr) {
 	url := currentURL
 	trayMu.Unlock()
 
-	label := "Скопировать ссылку"
+	label := "Скопировать ссылку туннеля"
 	if url == "" {
-		label = "Ожидание туннеля (Localhost)"
+		label = "Ожидание туннеля (Cloudflare)"
 	}
 	pCopy, _ := syscall.UTF16PtrFromString(label)
 	procAppendMenuW.Call(hMenu, uintptr(MF_STRING), uintptr(CMD_COPY_URL), uintptr(unsafe.Pointer(pCopy)))
 
+	trayMu.Lock()
+	lan := currentLANURL
+	trayMu.Unlock()
+	if lan != "" {
+		lanLabel := fmt.Sprintf("Скопировать LAN (Wi-Fi): %s", lan)
+		pLAN, _ := syscall.UTF16PtrFromString(lanLabel)
+		procAppendMenuW.Call(hMenu, uintptr(MF_STRING), uintptr(CMD_COPY_LAN_URL), uintptr(unsafe.Pointer(pLAN)))
+	}
+
 	openLabel := "Открыть в браузере"
 	if url == "" {
-		openLabel = "Открыть в браузере (Localhost)"
+		if lan != "" {
+			openLabel = "Открыть в браузере (LAN)"
+		} else {
+			openLabel = "Открыть в браузере (Localhost)"
+		}
 	}
 	pOpen, _ := syscall.UTF16PtrFromString(openLabel)
 	procAppendMenuW.Call(hMenu, uintptr(MF_STRING), uintptr(CMD_OPEN_BROWSER), uintptr(unsafe.Pointer(pOpen)))
@@ -225,6 +245,9 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		} else if lParam == WM_LBUTTONDBLCLK {
 			trayMu.Lock()
 			url := currentURL
+			if url == "" {
+				url = currentLANURL
+			}
 			trayMu.Unlock()
 			openBrowser(url)
 		}
@@ -239,9 +262,21 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			} else {
 				copyToClipboard("http://localhost:8080")
 			}
+		case CMD_COPY_LAN_URL:
+			trayMu.Lock()
+			lan := currentLANURL
+			trayMu.Unlock()
+			if lan != "" {
+				copyToClipboard(lan)
+			} else {
+				copyToClipboard("http://localhost:8080")
+			}
 		case CMD_OPEN_BROWSER:
 			trayMu.Lock()
 			url := currentURL
+			if url == "" {
+				url = currentLANURL
+			}
 			trayMu.Unlock()
 			openBrowser(url)
 		case CMD_AUTOSTART:
@@ -278,6 +313,17 @@ func initTray(onExit func()) {
 	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	trayHWnd = hwnd
 
+	if procChangeWindowMessageFilter.Find() == nil {
+		// MSGFLT_ADD = 1: Allow Explorer (medium integrity) to send WM_TRAYICON and WM_COMMAND to elevated tray window
+		procChangeWindowMessageFilter.Call(uintptr(WM_TRAYICON), 1)
+		procChangeWindowMessageFilter.Call(uintptr(WM_COMMAND), 1)
+	}
+	if procChangeWindowMessageFilterEx.Find() == nil && hwnd != 0 {
+		// MSGFLT_ALLOW = 1
+		procChangeWindowMessageFilterEx.Call(hwnd, uintptr(WM_TRAYICON), 1, 0)
+		procChangeWindowMessageFilterEx.Call(hwnd, uintptr(WM_COMMAND), 1, 0)
+	}
+
 	var nid NOTIFYICONDATAW
 	nid.CbSize = uint32(unsafe.Sizeof(nid))
 	nid.HWnd = hwnd
@@ -302,12 +348,16 @@ func initTray(onExit func()) {
 	}
 }
 
-func notifyURLReady(url string) {
+func notifyURLReady(url string, lanURL ...string) {
 	trayMu.Lock()
 	currentURL = url
+	if len(lanURL) > 0 && lanURL[0] != "" {
+		currentLANURL = lanURL[0]
+	}
+	lan := currentLANURL
 	trayMu.Unlock()
 
-	logToFile(fmt.Sprintf("[Tray] Ссылка готова: %s", url))
+	logToFile(fmt.Sprintf("[Tray] Ссылки готовы: WAN=%s, LAN=%s", url, lan))
 	if trayHWnd == 0 {
 		return
 	}
@@ -319,6 +369,9 @@ func notifyURLReady(url string) {
 	nid.UFlags = NIF_TIP
 
 	tipStr := "DeskRemote: " + url
+	if lan != "" {
+		tipStr = fmt.Sprintf("DeskRemote: %s | LAN: %s", url, lan)
+	}
 	if len(tipStr) > 120 {
 		tipStr = tipStr[:120]
 	}

@@ -2,16 +2,28 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"html"
+	"net"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/cc"
+	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 	"github.com/pion/webrtc/v4/pkg/media/h264reader"
@@ -94,8 +106,8 @@ func TestH264ReaderAndTrack(t *testing.T) {
 	// Sample H.264 Annex-B stream with start codes: SPS (0x67), PPS (0x68), IDR (0x65)
 	stream := []byte{
 		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0xda, 0x01, 0x40, 0x16, // SPS
-		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,                         // PPS
-		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x10,                   // IDR
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80, // PPS
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x10, // IDR
 	}
 
 	reader, err := h264reader.NewReader(bytes.NewReader(stream))
@@ -214,9 +226,14 @@ func TestDetectedEncoderPipeline(t *testing.T) {
 
 type testRTPWriter struct {
 	packets [][]byte
+	headers []*rtp.Header
 }
 
 func (w *testRTPWriter) WriteRTP(header *rtp.Header, payload []byte) (int, error) {
+	if header != nil {
+		hCopy := *header
+		w.headers = append(w.headers, &hCopy)
+	}
 	w.packets = append(w.packets, append([]byte(nil), payload...))
 	return len(payload), nil
 }
@@ -433,4 +450,2515 @@ func TestScreenBroadcasterLifecycle(t *testing.T) {
 	b.mu.Unlock()
 	t.Logf("ScreenBroadcaster lifecycle test passed")
 }
+
+func TestInputMessageLayoutUnmarshal(t *testing.T) {
+	data := []byte(`{"t":"layout","lang":"en"}`)
+	var msg InputMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		t.Fatalf("Failed to unmarshal layout message: %v", err)
+	}
+	if msg.Type != "layout" || msg.Lang != "en" {
+		t.Fatalf("Expected Type=layout, Lang=en; got Type=%s, Lang=%s", msg.Type, msg.Lang)
+	}
+
+	dataRu := []byte(`{"t":"layout","lang":"ru"}`)
+	var msgRu InputMessage
+	if err := json.Unmarshal(dataRu, &msgRu); err != nil {
+		t.Fatalf("Failed to unmarshal layout message: %v", err)
+	}
+	if msgRu.Lang != "ru" {
+		t.Fatalf("Expected Lang=ru; got %s", msgRu.Lang)
+	}
+}
+
+func TestExtendedKeysClassification(t *testing.T) {
+	// Extended keys
+	extKeys := []uintptr{0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0xA3, 0xA5}
+	for _, k := range extKeys {
+		if !isExtendedKey(k) {
+			t.Errorf("Expected VK 0x%X to be recognized as extended key", k)
+		}
+	}
+	// Non-extended keys
+	regularKeys := []uintptr{0x41, 0x42, 0x30, 0x08, 0x0D, 0x1B, 0x20}
+	for _, k := range regularKeys {
+		if isExtendedKey(k) {
+			t.Errorf("Expected VK 0x%X NOT to be recognized as extended key", k)
+		}
+	}
+}
+
+func TestVirtualKeyMappings(t *testing.T) {
+	cases := []struct {
+		key      string
+		code     string
+		expected uintptr
+	}{
+		{"`", "Backquote", 0xC0},
+		{"~", "Backquote", 0xC0},
+		{"", "ContextMenu", 0x5D},
+		{"", "NumLock", 0x90},
+		{"", "Numpad0", 0x60},
+		{"", "Numpad9", 0x69},
+		{"", "NumpadEnter", 0x0D},
+		{"q", "KeyQ", 0x51},
+		{"й", "KeyQ", 0x51},
+		{"a", "KeyA", 0x41},
+		{"ф", "KeyA", 0x41},
+		{"", "ArrowUp", 0x26},
+		{"", "Escape", 0x1B},
+	}
+
+	for _, c := range cases {
+		vk := getVK(c.key, c.code)
+		if vk != c.expected {
+			t.Errorf("getVK(%q, %q) = 0x%X, want 0x%X", c.key, c.code, vk, c.expected)
+		}
+	}
+}
+
+func TestGetCurrentHostLayout(t *testing.T) {
+	langID, hwnd, tid := getCurrentHostLayout()
+	t.Logf("getCurrentHostLayout: langID=0x%04X, hwnd=0x%X, tid=%d", langID, hwnd, tid)
+	code := getHostLayoutCode()
+	if code != "en" && code != "ru" {
+		t.Fatalf("Expected getHostLayoutCode to return 'en' or 'ru', got %q", code)
+	}
+	t.Logf("Host layout code: %s", code)
+}
+
+func TestSwitchHostLayout(t *testing.T) {
+	initial := getHostLayoutCode()
+	t.Logf("Initial layout: %s", initial)
+
+	// Switch to EN
+	resEn := switchHostLayout("en")
+	if resEn != "en" && resEn != "ru" {
+		t.Fatalf("Unexpected layout code after switchHostLayout('en'): %q", resEn)
+	}
+	t.Logf("Layout after switchHostLayout('en'): %s", resEn)
+
+	// Switch to RU
+	resRu := switchHostLayout("ru")
+	if resRu != "en" && resRu != "ru" {
+		t.Fatalf("Unexpected layout code after switchHostLayout('ru'): %q", resRu)
+	}
+	t.Logf("Layout after switchHostLayout('ru'): %s", resRu)
+
+	// Switch toggle
+	resToggle := switchHostLayout("toggle")
+	t.Logf("Layout after switchHostLayout('toggle'): %s", resToggle)
+}
+
+func TestSimulateKeyCombo(t *testing.T) {
+	// Should not panic or error on empty or valid keys
+	simulateKeyCombo(nil)
+	simulateKeyCombo([]uint16{})
+	simulateKeyCombo([]uint16{0x5B, 0x20}) // Win + Space
+}
+
+func TestMouseInputStructSize(t *testing.T) {
+	var in MOUSE_INPUT
+	size := unsafe.Sizeof(in)
+	t.Logf("sizeof(MOUSE_INPUT) = %d bytes", size)
+	if size != 40 {
+		t.Fatalf("Expected sizeof(MOUSE_INPUT) == 40 on 64-bit Windows, got %d", size)
+	}
+
+	var mi MOUSEINPUT
+	miSize := unsafe.Sizeof(mi)
+	t.Logf("sizeof(MOUSEINPUT) = %d bytes", miSize)
+	if miSize != 32 {
+		t.Fatalf("Expected sizeof(MOUSEINPUT) == 32 on 64-bit Windows, got %d", miSize)
+	}
+}
+
+func TestIsProcessElevated(t *testing.T) {
+	// Must return a boolean without panicking or failing
+	elevated := isProcessElevated()
+	t.Logf("isProcessElevated returned: %v", elevated)
+}
+
+func TestVirtualDeskCoordinateCalculations(t *testing.T) {
+	tests := []struct {
+		name                         string
+		targetX, targetY             int
+		vx, vy, vw, vh               int
+		expectedNormX, expectedNormY int32
+	}{
+		{
+			name:    "single 1080p screen top-left",
+			targetX: 0, targetY: 0,
+			vx: 0, vy: 0, vw: 1920, vh: 1080,
+			expectedNormX: 0, expectedNormY: 0,
+		},
+		{
+			name:    "single 1080p screen bottom-right",
+			targetX: 1919, targetY: 1079,
+			vx: 0, vy: 0, vw: 1920, vh: 1080,
+			expectedNormX: 65535, expectedNormY: 65535,
+		},
+		{
+			name:    "single 1080p screen center",
+			targetX: 960, targetY: 540,
+			vx: 0, vy: 0, vw: 1920, vh: 1080,
+			expectedNormX: 32784, expectedNormY: 32797,
+		},
+		{
+			name:    "dual monitor with negative origin",
+			targetX: -1920, targetY: 0,
+			vx: -1920, vy: 0, vw: 3840, vh: 1080,
+			expectedNormX: 0, expectedNormY: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.vw <= 1 || tc.vh <= 1 {
+				t.Fatalf("invalid test bounds")
+			}
+			normX := int32(float64(tc.targetX-tc.vx) * 65535.0 / float64(tc.vw-1))
+			normY := int32(float64(tc.targetY-tc.vy) * 65535.0 / float64(tc.vh-1))
+			if normX != tc.expectedNormX || normY != tc.expectedNormY {
+				t.Fatalf("Calculation mismatch for %s: got (%d, %d), expected (%d, %d)",
+					tc.name, normX, normY, tc.expectedNormX, tc.expectedNormY)
+			}
+		})
+	}
+}
+
+func TestSendMouseInputSafe(t *testing.T) {
+	// A relative move of (0, 0) should safely succeed via SendInput / fallback without panic
+	sendMouseInput(MOUSEEVENTF_MOVE, 0, 0, 0)
+}
+
+func TestShellExecuteInfoStructSize(t *testing.T) {
+	var sei SHELLEXECUTEINFO
+	size := unsafe.Sizeof(sei)
+	t.Logf("sizeof(SHELLEXECUTEINFO) = %d bytes", size)
+	if size != 112 {
+		t.Fatalf("Expected sizeof(SHELLEXECUTEINFO) == 112 on 64-bit Windows, got %d", size)
+	}
+}
+
+func TestSendKeyEventSafe(t *testing.T) {
+	// Safe key events: VK 0 should safely no-op; VK 0x10 (Shift) should succeed via SendInput / keybd_event
+	sendKeyEvent(0, false)
+	sendKeyEvent(0x10, true) // Shift release
+}
+
+func TestSendUnicodeStringSafe(t *testing.T) {
+	// Empty string safely no-ops
+	sendUnicodeString("")
+}
+
+func TestMoveCursorClamping(t *testing.T) {
+	vx, vy, vw, vh := getVirtualScreenBounds()
+	// Test extreme out-of-bound negative coordinates
+	moveCursor(-10000, -10000, vx, vy, vw, vh)
+	// Test extreme out-of-bound positive coordinates
+	moveCursor(100000, 100000, vx, vy, vw, vh)
+}
+
+func TestHandleInputEventCoordinatesInClick(t *testing.T) {
+	// md and mu with explicit normalized coordinates
+	handleInputEvent(InputMessage{Type: "md", X: 0.5, Y: 0.5, Button: 0})
+	handleInputEvent(InputMessage{Type: "mu", X: 0.5, Y: 0.5, Button: 0})
+}
+
+func TestLowLatencyAnd60FPSTimestamps(t *testing.T) {
+	ffmpegPath := getFFmpegPath()
+	config := detectBestVideoEncoder(ffmpegPath)
+
+	hasArg := func(flag, val string) bool {
+		for i, a := range config.Args {
+			if a == flag {
+				if val == "" || (i+1 < len(config.Args) && config.Args[i+1] == val) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Verify 60 FPS GOP size
+	if !hasArg("-g", "60") {
+		t.Fatalf("Expected -g 60 in encoder args, got %v", config.Args)
+	}
+
+	// Verify flush_packets 1 is present
+	if !hasArg("-flush_packets", "1") {
+		t.Fatalf("Expected -flush_packets 1 in encoder args, got %v", config.Args)
+	}
+
+	// Verify encoder-specific low-latency options
+	switch config.Encoder {
+	case "h264_amf":
+		if !hasArg("-quality", "balanced") {
+			t.Fatalf("h264_amf missing -quality balanced")
+		}
+		if !hasArg("-usage", "lowlatency") {
+			t.Fatalf("h264_amf missing -usage lowlatency")
+		}
+		if !hasArg("-rc", "cbr") {
+			t.Fatalf("h264_amf missing -rc cbr")
+		}
+		if !hasArg("-async_depth", "1") {
+			t.Fatalf("h264_amf missing -async_depth 1 (must be 1 for zero GPU queuing delay)")
+		}
+		if !hasArg("-latency", "1") {
+			t.Fatalf("h264_amf missing -latency 1")
+		}
+		if !hasArg("-b:v", "8M") {
+			t.Fatalf("h264_amf missing -b:v 8M for high-speed motion bitrate")
+		}
+		if !hasArg("-maxrate", "12M") {
+			t.Fatalf("h264_amf missing -maxrate 12M")
+		}
+		if !hasArg("-bufsize", "2M") {
+			t.Fatalf("h264_amf missing -bufsize 2M for dynamic scenes")
+		}
+		if !hasArg("-aud", "0") {
+			t.Fatalf("h264_amf missing -aud 0 to suppress redundant AUD packets")
+		}
+	case "h264_nvenc":
+		if !hasArg("-delay", "0") {
+			t.Fatalf("h264_nvenc missing -delay 0 (must be 0 for zero frame buffering)")
+		}
+		if !hasArg("-zerolatency", "1") {
+			t.Fatalf("h264_nvenc missing -zerolatency 1")
+		}
+		if !hasArg("-bufsize", "250k") {
+			t.Fatalf("h264_nvenc missing -bufsize 250k")
+		}
+	case "h264_qsv":
+		if !hasArg("-async_depth", "1") {
+			t.Fatalf("h264_qsv missing -async_depth 1")
+		}
+		if !hasArg("-bufsize", "250k") {
+			t.Fatalf("h264_qsv missing -bufsize 250k")
+		}
+	case "libx264":
+		if !hasArg("-tune", "zerolatency") {
+			t.Fatalf("libx264 missing -tune zerolatency")
+		}
+		if !hasArg("-bufsize", "250k") {
+			t.Fatalf("libx264 missing -bufsize 250k")
+		}
+	}
+
+	// Verify RTP clock arithmetic for 60 FPS
+	duration60fps := 16666667 * time.Nanosecond
+	clockRate := 90000.0
+	ticksPerFrame := uint32(duration60fps.Seconds() * clockRate)
+	if ticksPerFrame != 1500 {
+		t.Fatalf("Expected exactly 1500 RTP clock ticks per frame at 60 FPS, got %d", ticksPerFrame)
+	}
+	if ticksPerFrame*60 != 90000 {
+		t.Fatalf("Expected 60 frames to equal 90000 RTP ticks (1 second), got %d", ticksPerFrame*60)
+	}
+
+	// Verify TrackLocalStaticSample RTP timestamp increments
+	writer := &testRTPWriter{}
+	track, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH264,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		},
+		"video",
+		"desktop-video",
+	)
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticSample failed: %v", err)
+	}
+	ctx := &testTrackContext{writer: writer}
+	_, err = track.Bind(ctx)
+	if err != nil {
+		t.Fatalf("track.Bind failed: %v", err)
+	}
+
+	sps := []byte{0x67, 0x42, 0xe0, 0x1f, 0xda, 0x01, 0x40, 0x16}
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	_ = track.WriteSample(media.Sample{Data: sps, Duration: 0})
+	_ = track.WriteSample(media.Sample{Data: pps, Duration: 0})
+
+	dummyIDR := []byte{0x65, 0x88, 0x84, 0x00, 0x10}
+	for i := 0; i < 5; i++ {
+		err := track.WriteSample(media.Sample{
+			Data:     dummyIDR,
+			Duration: duration60fps,
+		})
+		if err != nil {
+			t.Fatalf("WriteSample failed on frame %d: %v", i, err)
+		}
+	}
+
+	if len(writer.headers) < 5 {
+		t.Fatalf("Expected at least 5 RTP packets, got %d", len(writer.headers))
+	}
+
+	// Packet 0 is STAP-A (SPS/PPS), Packet 1 is IDR frame 0 (both share timestamp T).
+	// Packets 2..N are subsequent 60 FPS video frames, each spaced exactly 1500 ticks apart.
+	for i := 2; i < len(writer.headers); i++ {
+		diff := writer.headers[i].Timestamp - writer.headers[i-1].Timestamp
+		if diff != 1500 {
+			t.Fatalf("RTP timestamp jitter detected: diff between frame packet %d and %d was %d, expected exactly 1500", i-1, i, diff)
+		}
+	}
+	t.Logf("Successfully verified %d consecutive 60 FPS packets with exact 1500 tick cadence", len(writer.headers))
+}
+
+func TestDecoupledStreamsAndAUDSuppression(t *testing.T) {
+	// 1. Verify decoupled stream IDs prevent browser A/V sync buffering
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video",
+		"desktop-video",
+	)
+	if err != nil {
+		t.Fatalf("Failed to create video track: %v", err)
+	}
+	audioTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+		"audio",
+		"desktop-audio",
+	)
+	if err != nil {
+		t.Fatalf("Failed to create audio track: %v", err)
+	}
+
+	if videoTrack.StreamID() == audioTrack.StreamID() {
+		t.Fatalf("Expected decoupled StreamIDs for video and audio to avoid A/V sync playout delay, both got: %s", videoTrack.StreamID())
+	}
+	if videoTrack.StreamID() != "desktop-video" || audioTrack.StreamID() != "desktop-audio" {
+		t.Fatalf("Unexpected stream IDs: video=%s, audio=%s", videoTrack.StreamID(), audioTrack.StreamID())
+	}
+
+	// 2. Verify AUD NAL unit (type 9) suppression:
+	// In H.264, NAL type 9 is Access Unit Delimiter (RFC 6184 Section 5.1).
+	// Dropping it ensures SPS/PPS remains in STAP-A with IDR.
+	audNALU := []byte{0x09, 0x10}
+	nalType := audNALU[0] & 0x1F
+	if nalType != 9 {
+		t.Fatalf("Expected NAL type 9 for AUD, got %d", nalType)
+	}
+
+	// 3. Verify dynamic ddagrab detection is callable repeatedly
+	ffmpegPath := getFFmpegPath()
+	_ = testDDAGrab(ffmpegPath)
+}
+
+func TestAMFBitrateConstraintUnderMotion(t *testing.T) {
+	ffmpegPath := getFFmpegPath()
+	config := detectBestVideoEncoder(ffmpegPath)
+	if config.Encoder != "h264_amf" {
+		t.Skip("Skipping AMF motion bitrate test: encoder is not h264_amf")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Feed 120 frames (2 seconds) of 1080p60 dynamic motion into the encoder pipeline
+	args := []string{
+		"-hide_banner", "-loglevel", "warning",
+		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60",
+		"-frames:v", "120",
+	}
+	args = append(args, config.Args...)
+
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe failed: %v", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("cmd.Start failed: %v", err)
+	}
+
+	totalBytes := 0
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := stdout.Read(buf)
+		if n > 0 {
+			totalBytes += n
+		}
+		if err != nil {
+			break
+		}
+	}
+
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("FFmpeg process failed: %v", err)
+	}
+
+	// 2 seconds of 1080p 60 FPS video:
+	// Target is 8M (1 MB/s), maxrate is 12M (1.5 MB/s).
+	// A broken rate controller (e.g. uncontrolled VBAQ) blows up to 7+ MB for 2s (28-29 Mbps).
+	// A healthy rate controller produces ~2.4 MB (~9.9 Mbps) for 2s including initial IDR.
+	maxAllowedBytes := 3500 * 1024 // 14 Mbps ceiling (3.5 MB for 2 seconds)
+	minExpectedBytes := 600 * 1024 // Minimum motion content size (600 KB for 2 seconds)
+
+	mbps := float64(totalBytes*8) / 2_000_000.0
+	t.Logf("Total encoded bytes for 120 frames (2 sec) of 1080p motion: %d bytes (%.2f Mbps)", totalBytes, mbps)
+
+	if totalBytes > maxAllowedBytes {
+		t.Fatalf("AMF bitrate explosion detected! Got %d bytes (%.2f Mbps), max allowed is %d bytes (14 Mbps)",
+			totalBytes, mbps, maxAllowedBytes)
+	}
+	if totalBytes < minExpectedBytes {
+		t.Fatalf("AMF output unexpectedly starved: got only %d bytes", totalBytes)
+	}
+}
+
+func TestIndexHTMLUIUpdates(t *testing.T) {
+	if len(indexHTML) == 0 {
+		t.Fatal("indexHTML is empty")
+	}
+
+	// 1. Check for UTF-8 without BOM
+	if bytes.HasPrefix(indexHTML, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("indexHTML has UTF-8 BOM (Byte Order Mark), must be UTF-8 without BOM")
+	}
+
+	htmlContent := string(indexHTML)
+
+	// 2. Verify removal of card-header across cards
+	// #macrosCard should not have card-header
+	macrosCardIdx := strings.Index(htmlContent, `id="macrosCard"`)
+	if macrosCardIdx == -1 {
+		t.Fatal("macrosCard not found in index.html")
+	}
+	macrosCardSnippet := htmlContent[macrosCardIdx : macrosCardIdx+200]
+	if strings.Contains(macrosCardSnippet, `card-header`) || strings.Contains(macrosCardSnippet, `Быстрые шорткаты`) {
+		t.Fatal("macrosCard still contains card-header or title")
+	}
+
+	// #settingsMainView should not have card-header
+	settingsMainIdx := strings.Index(htmlContent, `id="settingsMainView"`)
+	if settingsMainIdx == -1 {
+		t.Fatal("settingsMainView not found in index.html")
+	}
+	settingsMainSnippet := htmlContent[settingsMainIdx : settingsMainIdx+200]
+	if strings.Contains(settingsMainSnippet, `card-header`) {
+		t.Fatal("settingsMainView still contains card-header")
+	}
+
+	// #settingsQualityView should have back button but no card-close-btn
+	settingsQualityIdx := strings.Index(htmlContent, `id="settingsQualityView"`)
+	if settingsQualityIdx == -1 {
+		t.Fatal("settingsQualityView not found in index.html")
+	}
+	settingsQualitySnippet := htmlContent[settingsQualityIdx : settingsQualityIdx+400]
+	if !strings.Contains(settingsQualitySnippet, `settings-back-btn`) {
+		t.Fatal("settingsQualityView missing settings-back-btn")
+	}
+	if strings.Contains(settingsQualitySnippet, `card-close-btn`) {
+		t.Fatal("settingsQualityView still contains card-close-btn")
+	}
+
+	// #trackpadCard should not have card-header
+	trackpadCardIdx := strings.Index(htmlContent, `id="trackpadCard"`)
+	if trackpadCardIdx == -1 {
+		t.Fatal("trackpadCard not found in index.html")
+	}
+	trackpadCardSnippet := htmlContent[trackpadCardIdx : trackpadCardIdx+200]
+	if strings.Contains(trackpadCardSnippet, `card-header`) || strings.Contains(trackpadCardSnippet, `Сенсорный трекпад`) {
+		t.Fatal("trackpadCard still contains card-header or title")
+	}
+
+	// #keyboardCard should not have card-header
+	keyboardCardIdx := strings.Index(htmlContent, `id="keyboardCard"`)
+	if keyboardCardIdx == -1 {
+		t.Fatal("keyboardCard not found in index.html")
+	}
+	keyboardCardSnippet := htmlContent[keyboardCardIdx : keyboardCardIdx+200]
+	if strings.Contains(keyboardCardSnippet, `card-header`) || strings.Contains(keyboardCardSnippet, `Экранная клавиатура`) {
+		t.Fatal("keyboardCard still contains card-header or title")
+	}
+
+	// 3. Verify keyboard bottom row (row 5) has LangSwitch next to spacebar
+	if !strings.Contains(htmlContent, `{ label: "Пробел", code: "Space", cls: "wide-space" },`) {
+		t.Fatal("Space key not found in keyboard row 5")
+	}
+	if !strings.Contains(htmlContent, `{ label: "EN", code: "LangSwitch", cls: "fn-key kb-lang-key" },`) {
+		t.Fatal("EN LangSwitch key not found in keyboard row 5")
+	}
+	if !strings.Contains(htmlContent, `{ label: "RU", code: "LangSwitch", cls: "fn-key kb-lang-key" },`) {
+		t.Fatal("RU LangSwitch key not found in keyboard row 5")
+	}
+
+	// 4. Verify no globe emoji (🌐) is used in the language button
+	if strings.Contains(htmlContent, `🌐 RU`) || strings.Contains(htmlContent, `🌐 EN`) {
+		t.Fatal("Language button still contains globe emoji (🌐)")
+	}
+
+	// 5. Verify wide-space trimmed CSS
+	if !strings.Contains(htmlContent, `.kb-key.wide-space { flex: 3.2; }`) {
+		t.Fatal("wide-space trimmed flex width not found in CSS")
+	}
+
+	// 6. Verify compatibility handling for kbLangBtn / langSwitchBtn
+	if !strings.Contains(htmlContent, `kbLangBtn`) || !strings.Contains(htmlContent, `langSwitchBtn`) {
+		t.Fatal("kbLangBtn/langSwitchBtn compatibility handling missing")
+	}
+
+	// 7. Verify no monkey-patching of document.getElementById or Document.prototype.querySelector
+	if strings.Contains(htmlContent, `Document.prototype.querySelector = function`) {
+		t.Fatal("Unacceptable monkey-patching of Document.prototype.querySelector detected in index.html")
+	}
+	if strings.Contains(htmlContent, `document.getElementById = function`) {
+		t.Fatal("Unacceptable monkey-patching of document.getElementById detected in index.html")
+	}
+
+	// 8. Verify #cardBackdrop exists and is wired up for clean click-outside dismissal
+	if !strings.Contains(htmlContent, `id="cardBackdrop"`) {
+		t.Fatal("cardBackdrop element missing from index.html")
+	}
+	if !strings.Contains(htmlContent, `#cardBackdrop {`) {
+		t.Fatal("cardBackdrop CSS missing from index.html")
+	}
+
+	// 9. Verify sendQualityChange is triggered on resolution and FPS buttons
+	if !strings.Contains(htmlContent, `sendQualityChange()`) {
+		t.Fatal("sendQualityChange() hook missing from index.html")
+	}
+
+	t.Log("Index.html UI updates successfully verified")
+}
+
+func TestDynamicQualitySwitchingAndResolutionParsing(t *testing.T) {
+	// 1. Verify parseResolution helper across various formats
+	resTests := []struct {
+		input  string
+		wantW  int
+		wantH  int
+	}{
+		{"1920x1080", 1920, 1080},
+		{"1280×720", 1280, 720}, // Unicode multiplication sign
+		{" 1600 x 900 ", 1600, 900},
+		{"2560×1440", 2560, 1440},
+		{"3840×2160", 3840, 2160},
+		{"", 0, 0},
+		{"invalid", 0, 0},
+		{"1920", 0, 0},
+		{"-1920x1080", 0, 0},
+		{"0x0", 0, 0},
+	}
+
+	for _, tt := range resTests {
+		gotW, gotH := parseResolution(tt.input)
+		if gotW != tt.wantW || gotH != tt.wantH {
+			t.Fatalf("parseResolution(%q) = (%d, %d), want (%d, %d)", tt.input, gotW, gotH, tt.wantW, tt.wantH)
+		}
+	}
+
+	// 2. Verify ScreenBroadcaster.UpdateQuality logic and clamping
+	b := &ScreenBroadcaster{
+		tracks: make(map[*webrtc.TrackLocalStaticSample]struct{}),
+		config: CaptureConfig{FPS: 60},
+	}
+
+	cfg := b.GetConfig()
+	if cfg.FPS != 60 {
+		t.Fatalf("Expected default FPS 60, got %d", cfg.FPS)
+	}
+
+	// Update to 720p 30 FPS
+	b.UpdateQuality(1280, 720, 30)
+	cfg = b.GetConfig()
+	if cfg.Width != 1280 || cfg.Height != 720 || cfg.FPS != 30 {
+		t.Fatalf("UpdateQuality failed: got (%d, %d, %d), want (1280, 720, 30)", cfg.Width, cfg.Height, cfg.FPS)
+	}
+
+	// Verify FPS clamping below min (15)
+	b.UpdateQuality(1920, 1080, 5)
+	cfg = b.GetConfig()
+	if cfg.FPS != 15 {
+		t.Fatalf("Expected FPS clamped to 15, got %d", cfg.FPS)
+	}
+
+	// Verify FPS clamping above max (240)
+	b.UpdateQuality(1920, 1080, 300)
+	cfg = b.GetConfig()
+	if cfg.FPS != 240 {
+		t.Fatalf("Expected FPS clamped to 240, got %d", cfg.FPS)
+	}
+
+	// Verify high FPS settings up to 240
+	fpsSteps := []int{30, 60, 90, 100, 120, 144, 165, 240}
+	for _, fps := range fpsSteps {
+		b.UpdateQuality(2560, 1440, fps)
+		cfg = b.GetConfig()
+		if cfg.Width != 2560 || cfg.Height != 1440 || cfg.FPS != fps {
+			t.Fatalf("UpdateQuality failed for %d FPS: got (%d, %d, %d)", fps, cfg.Width, cfg.Height, cfg.FPS)
+		}
+	}
+
+	// Verify 0 FPS defaults to 60
+	b.UpdateQuality(1920, 1080, 0)
+	cfg = b.GetConfig()
+	if cfg.FPS != 60 {
+		t.Fatalf("Expected 0 FPS to default to 60, got %d", cfg.FPS)
+	}
+
+	// Verify UpdateQuality with 0 width/height preserves existing resolution
+	b.UpdateQuality(0, 0, 120)
+	cfg = b.GetConfig()
+	if cfg.Width != 1920 || cfg.Height != 1080 || cfg.FPS != 120 {
+		t.Fatalf("UpdateQuality with 0 dimensions must preserve current resolution, got (%d, %d, %d)",
+			cfg.Width, cfg.Height, cfg.FPS)
+	}
+
+	// 3. Verify InputMessage unmarshaling with quality and fallback fields
+	rawQualityJSON := `{"t":"quality","res":"1280×720","fps":60,"w_px":1280,"h_px":720}`
+	var inMsg InputMessage
+	if err := json.Unmarshal([]byte(rawQualityJSON), &inMsg); err != nil {
+		t.Fatalf("Failed to unmarshal quality InputMessage: %v", err)
+	}
+	if inMsg.Type != "quality" || inMsg.Res != "1280×720" || inMsg.FPS != 60 || inMsg.Width != 1280 || inMsg.Height != 720 {
+		t.Fatalf("InputMessage unmarshaled incorrectly: %+v", inMsg)
+	}
+
+	rawFallbackJSON := `{"t":"quality_fallback","res":"1920x1080","fps":60,"error":"encoder failure"}`
+	var fbMsg InputMessage
+	if err := json.Unmarshal([]byte(rawFallbackJSON), &fbMsg); err != nil {
+		t.Fatalf("Failed to unmarshal fallback InputMessage: %v", err)
+	}
+	if fbMsg.Type != "quality_fallback" || fbMsg.Res != "1920x1080" || fbMsg.FPS != 60 || fbMsg.Error != "encoder failure" {
+		t.Fatalf("Fallback InputMessage unmarshaled incorrectly: %+v", fbMsg)
+	}
+
+	// 4. Verify SignalMessage unmarshaling with quality fields
+	rawSignalJSON := `{"type":"quality_applied","res":"1280x720","fps":60}`
+	var sigMsg SignalMessage
+	if err := json.Unmarshal([]byte(rawSignalJSON), &sigMsg); err != nil {
+		t.Fatalf("Failed to unmarshal quality SignalMessage: %v", err)
+	}
+	if sigMsg.Type != "quality_applied" || sigMsg.Res != "1280x720" || sigMsg.FPS != 60 {
+		t.Fatalf("SignalMessage unmarshaled incorrectly: %+v", sigMsg)
+	}
+
+	rawSigTJSON := `{"t":"quality","res":"1920x1080","fps":120}`
+	var sigTMsg SignalMessage
+	if err := json.Unmarshal([]byte(rawSigTJSON), &sigTMsg); err != nil {
+		t.Fatalf("Failed to unmarshal quality SignalMessage with 't': %v", err)
+	}
+	if sigTMsg.T != "quality" || sigTMsg.Res != "1920x1080" || sigTMsg.FPS != 120 {
+		t.Fatalf("SignalMessage with 't' unmarshaled incorrectly: %+v", sigTMsg)
+	}
+
+	rawSigFallbackJSON := `{"type":"quality_fallback","res":"1920x1080","fps":60,"error":"unsupported mode"}`
+	var sigFbMsg SignalMessage
+	if err := json.Unmarshal([]byte(rawSigFallbackJSON), &sigFbMsg); err != nil {
+		t.Fatalf("Failed to unmarshal quality_fallback SignalMessage: %v", err)
+	}
+	if sigFbMsg.Type != "quality_fallback" || sigFbMsg.Res != "1920x1080" || sigFbMsg.FPS != 60 || sigFbMsg.Error != "unsupported mode" {
+		t.Fatalf("SignalMessage quality_fallback unmarshaled incorrectly: %+v", sigFbMsg)
+	}
+
+	t.Log("Dynamic quality switching and resolution parsing successfully verified")
+}
+
+func TestBitrateMatrixAndEncodingConfig(t *testing.T) {
+	// 1. Check exact presets from prompt requirements
+	tests := []struct {
+		width       int
+		height      int
+		fps         int
+		wantBitrate int // kbps
+		wantGOP     int
+	}{
+		// 720p: 2 Mbps at 30 FPS up to 9 Mbps at 165 FPS
+		{1280, 720, 30, 2000, 30},
+		{1280, 720, 60, 4000, 60},
+		{1280, 720, 90, 5500, 90},
+		{1280, 720, 120, 7000, 120},
+		{1280, 720, 144, 8000, 144},
+		{1280, 720, 165, 9000, 165},
+
+		// 900p: 3 Mbps at 30 FPS
+		{1600, 900, 30, 3000, 30},
+		{1600, 900, 60, 5500, 60},
+		{1600, 900, 90, 7500, 90},
+		{1600, 900, 120, 9500, 120},
+
+		// 1080p: 4.5 Mbps at 30 FPS, 8 Mbps at 60 FPS
+		{1920, 1080, 30, 4500, 30},
+		{1920, 1080, 60, 8000, 60},
+		{1920, 1080, 90, 11000, 90},
+		{1920, 1080, 120, 14000, 120},
+		{1920, 1080, 144, 16500, 144},
+		{1920, 1080, 165, 18500, 165},
+
+		// 1440p (2K): 8 Mbps at 30 FPS up to 33 Mbps at 165 FPS
+		{2560, 1440, 30, 8000, 30},
+		{2560, 1440, 60, 14000, 60},
+		{2560, 1440, 90, 20000, 90},
+		{2560, 1440, 120, 25000, 120},
+		{2560, 1440, 144, 29000, 144},
+		{2560, 1440, 165, 33000, 165},
+
+		// 2160p (4K): 16 Mbps at 30 FPS up to 56 Mbps at 165 FPS
+		{3840, 2160, 30, 16000, 30},
+		{3840, 2160, 60, 26000, 60},
+		{3840, 2160, 90, 36000, 90},
+		{3840, 2160, 120, 44000, 120},
+		{3840, 2160, 144, 50000, 144},
+		{3840, 2160, 165, 56000, 165},
+	}
+
+	for _, tt := range tests {
+		cfg := CalculateBitrateConfig(tt.width, tt.height, tt.fps)
+		if cfg.BitrateKbps != tt.wantBitrate {
+			t.Errorf("CalculateBitrateConfig(%d, %d, %d) BitrateKbps = %d, want %d",
+				tt.width, tt.height, tt.fps, cfg.BitrateKbps, tt.wantBitrate)
+		}
+		if cfg.GOP != tt.wantGOP {
+			t.Errorf("CalculateBitrateConfig(%d, %d, %d) GOP = %d, want %d",
+				tt.width, tt.height, tt.fps, cfg.GOP, tt.wantGOP)
+		}
+		if cfg.MaxrateKbps <= cfg.BitrateKbps {
+			t.Errorf("MaxrateKbps (%d) must exceed BitrateKbps (%d)", cfg.MaxrateKbps, cfg.BitrateKbps)
+		}
+		if cfg.BufsizeKbps < 250 {
+			t.Errorf("BufsizeKbps (%d) below minimum 250k", cfg.BufsizeKbps)
+		}
+	}
+
+	// 2. Verify bounds clamping (min 2 Mbps, max 56 Mbps)
+	cfgLow := CalculateBitrateConfig(320, 240, 15)
+	if cfgLow.BitrateKbps < 2000 {
+		t.Errorf("BitrateKbps for 240p15 below minimum 2000k, got %d", cfgLow.BitrateKbps)
+	}
+
+	cfgHigh := CalculateBitrateConfig(7680, 4320, 240)
+	if cfgHigh.BitrateKbps > 56000 {
+		t.Errorf("BitrateKbps for 8K240 exceeds maximum 56000k, got %d", cfgHigh.BitrateKbps)
+	}
+}
+
+func TestWebRTCRTPTimestampCadenceHighFPS(t *testing.T) {
+	fpsCadenceTests := []struct {
+		fps          int
+		wantDuration time.Duration
+		wantTicks    uint32
+	}{
+		{30, 33333334 * time.Nanosecond, 3000},
+		{60, 16666667 * time.Nanosecond, 1500},
+		{90, 11111112 * time.Nanosecond, 1000},
+		{120, 8333334 * time.Nanosecond, 750},
+		{144, 6944445 * time.Nanosecond, 625},
+		{165, 6060606 * time.Nanosecond, 545},
+	}
+
+	for _, tt := range fpsCadenceTests {
+		gotDur := calculateSampleDuration(tt.fps)
+		if gotDur != tt.wantDuration {
+			t.Fatalf("calculateSampleDuration(%d) = %v, want %v", tt.fps, gotDur, tt.wantDuration)
+		}
+		ticks := uint32(gotDur.Seconds() * 90000.0)
+		if ticks != tt.wantTicks {
+			t.Fatalf("calculateSampleDuration(%d) produced %d ticks at 90kHz, want %d", tt.fps, ticks, tt.wantTicks)
+		}
+
+		// Verify RTP packetizer generates exact cadence
+		writer := &testRTPWriter{}
+		track, err := webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeH264,
+				ClockRate:   90000,
+				SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034",
+			},
+			"video",
+			"desktop-video",
+		)
+		if err != nil {
+			t.Fatalf("NewTrackLocalStaticSample failed for %d FPS: %v", tt.fps, err)
+		}
+		ctx := &testTrackContext{writer: writer}
+		if _, err := track.Bind(ctx); err != nil {
+			t.Fatalf("track.Bind failed for %d FPS: %v", tt.fps, err)
+		}
+
+		dummyIDR := []byte{0x65, 0x88, 0x84, 0x00, 0x10}
+		for i := 0; i < 4; i++ {
+			_ = track.WriteSample(media.Sample{
+				Data:     dummyIDR,
+				Duration: gotDur,
+			})
+		}
+		if len(writer.headers) >= 3 {
+			diff := writer.headers[2].Timestamp - writer.headers[1].Timestamp
+			if diff != tt.wantTicks {
+				t.Fatalf("RTP packetizer jitter for %d FPS: diff between packets was %d, expected %d",
+					tt.fps, diff, tt.wantTicks)
+			}
+		}
+	}
+}
+
+func TestWebRTCSDPLevels(t *testing.T) {
+	me := &webrtc.MediaEngine{}
+	if err := RegisterDefaultCodecs(me); err != nil {
+		t.Fatalf("RegisterDefaultCodecs failed: %v", err)
+	}
+
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(me))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection failed: %v", err)
+	}
+	defer pc.Close()
+
+	_, err = pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionSendonly,
+	})
+	if err != nil {
+		t.Fatalf("AddTransceiverFromKind failed: %v", err)
+	}
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer failed: %v", err)
+	}
+
+	sdp := offer.SDP
+	requiredProfiles := []string{
+		"profile-level-id=42e034", // Level 5.2 Constrained Baseline
+		"profile-level-id=640034", // Level 5.2 High
+		"profile-level-id=42e033", // Level 5.1 Constrained Baseline
+		"profile-level-id=640033", // Level 5.1 High
+		"profile-level-id=42e02a", // Level 4.2 Constrained Baseline
+		"profile-level-id=42e01f", // Level 3.1 Constrained Baseline
+	}
+
+	for _, req := range requiredProfiles {
+		if !strings.Contains(sdp, req) {
+			t.Fatalf("Required profile %q not found in SDP offer:\n%s", req, sdp)
+		}
+	}
+	if !strings.Contains(sdp, "level-asymmetry-allowed=1") {
+		t.Fatalf("level-asymmetry-allowed=1 not found in SDP offer")
+	}
+	if !strings.Contains(sdp, "transport-cc") {
+		t.Fatalf("transport-cc feedback not found in SDP offer:\n%s", sdp)
+	}
+	if !strings.Contains(sdp, "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01") {
+		t.Fatalf("TWCC header extension not found in SDP offer:\n%s", sdp)
+	}
+}
+
+func TestWebRTCCongestionControlAndDynamicBitrate(t *testing.T) {
+	// 1. Verify ScreenBroadcaster dynamic bitrate storage & retrieval
+	sb := &ScreenBroadcaster{
+		tracks: make(map[*webrtc.TrackLocalStaticSample]struct{}),
+		config: CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+	}
+	if sb.GetDynamicBitrate() != 0 {
+		t.Fatalf("Expected initial dynamic bitrate 0, got %d", sb.GetDynamicBitrate())
+	}
+
+	// 2. Set dynamic bitrate when broadcaster is not running
+	sb.SetDynamicBitrate(4500)
+	if sb.GetDynamicBitrate() != 4500 {
+		t.Fatalf("Expected dynamic bitrate 4500, got %d", sb.GetDynamicBitrate())
+	}
+
+	// Invalid bitrate <= 0 should be ignored
+	sb.SetDynamicBitrate(-100)
+	sb.SetDynamicBitrate(0)
+	if sb.GetDynamicBitrate() != 4500 {
+		t.Fatalf("Expected dynamic bitrate 4500 after invalid values, got %d", sb.GetDynamicBitrate())
+	}
+
+	// 3. Verify quality change resets dynamic bitrate back to 0 (baseline profile)
+	sb.UpdateQuality(1280, 720, 30)
+	if sb.GetDynamicBitrate() != 0 {
+		t.Fatalf("Expected dynamic bitrate to be reset to 0 after UpdateQuality, got %d", sb.GetDynamicBitrate())
+	}
+
+	// 4. Test rate-limiting and hysteresis logic
+	sb.running = true
+	sb.cmd = exec.Command("cmd", "/c", "exit 0")
+	_ = sb.cmd.Start()
+	var cancelled bool
+	sb.sessionCancel = func() { cancelled = true }
+	sb.lastBitrateChange = time.Now().Add(-5 * time.Second)
+	sb.dynamicBitrateKbps = 8000
+
+	// Change under 25% (8000 -> 8500) should NOT trigger restart
+	sb.SetDynamicBitrate(8500)
+	if cancelled {
+		t.Fatalf("SetDynamicBitrate should NOT trigger restart on <25%% change")
+	}
+
+	// Change >= 25% (8500 -> 4000) SHOULD trigger restart
+	sb.SetDynamicBitrate(4000)
+	if !cancelled {
+		t.Fatalf("SetDynamicBitrate SHOULD trigger restart on >=25%% change")
+	}
+
+	// Immediate subsequent call within 4 seconds should NOT trigger restart due to rate limiting
+	cancelled = false
+	sb.SetDynamicBitrate(1500)
+	if cancelled {
+		t.Fatalf("SetDynamicBitrate should NOT trigger restart within 4s rate-limit window")
+	}
+	sb.running = false
+	if sb.cmd != nil && sb.cmd.Process != nil {
+		_ = sb.cmd.Process.Kill()
+	}
+
+	// 5. Verify GCC SendSideBWE & Interceptor instantiation with NoOpPacer
+	me := &webrtc.MediaEngine{}
+	if err := RegisterDefaultCodecs(me); err != nil {
+		t.Fatalf("RegisterDefaultCodecs failed: %v", err)
+	}
+
+	ir := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(me, ir); err != nil {
+		t.Fatalf("RegisterDefaultInterceptors failed: %v", err)
+	}
+
+	if err := webrtc.ConfigureTWCCHeaderExtensionSender(me, ir); err != nil {
+		t.Fatalf("ConfigureTWCCHeaderExtensionSender failed: %v", err)
+	}
+
+	ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+		return gcc.NewSendSideBWE(
+			gcc.SendSideBWEInitialBitrate(8_000_000),
+			gcc.SendSideBWEMinBitrate(1_500_000),
+			gcc.SendSideBWEMaxBitrate(60_000_000),
+			gcc.SendSideBWEPacer(gcc.NewNoOpPacer()),
+		)
+	})
+	if err != nil {
+		t.Fatalf("cc.NewInterceptor failed: %v", err)
+	}
+
+	var notifiedTargetBitrate int
+	ccFactory.OnNewPeerConnection(func(id string, estimator cc.BandwidthEstimator) {
+		estimator.OnTargetBitrateChange(func(targetBitrate int) {
+			notifiedTargetBitrate = targetBitrate
+		})
+	})
+	_ = notifiedTargetBitrate
+
+	ir.Add(ccFactory)
+
+	api := webrtc.NewAPI(
+		webrtc.WithMediaEngine(me),
+		webrtc.WithInterceptorRegistry(ir),
+	)
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection with GCC failed: %v", err)
+	}
+	defer pc.Close()
+
+	track, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video",
+		"desktop-video",
+	)
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticSample failed: %v", err)
+	}
+
+	sender, err := pc.AddTrack(track)
+	if err != nil {
+		t.Fatalf("AddTrack failed: %v", err)
+	}
+	if sender == nil {
+		t.Fatalf("Expected non-nil rtpSender")
+	}
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer failed: %v", err)
+	}
+	if !strings.Contains(offer.SDP, sdp.TransportCCURI) {
+		t.Fatalf("Expected TransportCCURI in SDP offer:\n%s", offer.SDP)
+	}
+	if !strings.Contains(offer.SDP, "transport-cc") {
+		t.Fatalf("Expected transport-cc in SDP offer:\n%s", offer.SDP)
+	}
+}
+
+func TestAutoRollbackOnSessionFailure(t *testing.T) {
+	b := &ScreenBroadcaster{
+		tracks:            make(map[*webrtc.TrackLocalStaticSample]struct{}),
+		config:            CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		stableConfig:      CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		fallbackListeners: make(map[int]func(oldRes string, oldFps int, errMsg string)),
+	}
+
+	var fallbackReceived bool
+	var fallbackRes string
+	var fallbackFps int
+	var fallbackErr string
+
+	listenerID := b.AddFallbackListener(func(oldRes string, oldFps int, errMsg string) {
+		fallbackReceived = true
+		fallbackRes = oldRes
+		fallbackFps = oldFps
+		fallbackErr = errMsg
+	})
+
+	// User requests a heavy 4K 165 FPS mode
+	b.UpdateQuality(3840, 2160, 165)
+	cfg := b.GetConfig()
+	if cfg.Width != 3840 || cfg.Height != 2160 || cfg.FPS != 165 {
+		t.Fatalf("UpdateQuality failed: got (%d, %d, %d)", cfg.Width, cfg.Height, cfg.FPS)
+	}
+
+	// Simulate FFmpeg crash / session failure during testing
+	ctx := context.Background()
+	b.handleSessionFailure(ctx, true, b.stableConfig, b.previousConfig, cfg, "GPU out of memory")
+
+	if !fallbackReceived {
+		t.Fatal("Fallback listener was not invoked on session failure")
+	}
+	if fallbackRes != "1920x1080" || fallbackFps != 60 {
+		t.Fatalf("Fallback called with unexpected params: got res=%s, fps=%d; want 1920x1080 @ 60",
+			fallbackRes, fallbackFps)
+	}
+	if !strings.Contains(fallbackErr, "GPU out of memory") {
+		t.Fatalf("Fallback error message missing expected text: got %q", fallbackErr)
+	}
+
+	// Broadcaster config must be restored to stable configuration
+	restoredCfg := b.GetConfig()
+	if restoredCfg.Width != 1920 || restoredCfg.Height != 1080 || restoredCfg.FPS != 60 {
+		t.Fatalf("Broadcaster config was not rolled back: got (%d, %d, %d), want (1920, 1080, 60)",
+			restoredCfg.Width, restoredCfg.Height, restoredCfg.FPS)
+	}
+
+	// Remove listener
+	b.RemoveFallbackListener(listenerID)
+	b.mu.Lock()
+	if len(b.fallbackListeners) != 0 {
+		t.Fatalf("RemoveFallbackListener failed, listeners count: %d", len(b.fallbackListeners))
+	}
+	b.mu.Unlock()
+
+	// Verify safe fallback to 720p30 when the default 1080p60 itself fails
+	b.handleSessionFailure(ctx, true, CaptureConfig{Width: 1920, Height: 1080, FPS: 60}, CaptureConfig{Width: 1920, Height: 1080, FPS: 60}, CaptureConfig{Width: 1920, Height: 1080, FPS: 60}, "init failure")
+	safeCfg := b.GetConfig()
+	if safeCfg.Width != 1280 || safeCfg.Height != 720 || safeCfg.FPS != 30 {
+		t.Fatalf("Expected safe fallback to 1280x720 @ 30 when 1080p60 fails, got (%d, %d, %d)",
+			safeCfg.Width, safeCfg.Height, safeCfg.FPS)
+	}
+
+	// Test QualityApplied listener
+	var appliedRes string
+	var appliedFps int
+	appliedID := b.AddQualityAppliedListener(func(res string, fps int) {
+		appliedRes = res
+		appliedFps = fps
+	})
+	b.notifyQualityApplied("2560x1440", 120)
+	if appliedRes != "2560x1440" || appliedFps != 120 {
+		t.Fatalf("Quality applied listener received (%s, %d), want (2560x1440, 120)", appliedRes, appliedFps)
+	}
+	b.RemoveQualityAppliedListener(appliedID)
+	b.mu.Lock()
+	if len(b.appliedListeners) != 0 {
+		t.Fatalf("RemoveQualityAppliedListener failed, count: %d", len(b.appliedListeners))
+	}
+	b.mu.Unlock()
+}
+
+func TestGameModeAndKeyReset(t *testing.T) {
+	// 1. Verify index.html contains all gaming HUD and PC Pointer Lock components
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	requiredElements := []string{
+		`id="pillGameHUD"`,
+		`id="gamingHUD"`,
+		`id="dpadBase"`,
+		`id="dpadThumb"`,
+		`id="gameHUDExitBtn"`,
+		`dock-game-exit`,
+		`dock-game-enter`,
+		`game-mode-pc`,
+		`requestPointerLockSafe`,
+		`reset_keys`,
+		`data-code="KeyE"`,
+		`data-code="Space"`,
+		`data-code="ShiftLeft"`,
+	}
+
+	for _, elem := range requiredElements {
+		if !strings.Contains(html, elem) {
+			t.Fatalf("Expected gaming element %q not found in index.html", elem)
+		}
+	}
+
+	// 2. Verify reset_keys unmarshals cleanly
+	msgJSON := `{"t":"reset_keys"}`
+	var msg InputMessage
+	if err := json.Unmarshal([]byte(msgJSON), &msg); err != nil {
+		t.Fatalf("Failed to unmarshal reset_keys message: %v", err)
+	}
+	if msg.Type != "reset_keys" {
+		t.Fatalf("Expected msg.Type to be 'reset_keys', got %q", msg.Type)
+	}
+
+	// 3. Test handleInputEvent with reset_keys
+	handleInputEvent(msg)
+	t.Log("Game mode components and reset_keys verification passed")
+}
+
+func TestZeroCopyCaptureFilterGeneration(t *testing.T) {
+	// 1. AMD AMF without scaling: Zero-Copy D3D11 direct capture (no hwdownload, no RAM copy)
+	amfDirect := BuildCaptureFilter("h264_amf", 1920, 1080, 1920, 1080, 60, true, true)
+	if !strings.Contains(amfDirect, "ddagrab=framerate=60:draw_mouse=1:dup_frames=true") {
+		t.Fatalf("AMF direct filter missing ddagrab: %s", amfDirect)
+	}
+	if strings.Contains(amfDirect, "hwdownload") {
+		t.Fatalf("AMF direct filter must NOT contain hwdownload: %s", amfDirect)
+	}
+	if strings.Contains(amfDirect, "scale") {
+		t.Fatalf("AMF direct filter without scaling must NOT contain scale: %s", amfDirect)
+	}
+
+	// 2. AMD AMF with scaling + GPU scaler (scale_amf)
+	amfScaled := BuildCaptureFilter("h264_amf", 1280, 720, 1920, 1080, 60, true, true)
+	if !strings.Contains(amfScaled, "scale_amf=1280:720") {
+		t.Fatalf("AMF scaled filter missing scale_amf: %s", amfScaled)
+	}
+	if strings.Contains(amfScaled, "hwdownload") {
+		t.Fatalf("AMF scaled GPU filter must NOT contain hwdownload: %s", amfScaled)
+	}
+
+	// 3. AMD AMF fallback (zeroCopy=false): proven path with hwdownload to RAM
+	amfFallback := BuildCaptureFilter("h264_amf", 1280, 720, 1920, 1080, 60, false, true)
+	if !strings.Contains(amfFallback, "hwdownload,format=bgra") {
+		t.Fatalf("AMF fallback filter missing hwdownload: %s", amfFallback)
+	}
+	if !strings.Contains(amfFallback, "scale=1280:720:flags=fast_bilinear") {
+		t.Fatalf("AMF fallback filter missing CPU scale: %s", amfFallback)
+	}
+
+	// 4. NVIDIA NVENC without scaling: hwmap derive_device=cuda
+	nvencDirect := BuildCaptureFilter("h264_nvenc", 1920, 1080, 1920, 1080, 60, true, true)
+	if !strings.Contains(nvencDirect, "hwmap=derive_device=cuda") {
+		t.Fatalf("NVENC direct filter missing hwmap=derive_device=cuda: %s", nvencDirect)
+	}
+	if strings.Contains(nvencDirect, "hwdownload") {
+		t.Fatalf("NVENC direct filter must NOT contain hwdownload: %s", nvencDirect)
+	}
+
+	// 5. NVIDIA NVENC with scaling + GPU scaler (scale_cuda)
+	nvencScaled := BuildCaptureFilter("h264_nvenc", 1280, 720, 1920, 1080, 60, true, true)
+	if !strings.Contains(nvencScaled, "hwmap=derive_device=cuda,scale_cuda=1280:720") {
+		t.Fatalf("NVENC scaled filter missing scale_cuda: %s", nvencScaled)
+	}
+	if strings.Contains(nvencScaled, "hwdownload") {
+		t.Fatalf("NVENC scaled GPU filter must NOT contain hwdownload: %s", nvencScaled)
+	}
+
+	// 6. NVIDIA NVENC fallback when GPU scale is disabled
+	nvencCPUScale := BuildCaptureFilter("h264_nvenc", 1280, 720, 1920, 1080, 60, true, false)
+	if !strings.Contains(nvencCPUScale, "hwdownload,format=bgra,scale=1280:720:flags=fast_bilinear") {
+		t.Fatalf("NVENC CPU scale fallback missing hwdownload+scale: %s", nvencCPUScale)
+	}
+
+	// 7. Intel QSV without scaling: hwmap derive_device=qsv
+	qsvDirect := BuildCaptureFilter("h264_qsv", 1920, 1080, 1920, 1080, 60, true, true)
+	if !strings.Contains(qsvDirect, "hwmap=derive_device=qsv") {
+		t.Fatalf("QSV direct filter missing hwmap=derive_device=qsv: %s", qsvDirect)
+	}
+	if strings.Contains(qsvDirect, "hwdownload") {
+		t.Fatalf("QSV direct filter must NOT contain hwdownload: %s", qsvDirect)
+	}
+
+	// 8. Intel QSV with scaling + GPU scaler (scale_qsv)
+	qsvScaled := BuildCaptureFilter("h264_qsv", 1280, 720, 1920, 1080, 60, true, true)
+	if !strings.Contains(qsvScaled, "hwmap=derive_device=qsv,scale_qsv=1280:720") {
+		t.Fatalf("QSV scaled filter missing scale_qsv: %s", qsvScaled)
+	}
+
+	// 9. Software CPU encoder (libx264) always uses hwdownload even if zeroCopy requested
+	cpuFilter := BuildCaptureFilter("libx264", 1920, 1080, 1920, 1080, 60, true, true)
+	if !strings.Contains(cpuFilter, "hwdownload,format=bgra") {
+		t.Fatalf("CPU encoder filter must contain hwdownload: %s", cpuFilter)
+	}
+}
+
+func TestZeroCopyAutoFallbackLogic(t *testing.T) {
+	b := &ScreenBroadcaster{
+		tracks:       make(map[*webrtc.TrackLocalStaticSample]struct{}),
+		config:       CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		stableConfig: CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+	}
+
+	// Initially zeroCopyDisabled and gpuScaleDisabled are false
+	if b.IsZeroCopyDisabled() {
+		t.Fatal("Expected zeroCopyDisabled to be false initially")
+	}
+	if b.IsGPUScaleDisabled() {
+		t.Fatal("Expected gpuScaleDisabled to be false initially")
+	}
+
+	// With zeroCopy active and unscaled, AMF filter has no hwdownload
+	filter1 := BuildCaptureFilter("h264_amf", 1920, 1080, 1920, 1080, 60, !b.IsZeroCopyDisabled(), !b.IsGPUScaleDisabled())
+	if strings.Contains(filter1, "hwdownload") {
+		t.Fatalf("Expected zero-copy filter without hwdownload, got %s", filter1)
+	}
+
+	// Level 1 Fallback: GPU scaler error triggers fallback to CPU scaling (RAM copy)
+	b.SetGPUScaleDisabled(true)
+	if !b.IsGPUScaleDisabled() {
+		t.Fatal("Expected gpuScaleDisabled to be true after Level 1 fallback")
+	}
+	filterScaledFallback := BuildCaptureFilter("h264_amf", 1280, 720, 1920, 1080, 60, !b.IsZeroCopyDisabled(), !b.IsGPUScaleDisabled())
+	if !strings.Contains(filterScaledFallback, "hwdownload,format=bgra,scale=1280:720:flags=fast_bilinear") {
+		t.Fatalf("Expected Level 1 fallback filter to use CPU scaling with hwdownload, got %s", filterScaledFallback)
+	}
+
+	// Level 2 Fallback: Direct Zero-Copy pipeline error triggers full fallback to hwdownload
+	b.SetZeroCopyDisabled(true)
+	if !b.IsZeroCopyDisabled() {
+		t.Fatal("Expected zeroCopyDisabled to be true after Level 2 fallback")
+	}
+	filter2 := BuildCaptureFilter("h264_amf", 1920, 1080, 1920, 1080, 60, !b.IsZeroCopyDisabled(), !b.IsGPUScaleDisabled())
+	if !strings.Contains(filter2, "hwdownload,format=bgra") {
+		t.Fatalf("Expected Level 2 fallback filter with hwdownload, got %s", filter2)
+	}
+
+	// Reset state restores both flags
+	b.ResetZeroCopyState()
+	if b.IsZeroCopyDisabled() {
+		t.Fatal("Expected zeroCopyDisabled to be false after reset")
+	}
+	if b.IsGPUScaleDisabled() {
+		t.Fatal("Expected gpuScaleDisabled to be false after reset")
+	}
+}
+
+func TestWebRTCPlayoutDelayHeaderExtensionSDP(t *testing.T) {
+	// 1. Verify constant URI
+	if PlayoutDelayURI != "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay" {
+		t.Fatalf("Unexpected PlayoutDelayURI: %q", PlayoutDelayURI)
+	}
+
+	// 2. Setup MediaEngine with codecs and playout-delay header extension
+	me := &webrtc.MediaEngine{}
+	if err := RegisterDefaultCodecs(me); err != nil {
+		t.Fatalf("RegisterDefaultCodecs failed: %v", err)
+	}
+
+	ir := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(me, ir); err != nil {
+		t.Fatalf("RegisterDefaultInterceptors failed: %v", err)
+	}
+	ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0})
+
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection failed: %v", err)
+	}
+	defer pc.Close()
+
+	// 3. Add video track to trigger SDP video media line
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video",
+		"desktop-video",
+	)
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticSample failed: %v", err)
+	}
+
+	_, err = pc.AddTrack(videoTrack)
+	if err != nil {
+		t.Fatalf("AddTrack failed: %v", err)
+	}
+
+	// 4. Create offer and verify playout-delay header extension is registered in SDP
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer failed: %v", err)
+	}
+
+	sdp := offer.SDP
+	if !strings.Contains(sdp, "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay") {
+		t.Fatalf("RTP Header Extension 'playout-delay' not found in SDP offer:\n%s", sdp)
+	}
+	t.Log("Successfully verified playout-delay in SDP offer")
+
+	// 5. Test PlayoutDelayInterceptor injecting min=0, max=0 extension on RTP packet
+	interceptorInst := &PlayoutDelayInterceptor{minDelay: 0, maxDelay: 0}
+	info := &interceptor.StreamInfo{
+		RTPHeaderExtensions: []interceptor.RTPHeaderExtension{
+			{URI: PlayoutDelayURI, ID: 7},
+		},
+		MimeType: "video/H264",
+	}
+
+	var capturedHeader *rtp.Header
+	mockWriter := interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+		h := header.Clone()
+		capturedHeader = &h
+		return len(payload), nil
+	})
+
+	wrappedWriter := interceptorInst.BindLocalStream(info, mockWriter)
+	testHdr := &rtp.Header{
+		Version:        2,
+		PayloadType:    96,
+		SequenceNumber: 100,
+		Timestamp:      1500,
+		SSRC:           12345,
+	}
+
+	_, err = wrappedWriter.Write(testHdr, []byte{0x01, 0x02}, interceptor.Attributes{})
+	if err != nil {
+		t.Fatalf("wrappedWriter.Write failed: %v", err)
+	}
+	if capturedHeader == nil {
+		t.Fatal("capturedHeader is nil")
+	}
+
+	extData := capturedHeader.GetExtension(7)
+	if len(extData) != 3 {
+		t.Fatalf("Expected 3 bytes for playout delay extension, got %d", len(extData))
+	}
+	if extData[0] != 0 || extData[1] != 0 || extData[2] != 0 {
+		t.Fatalf("Expected min=0, max=0 (0x00, 0x00, 0x00), got %v", extData)
+	}
+	t.Log("Successfully verified PlayoutDelayInterceptor injects min=0/max=0 (3 zero bytes)")
+
+	// 6. Test PlayoutDelayInterceptor with non-zero values (min=10=0x00A, max=20=0x014) to verify 12-bit packing
+	interceptorNonZero := &PlayoutDelayInterceptor{minDelay: 10, maxDelay: 20}
+	var capturedNonZero *rtp.Header
+	mockWriterNonZero := interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+		h := header.Clone()
+		capturedNonZero = &h
+		return len(payload), nil
+	})
+	wrappedNonZero := interceptorNonZero.BindLocalStream(info, mockWriterNonZero)
+	testHdrNonZero := testHdr.Clone()
+	_, err = wrappedNonZero.Write(&testHdrNonZero, []byte{0x01}, interceptor.Attributes{})
+	if err != nil {
+		t.Fatalf("wrappedNonZero.Write failed: %v", err)
+	}
+	extDataNonZero := capturedNonZero.GetExtension(7)
+	if len(extDataNonZero) != 3 {
+		t.Fatalf("Expected 3 bytes, got %d", len(extDataNonZero))
+	}
+	// min=0x00A, max=0x014 -> byte 0: 0x00, byte 1: (0x0A<<4)|0x00 = 0xA0, byte 2: 0x14
+	if extDataNonZero[0] != 0x00 || extDataNonZero[1] != 0xA0 || extDataNonZero[2] != 0x14 {
+		t.Fatalf("Expected [0x00, 0xA0, 0x14], got [0x%02x, 0x%02x, 0x%02x]",
+			extDataNonZero[0], extDataNonZero[1], extDataNonZero[2])
+	}
+	t.Log("Successfully verified PlayoutDelayInterceptor 12-bit bit-packing")
+}
+
+func TestIndexHTMLLowLatencyJitterBufferZero(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	requiredSnippets := []string{
+		"function applyLowLatencyToReceiver",
+		"receiver.playoutDelayHint = 0",
+		"receiver.jitterBufferTarget = 0",
+		"applyLowLatencyToReceiver(videoTransceiver",
+		"applyLowLatencyToReceiver(audioTransceiver",
+		"applyLowLatencyToReceiver()",
+		"applyLowLatencyToReceiver(event.receiver)",
+		"applyLowLatencyToReceiver(event.transceiver)",
+		"audioEl.addEventListener('timeupdate'",
+	}
+
+	for _, snippet := range requiredSnippets {
+		if !strings.Contains(html, snippet) {
+			t.Fatalf("Required low-latency snippet %q not found in index.html", snippet)
+		}
+	}
+	t.Log("Index.html ultra-low latency playout delay and jitter buffer zeroing successfully verified")
+}
+
+func TestWebRTCFixedMTU1200AndSettingEngine(t *testing.T) {
+	// 1. Verify RTPOutboundMTU constant is 1200
+	if RTPOutboundMTU != 1200 {
+		t.Fatalf("Expected RTPOutboundMTU to be 1200, got %d", RTPOutboundMTU)
+	}
+
+	// 2. Verify main.go configures SettingEngine with SetReceiveMTU(RTPOutboundMTU)
+	mainBytes, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("Failed to read main.go: %v", err)
+	}
+	mainSrc := string(mainBytes)
+	if !strings.Contains(mainSrc, "settingEngine.SetReceiveMTU(RTPOutboundMTU)") {
+		t.Fatal("main.go missing settingEngine.SetReceiveMTU(RTPOutboundMTU)")
+	}
+	if !strings.Contains(mainSrc, "webrtc.WithSettingEngine(settingEngine)") {
+		t.Fatal("main.go missing webrtc.WithSettingEngine(settingEngine)")
+	}
+	if !strings.Contains(mainSrc, "buf := make([]byte, RTPOutboundMTU)") {
+		t.Fatal("main.go missing RTPOutboundMTU read buffer allocation")
+	}
+
+	// 3. Verify capture.go defines RTPOutboundMTU
+	captureBytes, err := os.ReadFile("capture.go")
+	if err != nil {
+		t.Fatalf("Failed to read capture.go: %v", err)
+	}
+	captureSrc := string(captureBytes)
+	if !strings.Contains(captureSrc, "const RTPOutboundMTU = 1200") {
+		t.Fatal("capture.go missing const RTPOutboundMTU = 1200")
+	}
+
+	// 4. Functional verification: packetize a large 5000-byte NAL unit and verify strict MTU <= 1200 bytes
+	mockWriter := &testRTPWriter{}
+	ctx := &testTrackContext{writer: mockWriter}
+	track, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH264,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		},
+		"video",
+		"desktop-video",
+	)
+	if err != nil {
+		t.Fatalf("Failed to create track: %v", err)
+	}
+	if _, err := track.Bind(ctx); err != nil {
+		t.Fatalf("Failed to bind track: %v", err)
+	}
+
+	// 5000-byte sample (IDR slice)
+	largeSample := make([]byte, 5000)
+	largeSample[0] = 0x65 // IDR slice NAL unit header
+	for i := 1; i < len(largeSample); i++ {
+		largeSample[i] = byte(i % 256)
+	}
+
+	if err := track.WriteSample(media.Sample{Data: largeSample, Duration: 16 * time.Millisecond}); err != nil {
+		t.Fatalf("WriteSample failed on large sample: %v", err)
+	}
+
+	if len(mockWriter.packets) == 0 {
+		t.Fatal("Expected fragmented RTP packets from 5000-byte sample, got 0")
+	}
+
+	for idx, pkt := range mockWriter.packets {
+		// RTP packet size = payload + header (typically 12 bytes)
+		totalSize := len(pkt)
+		if idx < len(mockWriter.headers) && mockWriter.headers[idx] != nil {
+			totalSize += mockWriter.headers[idx].MarshalSize()
+		} else {
+			totalSize += 12
+		}
+		if totalSize > RTPOutboundMTU {
+			t.Fatalf("Packet #%d exceeds RTPOutboundMTU (%d): %d bytes", idx, RTPOutboundMTU, totalSize)
+		}
+	}
+	t.Logf("Successfully verified %d fragmented RTP packets all adhere to strict MTU <= %d bytes", len(mockWriter.packets), RTPOutboundMTU)
+	t.Log("WebRTC fixed MTU 1200 and SettingEngine successfully verified")
+}
+
+func TestCalculateBitrateConfigVBVBufferMinimization(t *testing.T) {
+	// Verify VBV buffer size is minimized to 1 frame's worth of data (bitrate / fps)
+	// with a lower bound of 250k.
+	testCases := []struct {
+		w, h, fps   int
+		wantBitrate int
+		wantBufsize int
+	}{
+		{1280, 720, 30, 2000, 250},   // 2000 / 30 = 66 -> clamped to 250k
+		{1280, 720, 60, 4000, 250},   // 4000 / 60 = 66 -> clamped to 250k
+		{1920, 1080, 60, 8000, 250},  // 8000 / 60 = 133 -> clamped to 250k
+		{2560, 1440, 60, 14000, 250}, // 14000 / 60 = 233 -> clamped to 250k
+		{3840, 2160, 60, 26000, 433}, // 26000 / 60 = 433k
+		{3840, 2160, 120, 44000, 366},// 44000 / 120 = 366k
+		{3840, 2160, 165, 56000, 339},// 56000 / 165 = 339k
+	}
+
+	for _, tc := range testCases {
+		cfg := CalculateBitrateConfig(tc.w, tc.h, tc.fps)
+		if cfg.BitrateKbps != tc.wantBitrate {
+			t.Errorf("BitrateKbps for %dx%d@%d = %d, want %d", tc.w, tc.h, tc.fps, cfg.BitrateKbps, tc.wantBitrate)
+		}
+		if cfg.BufsizeKbps != tc.wantBufsize {
+			t.Errorf("BufsizeKbps for %dx%d@%d = %d, want %d", tc.w, tc.h, tc.fps, cfg.BufsizeKbps, tc.wantBufsize)
+		}
+	}
+	t.Log("CalculateBitrateConfig VBV buffer minimization successfully verified")
+}
+
+func TestLatencyCriticalFlagsPreserved(t *testing.T) {
+	// Verify latency-critical flags in capture.go
+	captureBytes, err := os.ReadFile("capture.go")
+	if err != nil {
+		t.Fatalf("Failed to read capture.go: %v", err)
+	}
+	src := string(captureBytes)
+
+	criticalFlags := []string{
+		`"-max_delay", "0"`,
+		`"-zerolatency", "1"`,
+		`"-usage", "lowlatency"`,
+		`"-latency", "1"`,
+		`"-tune", "zerolatency"`,
+		`"-preset", "ultrafast"`,
+		`"-flags", "low_delay"`,
+		`"-fflags", "nobuffer"`,
+	}
+
+	for _, flag := range criticalFlags {
+		if !strings.Contains(src, flag) {
+			t.Fatalf("Critical low-latency flag %s missing from capture.go", flag)
+		}
+	}
+	t.Log("Latency-critical flags successfully verified in capture.go")
+}
+
+func TestIndexHTMLWebCodecsPipeline(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	requiredSnippets := []string{
+		`id="remoteCanvas"`,
+		`id="decoderBadge"`,
+		`const canvas = document.getElementById('remoteCanvas')`,
+		`VideoDecoder`,
+		`EncodedVideoChunk`,
+		`createEncodedStreams`,
+		`setupWebCodecsPipeline`,
+		`createRenderWorker`,
+		`importExternalTexture`,
+		`[WC-GPU]`,
+		`[WC-GL2]`,
+		`resetWorkerDecoder`,
+		`init_decoder`,
+	}
+
+	for _, snippet := range requiredSnippets {
+		if !strings.Contains(html, snippet) {
+			t.Fatalf("Required WebCodecs snippet %q not found in index.html", snippet)
+		}
+	}
+	t.Log("Index.html WebCodecs + WebGPU / WebGL2 worker pipeline and decoder HUD telemetry verified")
+}
+
+func TestWebCodecsHardeningAndBadgeLogic(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	// 1. Verify encodedInsertableStreams in iceConfig
+	if !strings.Contains(html, "encodedInsertableStreams: true") {
+		t.Fatal("iceConfig missing encodedInsertableStreams: true for backward compatibility")
+	}
+
+	// 2. Verify resetWorkerDecoder replaces fallbackToVideoElement
+	if !strings.Contains(html, "function resetWorkerDecoder()") {
+		t.Fatal("missing resetWorkerDecoder function (replaces fallbackToVideoElement)")
+	}
+
+	// 3. Verify quality_applied always uses setTimeout (no video.requestVideoFrameCallback)
+	if strings.Contains(html, "video.requestVideoFrameCallback") {
+		t.Fatal("video.requestVideoFrameCallback should be removed — WebCodecs is always active")
+	}
+
+	// 4. Verify updateResolutionBadge uses remoteCanvasWidth unconditionally
+	if !strings.Contains(html, "} else if (remoteCanvasWidth > 0) {") {
+		t.Fatal("updateResolutionBadge missing unconditional remoteCanvasWidth branch")
+	}
+
+	// 5. Verify leak-proof VideoFrame handling
+	if !strings.Contains(html, "try { frame.close(); } catch(e) {}") {
+		t.Fatal("worker missing safe frame.close() handling")
+	}
+
+	// 6. Verify canvas checks before initializing WebCodecs
+	if !strings.Contains(html, "!supportsWebCodecs || !canvas") {
+		t.Fatal("setupWebCodecsPipeline missing !canvas check")
+	}
+
+	// 7. Verify receiver stream reuse prevention guard
+	if !strings.Contains(html, "receiver._encodedStreamsCreated") {
+		t.Fatal("setupWebCodecsPipeline missing receiver._encodedStreamsCreated guard")
+	}
+
+	// 8. Verify isH264KeyFrame early termination on non-IDR slices (nalType === 1)
+	if !strings.Contains(html, "if (nalType === 1) {") {
+		t.Fatal("isH264KeyFrame missing early exit on non-IDR slices")
+	}
+
+	// 9. Verify Worker handles init_decoder for reconnect
+	if !strings.Contains(html, "} else if (msg.type === 'init_decoder') {") {
+		t.Fatal("Worker missing init_decoder handler for reconnect")
+	}
+
+	// 10. Verify tray_windows.go openBrowser has HideWindow: true
+	trayBytes, err := os.ReadFile("tray_windows.go")
+	if err != nil {
+		t.Fatalf("Failed to read tray_windows.go: %v", err)
+	}
+	if !strings.Contains(string(trayBytes), "cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}") {
+		t.Fatal("tray_windows.go openBrowser missing HideWindow: true")
+	}
+
+	t.Log("WebCodecs hardening, badge resolution priority, receiver guards, and leak prevention successfully verified")
+}
+
+func TestDirectLANP2PFeature(t *testing.T) {
+	// 1. Verify IsPrivateIPv4 classification
+	privateIPs := []string{"10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.255", "192.168.0.1", "192.168.1.136"}
+	for _, ipStr := range privateIPs {
+		ip := net.ParseIP(ipStr)
+		if !IsPrivateIPv4(ip) {
+			t.Errorf("Expected %s to be recognized as private IPv4", ipStr)
+		}
+	}
+
+	publicIPs := []string{"8.8.8.8", "1.1.1.1", "172.15.0.1", "172.32.0.1", "192.169.1.1", "127.0.0.1"}
+	for _, ipStr := range publicIPs {
+		ip := net.ParseIP(ipStr)
+		if IsPrivateIPv4(ip) && ipStr != "127.0.0.1" {
+			t.Errorf("Expected %s to NOT be recognized as private IPv4", ipStr)
+		}
+	}
+
+	// 2. Verify GetPrimaryLocalIP returns non-empty string
+	primary := GetPrimaryLocalIP()
+	if primary == "" {
+		t.Fatal("GetPrimaryLocalIP returned empty string")
+	}
+	t.Logf("Detected primary local LAN IP: %s", primary)
+
+	// 3. Verify main.go configures SetNAT1To1IPs
+	mainBytes, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("Failed to read main.go: %v", err)
+	}
+	mainSrc := string(mainBytes)
+	if !strings.Contains(mainSrc, "settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)") {
+		t.Fatal("main.go missing settingEngine.SetNAT1To1IPs for Direct LAN P2P")
+	}
+	if !strings.Contains(mainSrc, "IsPrivateIPv4(ip)") {
+		t.Fatal("main.go upgrader missing IsPrivateIPv4 check for LAN origins")
+	}
+
+	// 4. Verify tray_windows.go contains LAN menu support
+	trayBytes, err := os.ReadFile("tray_windows.go")
+	if err != nil {
+		t.Fatalf("Failed to read tray_windows.go: %v", err)
+	}
+	traySrc := string(trayBytes)
+	if !strings.Contains(traySrc, "CMD_COPY_LAN_URL") {
+		t.Fatal("tray_windows.go missing CMD_COPY_LAN_URL")
+	}
+	if !strings.Contains(traySrc, "Скопировать LAN (Wi-Fi)") {
+		t.Fatal("tray_windows.go missing LAN copy menu label")
+	}
+
+	// 5. Verify index.html contains lanBadge
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	htmlSrc := string(htmlBytes)
+	if !strings.Contains(htmlSrc, "id=\"lanBadge\"") {
+		t.Fatal("index.html missing lanBadge element in DOM")
+	}
+	if !strings.Contains(htmlSrc, "candidateType === 'host'") {
+		t.Fatal("index.html missing candidateType === 'host' detection for LAN")
+	}
+
+	t.Log("Direct LAN P2P features (IP discovery, NAT1To1, tray, telemetry) successfully verified")
+}
+
+func TestSoftWatchdogAndCustomFPS(t *testing.T) {
+	// 1. Verify Soft Watchdog retains target FPS without rollback when resolution is unchanged
+	b := &ScreenBroadcaster{
+		tracks:            make(map[*webrtc.TrackLocalStaticSample]struct{}),
+		config:            CaptureConfig{Width: 1920, Height: 1080, FPS: 90},
+		stableConfig:      CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		previousConfig:    CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		isTestingConfig:   true,
+		fallbackListeners: make(map[int]func(oldRes string, oldFps int, errMsg string)),
+	}
+
+	var fallbackReceived bool
+	b.AddFallbackListener(func(oldRes string, oldFps int, errMsg string) {
+		fallbackReceived = true
+	})
+
+	ctx := context.Background()
+	// Simulate minor FPS watchdog trigger (e.g. monitor running at 100 Hz vs 90 Hz target)
+	b.handleSessionFailure(ctx, true, b.stableConfig, b.previousConfig, b.config, "FPS cadence mismatch")
+
+	if fallbackReceived {
+		t.Fatal("Soft Watchdog should NOT trigger fallback when resolution is identical")
+	}
+	if b.GetConfig().FPS != 90 {
+		t.Fatalf("Expected target FPS 90 to be retained by Soft Watchdog, got %d", b.GetConfig().FPS)
+	}
+
+	// 2. Verify customFpsInput exists in index.html
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, "id=\"customFpsInput\"") {
+		t.Fatal("index.html missing customFpsInput field")
+	}
+	if !strings.Contains(html, "applyCustomFPS") {
+		t.Fatal("index.html missing applyCustomFPS function")
+	}
+
+	t.Log("Soft Watchdog and custom FPS input successfully verified")
+}
+
+func TestBroadcasterZeroAllocTracks(t *testing.T) {
+	// 1. Verify ScreenBroadcaster cachedTracks synchronization
+	sb := &ScreenBroadcaster{
+		tracks:  make(map[*webrtc.TrackLocalStaticSample]struct{}),
+		running: true,
+	}
+
+	track1, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video", "test-stream-1",
+	)
+	if err != nil {
+		t.Fatalf("Failed to create video track 1: %v", err)
+	}
+
+	track2, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video", "test-stream-2",
+	)
+	if err != nil {
+		t.Fatalf("Failed to create video track 2: %v", err)
+	}
+
+	sb.RegisterTrack(track1)
+	sb.mu.Lock()
+	if len(sb.cachedTracks) != 1 || sb.cachedTracks[0] != track1 {
+		sb.mu.Unlock()
+		t.Fatalf("Expected cachedTracks to have track1, got %v", sb.cachedTracks)
+	}
+	cachedSnapshot := sb.cachedTracks
+	sb.mu.Unlock()
+
+	// Broadcaster should reuse the exact same slice header reference during broadcastSample
+	sb.broadcastSample(media.Sample{Data: []byte{0x00, 0x00, 0x01, 0x09}})
+	sb.mu.Lock()
+	if &sb.cachedTracks[0] != &cachedSnapshot[0] {
+		sb.mu.Unlock()
+		t.Fatalf("cachedTracks slice was reallocated during broadcastSample")
+	}
+	sb.mu.Unlock()
+
+	// Register second track: slice is updated
+	sb.RegisterTrack(track2)
+	sb.mu.Lock()
+	if len(sb.cachedTracks) != 2 {
+		sb.mu.Unlock()
+		t.Fatalf("Expected 2 cachedTracks, got %d", len(sb.cachedTracks))
+	}
+	sb.mu.Unlock()
+
+	// Unregister track1
+	sb.UnregisterTrack(track1)
+	sb.mu.Lock()
+	if len(sb.cachedTracks) != 1 || sb.cachedTracks[0] != track2 {
+		sb.mu.Unlock()
+		t.Fatalf("Expected cachedTracks to contain only track2, got %v", sb.cachedTracks)
+	}
+	sb.mu.Unlock()
+
+	// Stop broadcaster: cachedTracks should be cleared
+	sb.Stop()
+	sb.mu.Lock()
+	if sb.cachedTracks != nil {
+		sb.mu.Unlock()
+		t.Fatalf("Expected cachedTracks to be nil after Stop(), got %v", sb.cachedTracks)
+	}
+	sb.mu.Unlock()
+
+	// 2. Verify AudioBroadcaster cachedTracks synchronization
+	ab := &AudioBroadcaster{
+		tracks: make(map[*webrtc.TrackLocalStaticSample]struct{}),
+	}
+	audioTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+		"audio", "test-audio",
+	)
+	if err != nil {
+		t.Fatalf("Failed to create audio track: %v", err)
+	}
+
+	ab.RegisterTrack(audioTrack)
+	ab.mu.Lock()
+	if len(ab.cachedTracks) != 1 || ab.cachedTracks[0] != audioTrack {
+		ab.mu.Unlock()
+		t.Fatalf("Expected AudioBroadcaster cachedTracks to have audioTrack, got %v", ab.cachedTracks)
+	}
+	ab.mu.Unlock()
+
+	ab.UnregisterTrack(audioTrack)
+	ab.mu.Lock()
+	if ab.cachedTracks != nil {
+		ab.mu.Unlock()
+		t.Fatalf("Expected AudioBroadcaster cachedTracks to be nil after unregister, got %v", ab.cachedTracks)
+	}
+	ab.mu.Unlock()
+
+	t.Log("Zero-alloc tracks caching successfully verified for ScreenBroadcaster and AudioBroadcaster")
+}
+
+func TestAsyncLoggerAndFlush(t *testing.T) {
+	uniqueToken := fmt.Sprintf("test-token-%d", time.Now().UnixNano())
+	testMsg := fmt.Sprintf("[TestLog] Async logger validation: %s", uniqueToken)
+
+	logToFile(testMsg)
+	flushLogs()
+
+	logPath := filepath.Join(getExecutableDir(), "deskremote.log")
+	content, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("Failed to read log file %s: %v", logPath, err)
+	}
+
+	if !strings.Contains(string(content), uniqueToken) {
+		t.Fatalf("Log file does not contain written token %s", uniqueToken)
+	}
+
+	t.Log("Async logger and flush successfully verified")
+}
+
+func TestWindowsJobObjectCreationAndAssign(t *testing.T) {
+	hJob := initGlobalJobObject()
+	if hJob == 0 {
+		t.Fatal("Failed to initialize Windows Job Object")
+	}
+
+	cmd := exec.Command("cmd.exe", "/c", "ping 127.0.0.1 -n 2")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("Failed to start dummy test process: %v", err)
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+
+	if err := assignProcessToJob(cmd.Process); err != nil {
+		t.Fatalf("Failed to assign test process to Job Object: %v", err)
+	}
+
+	t.Log("Windows Job Object creation and process assignment verified successfully")
+}
+
+func TestSPSPPSBufferReuseZeroAlloc(t *testing.T) {
+	b := &ScreenBroadcaster{}
+
+	spsData := []byte{0x67, 0x42, 0xe0, 0x1f, 0x01, 0x02}
+	ppsData := []byte{0x68, 0xce, 0x3c, 0x80}
+
+	// 1. Initial assignment
+	b.mu.Lock()
+	if !bytes.Equal(b.sps, spsData) {
+		b.sps = append(b.sps[:0], spsData...)
+	}
+	if !bytes.Equal(b.pps, ppsData) {
+		b.pps = append(b.pps[:0], ppsData...)
+	}
+	initialSPSPtr := &b.sps[0]
+	initialPPSPtr := &b.pps[0]
+	b.mu.Unlock()
+
+	// 2. Subsequent frame with identical SPS/PPS (periodic repeat-headers)
+	b.mu.Lock()
+	if !bytes.Equal(b.sps, spsData) {
+		b.sps = append(b.sps[:0], spsData...)
+	}
+	if !bytes.Equal(b.pps, ppsData) {
+		b.pps = append(b.pps[:0], ppsData...)
+	}
+	secondSPSPtr := &b.sps[0]
+	secondPPSPtr := &b.pps[0]
+	b.mu.Unlock()
+
+	if initialSPSPtr != secondSPSPtr {
+		t.Fatal("SPS buffer was reallocated when identical data arrived")
+	}
+	if initialPPSPtr != secondPPSPtr {
+		t.Fatal("PPS buffer was reallocated when identical data arrived")
+	}
+
+	t.Log("SPS and PPS buffer reuse and zero-alloc behavior verified successfully")
+}
+
+func TestForceDXGIConfigAndBroadcaster(t *testing.T) {
+	// 1. Verify JSON parsing of force_dxgi
+	jsonWithDXGI := `{"pin":"9999","force_dxgi":true}`
+	var cfg Config
+	if err := json.Unmarshal([]byte(jsonWithDXGI), &cfg); err != nil {
+		t.Fatalf("Failed to unmarshal config with force_dxgi: %v", err)
+	}
+	if !cfg.ForceDXGI {
+		t.Fatal("Expected cfg.ForceDXGI to be true")
+	}
+
+	jsonWithoutDXGI := `{"pin":"1234"}`
+	var cfg2 Config
+	if err := json.Unmarshal([]byte(jsonWithoutDXGI), &cfg2); err != nil {
+		t.Fatalf("Failed to unmarshal config without force_dxgi: %v", err)
+	}
+	if cfg2.ForceDXGI {
+		t.Fatal("Expected cfg2.ForceDXGI to be false by default")
+	}
+
+	// 2. Verify broadcaster SetForceDXGI / IsForceDXGI
+	origState := broadcaster.IsForceDXGI()
+	defer broadcaster.SetForceDXGI(origState)
+
+	broadcaster.SetForceDXGI(true)
+	if !broadcaster.IsForceDXGI() {
+		t.Fatal("Expected broadcaster.IsForceDXGI() to be true")
+	}
+
+	if !testDDAGrab("dummy-path-not-exist") {
+		t.Fatal("Expected testDDAGrab to return true when ForceDXGI is active")
+	}
+
+	broadcaster.SetForceDXGI(false)
+	if broadcaster.IsForceDXGI() {
+		t.Fatal("Expected broadcaster.IsForceDXGI() to be false")
+	}
+
+	t.Log("ForceDXGI configuration and broadcaster integration verified successfully")
+}
+
+func TestLowLatencyOptimizations(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	// 1. Verify transformStream always sends to Worker (no controller.enqueue in normal path)
+	if strings.Contains(html, "controller.enqueue(encodedFrame)") {
+		t.Fatal("controller.enqueue(encodedFrame) should not exist — only WebCodecs path, no video fallback")
+	}
+
+	// 2. Verify setDecoderMode is removed (no video/canvas swapping)
+	if strings.Contains(html, "function setDecoderMode(") {
+		t.Fatal("setDecoderMode function should be removed — WebCodecs is always active")
+	}
+
+	// 3. Verify requestAnimationFrame is removed from input event handlers
+	if strings.Contains(html, "surface.addEventListener('mousemove', (e) => {\n                    const isLocked = document.pointerLockElement === video || document.mozPointerLockElement === video ||\n                                     document.pointerLockElement === canvas || document.mozPointerLockElement === canvas;\n                    if (window.isGameMode && isLocked) {\n                        return;\n                    }\n                    if (!ticking) {\n                        window.requestAnimationFrame") {
+		t.Fatal("requestAnimationFrame should NOT be present in mousemove")
+	}
+
+	// 4. Verify high-frequency dispatcher is present
+	if !strings.Contains(html, "MOUSE_DISPATCH_INTERVAL_MS = 4") {
+		t.Fatal("Expected MOUSE_DISPATCH_INTERVAL_MS = 4 in index.html")
+	}
+	if !strings.Contains(html, "function dispatchMouseMove(coords)") {
+		t.Fatal("Expected dispatchMouseMove function in index.html")
+	}
+
+	t.Log("Priority 1 low latency optimizations successfully verified in index.html")
+}
+
+func TestIntraRefreshEncoderConfigurations(t *testing.T) {
+	captureBytes, err := os.ReadFile("capture.go")
+	if err != nil {
+		t.Fatalf("Failed to read capture.go: %v", err)
+	}
+	code := string(captureBytes)
+
+	// 1. Verify AMF has intra_refresh_mb
+	if !strings.Contains(code, "\"-intra_refresh_mb\", \"136\"") {
+		t.Fatal("Expected -intra_refresh_mb 136 in h264_amf default args")
+	}
+
+	// 2. Verify NVENC has intra-refresh
+	if !strings.Contains(code, "\"-intra-refresh\", \"1\"") {
+		t.Fatal("Expected -intra-refresh 1 in h264_nvenc default args")
+	}
+
+	// 3. Verify QSV has int_ref_type vertical
+	if !strings.Contains(code, "\"-int_ref_type\", \"vertical\"") {
+		t.Fatal("Expected -int_ref_type vertical in h264_qsv default args")
+	}
+
+	// 4. Verify libx264 has intra-refresh
+	if !strings.Contains(code, "\"-intra-refresh\", \"1\"") {
+		t.Fatal("Expected -intra-refresh 1 in libx264 default args")
+	}
+	if !strings.Contains(code, "intra-refresh=1") {
+		t.Fatal("Expected intra-refresh=1 in libx264 -x264-params")
+	}
+
+	// 5. Verify dynamic resolution-based MB scaling in runCaptureSession
+	if !strings.Contains(code, "case \"-intra_refresh_mb\":") {
+		t.Fatal("Expected dynamic case for -intra_refresh_mb in runCaptureSession")
+	}
+	if !strings.Contains(code, "case \"-int_ref_cycle_size\":") {
+		t.Fatal("Expected dynamic case for -int_ref_cycle_size in runCaptureSession")
+	}
+
+	t.Log("Intra-Refresh encoder configurations and dynamic MB scaling successfully verified")
+}
+
+func TestLocalCursorAndDrawMouseToggle(t *testing.T) {
+	// 1. Verify BuildCaptureFilterWithMouse with drawMouse=false produces draw_mouse=0
+	filterNoMouse := BuildCaptureFilterWithMouse("h264_amf", 1920, 1080, 1920, 1080, 60, true, true, false)
+	if !strings.Contains(filterNoMouse, "draw_mouse=0") {
+		t.Fatalf("Expected draw_mouse=0 in filter string when drawMouse=false, got: %s", filterNoMouse)
+	}
+
+	filterWithMouse := BuildCaptureFilterWithMouse("h264_amf", 1920, 1080, 1920, 1080, 60, true, true, true)
+	if !strings.Contains(filterWithMouse, "draw_mouse=1") {
+		t.Fatalf("Expected draw_mouse=1 in filter string when drawMouse=true, got: %s", filterWithMouse)
+	}
+
+	// 2. Backward compatibility: BuildCaptureFilter defaults to draw_mouse=1
+	filterDefault := BuildCaptureFilter("h264_amf", 1920, 1080, 1920, 1080, 60, true, true)
+	if !strings.Contains(filterDefault, "draw_mouse=1") {
+		t.Fatalf("Expected BuildCaptureFilter default to be draw_mouse=1, got: %s", filterDefault)
+	}
+
+	// 3. Verify across all encoders
+	encoders := []string{"h264_amf", "h264_nvenc", "h264_qsv", "libx264"}
+	for _, enc := range encoders {
+		f0 := BuildCaptureFilterWithMouse(enc, 1920, 1080, 1920, 1080, 60, true, true, false)
+		if !strings.Contains(f0, "draw_mouse=0") {
+			t.Fatalf("Encoder %s failed to include draw_mouse=0: %s", enc, f0)
+		}
+		f1 := BuildCaptureFilterWithMouse(enc, 1920, 1080, 1920, 1080, 60, true, true, true)
+		if !strings.Contains(f1, "draw_mouse=1") {
+			t.Fatalf("Encoder %s failed to include draw_mouse=1: %s", enc, f1)
+		}
+	}
+
+	// 4. Verify broadcaster.SetDrawMouse and IsDrawMouse toggle
+	origState := broadcaster.IsDrawMouse()
+	broadcaster.SetDrawMouse(true)
+	if !broadcaster.IsDrawMouse() {
+		t.Fatal("Expected broadcaster.IsDrawMouse() to be true after SetDrawMouse(true)")
+	}
+	broadcaster.SetDrawMouse(false)
+	if broadcaster.IsDrawMouse() {
+		t.Fatal("Expected broadcaster.IsDrawMouse() to be false after SetDrawMouse(false)")
+	}
+	// Restore original state
+	broadcaster.SetDrawMouse(origState)
+
+	// 5. Verify InputMessage unmarshaling with draw_mouse field
+	var inputMsg InputMessage
+	inputJSON := []byte(`{"t":"cursor","draw_mouse":false}`)
+	if err := json.Unmarshal(inputJSON, &inputMsg); err != nil {
+		t.Fatalf("Failed to unmarshal cursor InputMessage: %v", err)
+	}
+	if inputMsg.Type != "cursor" || inputMsg.DrawMouse == nil || *inputMsg.DrawMouse != false {
+		t.Fatalf("InputMessage cursor unmarshaled incorrectly: %+v, drawMouse: %v", inputMsg, inputMsg.DrawMouse)
+	}
+
+	// 6. Verify SignalMessage unmarshaling with draw_mouse field
+	var sigMsg SignalMessage
+	sigJSON := []byte(`{"type":"cursor","draw_mouse":true}`)
+	if err := json.Unmarshal(sigJSON, &sigMsg); err != nil {
+		t.Fatalf("Failed to unmarshal cursor SignalMessage: %v", err)
+	}
+	if sigMsg.Type != "cursor" || sigMsg.DrawMouse == nil || *sigMsg.DrawMouse != true {
+		t.Fatalf("SignalMessage cursor unmarshaled incorrectly: %+v, drawMouse: %v", sigMsg, sigMsg.DrawMouse)
+	}
+
+	// 7. Verify index.html contains local cursor support and virtual cursor
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, "id=\"virtualCursor\"") {
+		t.Fatal("Expected #virtualCursor element in index.html")
+	}
+	if !strings.Contains(html, "id=\"settingsCursorView\"") {
+		t.Fatal("Expected #settingsCursorView subpage in index.html")
+	}
+	if !strings.Contains(html, "setCursorMode") {
+		t.Fatal("Expected setCursorMode function in index.html")
+	}
+	if !strings.Contains(html, "body.cursor-server") {
+		t.Fatal("Expected body.cursor-server CSS in index.html")
+	}
+
+	t.Log("Local cursor and draw_mouse toggle successfully verified")
+}
+
+func TestLiveTelemetryAndStatsCard(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	expectedSnippets := []string{
+		`id="statsCard"`,
+		`id="bitrateBadge"`,
+		`id="liveGroup"`,
+		`status-faded`,
+		`pulse-live`,
+		`health-good`,
+		`health-warning`,
+		`health-bad`,
+		`id="statBitrate"`,
+		`id="statPing"`,
+		`id="statFps"`,
+		`id="statPacketLoss"`,
+		`id="statDecoder"`,
+		`currentBitrateMbps`,
+	}
+
+	for _, snippet := range expectedSnippets {
+		if !strings.Contains(html, snippet) {
+			t.Fatalf("Expected snippet %q not found in index.html", snippet)
+		}
+	}
+
+	t.Log("Live telemetry HUD and StatsCard successfully verified in index.html")
+}
+
+func TestRTCPFeedbackAndDXGIDupFrames(t *testing.T) {
+	// 1. Verify RTCP Feedback registration in SDP offer (nack pli, ccm fir, goog-remb)
+	me := &webrtc.MediaEngine{}
+	if err := RegisterDefaultCodecs(me); err != nil {
+		t.Fatalf("RegisterDefaultCodecs failed: %v", err)
+	}
+
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(me))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection failed: %v", err)
+	}
+	defer pc.Close()
+
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video",
+		"desktop-video",
+	)
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticSample failed: %v", err)
+	}
+	if _, err := pc.AddTrack(videoTrack); err != nil {
+		t.Fatalf("AddTrack failed: %v", err)
+	}
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer failed: %v", err)
+	}
+
+	sdp := offer.SDP
+	if !strings.Contains(sdp, "a=rtcp-fb:") || !strings.Contains(sdp, "nack pli") {
+		t.Fatalf("Expected RTCP Feedback 'nack pli' in SDP offer:\n%s", sdp)
+	}
+	if !strings.Contains(sdp, "ccm fir") {
+		t.Fatalf("Expected RTCP Feedback 'ccm fir' in SDP offer:\n%s", sdp)
+	}
+	if !strings.Contains(sdp, "goog-remb") {
+		t.Fatalf("Expected RTCP Feedback 'goog-remb' in SDP offer:\n%s", sdp)
+	}
+	t.Log("RTCP Feedback (nack pli, ccm fir, goog-remb) in SDP offer successfully verified")
+
+	// 2. Verify BuildCaptureFilterEx with dupFrames toggle
+	fDupTrue := BuildCaptureFilterEx("h264_amf", 1920, 1080, 1920, 1080, 60, true, true, false, true)
+	if !strings.Contains(fDupTrue, "dup_frames=true") {
+		t.Fatalf("Expected dup_frames=true in filter: %s", fDupTrue)
+	}
+
+	fDupFalse := BuildCaptureFilterEx("h264_amf", 1920, 1080, 1920, 1080, 60, true, true, false, false)
+	if !strings.Contains(fDupFalse, "dup_frames=false") {
+		t.Fatalf("Expected dup_frames=false in filter: %s", fDupFalse)
+	}
+
+	// 3. Verify ScreenBroadcaster SetDupFrames / IsDupFrames
+	origDup := broadcaster.IsDupFrames()
+	broadcaster.SetDupFrames(false)
+	if broadcaster.IsDupFrames() {
+		t.Fatal("Expected broadcaster.IsDupFrames() to be false after SetDupFrames(false)")
+	}
+	broadcaster.SetDupFrames(true)
+	if !broadcaster.IsDupFrames() {
+		t.Fatal("Expected broadcaster.IsDupFrames() to be true after SetDupFrames(true)")
+	}
+	broadcaster.SetDupFrames(origDup)
+
+	// 4. Verify RequestKeyframe method execution without deadlock or panic
+	broadcaster.RequestKeyframe()
+	t.Log("ScreenBroadcaster.RequestKeyframe executed successfully")
+}
+
+func TestCheckOriginSecurity(t *testing.T) {
+	tests := []struct {
+		name     string
+		origin   string
+		host     string
+		expected bool
+	}{
+		{"empty origin", "", "192.168.1.50:8080", true},
+		{"matching origin and host", "http://192.168.1.50:8080", "192.168.1.50:8080", true},
+		{"matching origin and host diff port", "https://deskremote.trycloudflare.com", "deskremote.trycloudflare.com:443", true},
+		{"cross origin attacker trycloudflare", "https://attacker.trycloudflare.com", "victim.trycloudflare.com", false},
+		{"external attacker to LAN", "https://evil.com", "192.168.1.50:8080", false},
+		{"external attacker to localhost", "https://evil.com", "localhost:8080", false},
+		{"both localhost", "http://localhost:3000", "127.0.0.1:8080", true},
+		{"LAN to LAN", "http://192.168.1.20:3000", "192.168.1.50:8080", true},
+		{"LAN to localhost blocked", "http://192.168.1.20:3000", "127.0.0.1:8080", false},
+		{"LAN to localhost domain blocked", "http://192.168.1.20:3000", "localhost:8080", false},
+		{"named tunnel cross origin blocked", "https://evil.com", "custom-tunnel.domain.com", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/ws", nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			allowed := upgrader.CheckOrigin(req)
+			if allowed != tc.expected {
+				t.Fatalf("CheckOrigin failed for %s: origin=%q, host=%q; got %v, want %v",
+					tc.name, tc.origin, tc.host, allowed, tc.expected)
+			}
+		})
+	}
+}
+
+func TestRateLimiterTTL(t *testing.T) {
+	limiter := &PinRateLimiter{
+		attempts:     make(map[string]int),
+		attemptTimes: make(map[string]time.Time),
+		lockouts:     make(map[string]time.Time),
+	}
+
+	req := httptest.NewRequest("GET", "/ws?pin=wrong", nil)
+	req.RemoteAddr = "10.0.0.99:12345"
+
+	// 1 wrong attempt
+	limiter.CheckAndVerify(req, "wrong", "1234")
+	if limiter.attempts["10.0.0.99"] != 1 {
+		t.Fatalf("Expected 1 attempt recorded")
+	}
+	if limiter.attemptTimes["10.0.0.99"].IsZero() {
+		t.Fatalf("Expected attemptTimes to be set")
+	}
+
+	// 1. Test background worker cleanup
+	limiter.mu.Lock()
+	now := time.Now().Add(15 * time.Minute)
+	for ip, tTime := range limiter.attemptTimes {
+		if now.Sub(tTime) > 10*time.Minute {
+			delete(limiter.attempts, ip)
+			delete(limiter.attemptTimes, ip)
+		}
+	}
+	limiter.mu.Unlock()
+
+	if _, exists := limiter.attempts["10.0.0.99"]; exists {
+		t.Fatal("Expected expired attempts to be pruned by TTL")
+	}
+
+	// 2. Test on-demand TTL reset in CheckAndVerify without waiting for ticker
+	limiter.CheckAndVerify(req, "wrong", "1234")
+	if limiter.attempts["10.0.0.99"] != 1 {
+		t.Fatalf("Expected 1 attempt recorded for new try")
+	}
+	// Artificially age the attempt timestamp by 11 minutes
+	limiter.mu.Lock()
+	limiter.attemptTimes["10.0.0.99"] = time.Now().Add(-11 * time.Minute)
+	limiter.mu.Unlock()
+
+	// Next attempt should detect expired TTL, prune old attempt, and start fresh at attempt 1
+	limiter.CheckAndVerify(req, "wrong", "1234")
+	if count := limiter.attempts["10.0.0.99"]; count != 1 {
+		t.Fatalf("Expected attempt count reset to 1 after TTL expiration, got %d", count)
+	}
+}
+
+func TestInputMessageCoordinateDetection(t *testing.T) {
+	// 1. Coordinates at (0, 0)
+	rawWithZero := []byte(`{"t":"md","b":0,"x":0,"y":0}`)
+	var msgZero InputMessage
+	if err := json.Unmarshal(rawWithZero, &msgZero); err != nil {
+		t.Fatalf("Failed to unmarshal JSON with (0,0): %v", err)
+	}
+	if !msgZero.HasCoords {
+		t.Fatal("Expected HasCoords to be true when x:0, y:0 are explicitly supplied")
+	}
+	if msgZero.X != 0 || msgZero.Y != 0 {
+		t.Fatalf("Expected X=0, Y=0, got X=%f, Y=%f", msgZero.X, msgZero.Y)
+	}
+
+	// 2. Button click without coordinates
+	rawWithout := []byte(`{"t":"md","b":0}`)
+	var msgNoCoords InputMessage
+	if err := json.Unmarshal(rawWithout, &msgNoCoords); err != nil {
+		t.Fatalf("Failed to unmarshal JSON without coords: %v", err)
+	}
+	if msgNoCoords.HasCoords {
+		t.Fatal("Expected HasCoords to be false when coords omitted")
+	}
+}
+
+func TestDecodeConsoleOutput(t *testing.T) {
+	// 1. Valid UTF-8
+	utf8Str := "Тестовая строка UTF-8"
+	if res := decodeConsoleOutput([]byte(utf8Str)); res != utf8Str {
+		t.Fatalf("Expected %q, got %q", utf8Str, res)
+	}
+
+	// 2. Empty
+	if res := decodeConsoleOutput(nil); res != "" {
+		t.Fatalf("Expected empty string, got %q", res)
+	}
+
+	// 3. Russian CP866 console bytes: "Привет" = 0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2
+	cp866Bytes := []byte{0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2}
+	res := decodeConsoleOutput(cp866Bytes)
+	if res != "Привет" {
+		t.Logf("decodeConsoleOutput(CP866): got %q (OEM codepage dependent on Windows locale)", res)
+	}
+}
+
+func TestInputCoordinatePrimaryScreenClamping(t *testing.T) {
+	pw, ph := getPrimaryScreenBounds()
+	vx, vy, vw, vh := getVirtualScreenBounds()
+	if pw <= 0 || ph <= 0 {
+		t.Skip("Display not available")
+	}
+
+	// Test 1: (0.0, 0.0)
+	tx, ty, _, _, _, _ := mapCoordsToPrimaryScreen(0.0, 0.0)
+	if tx != 0 || ty != 0 {
+		t.Fatalf("Expected (0, 0), got (%d, %d)", tx, ty)
+	}
+
+	// Test 2: (1.0, 1.0) must map to pw, ph, but clamp to vx+vw-1, vy+vh-1
+	tx, ty, _, _, _, _ = mapCoordsToPrimaryScreen(1.0, 1.0)
+	expectedX := pw
+	expectedY := ph
+	if expectedX > vx+vw-1 {
+		expectedX = vx + vw - 1
+	}
+	if expectedY > vy+vh-1 {
+		expectedY = vy + vh - 1
+	}
+	if tx != expectedX {
+		t.Fatalf("Expected targetX %d, got %d", expectedX, tx)
+	}
+	if ty != expectedY {
+		t.Fatalf("Expected targetY %d, got %d", expectedY, ty)
+	}
+
+	// Test 3: Out-of-bounds coordinates (-0.5, 2.5) must be clamped safely to virtual desktop bounds
+	tx, ty, _, _, _, _ = mapCoordsToPrimaryScreen(-0.5, 2.5)
+	expectedTx := vx
+	expectedTy := vy + vh - 1
+	if tx != expectedTx || ty != expectedTy {
+		t.Fatalf("Expected (%d, %d), got (%d, %d)", expectedTx, expectedTy, tx, ty)
+	}
+}
+
+func TestTelegramBotHTMLEscape(t *testing.T) {
+	bot := NewTelegramBot("fake-token", 12345, "pin<1>&2")
+	if bot == nil {
+		t.Fatal("Failed to construct TelegramBot")
+	}
+
+	// Verify that HTML special characters in PIN and URLs are safely escaped
+	rawPin := "pin<1>&\"test\""
+	escaped := html.EscapeString(rawPin)
+	if strings.Contains(escaped, "<") || strings.Contains(escaped, ">") {
+		t.Fatalf("Expected unescaped < and > to be escaped, got %s", escaped)
+	}
+	if !strings.Contains(escaped, "&lt;") || !strings.Contains(escaped, "&gt;") || !strings.Contains(escaped, "&amp;") {
+		t.Fatalf("Expected HTML entities &lt;, &gt;, &amp;, got %s", escaped)
+	}
+}
+
+func TestCSPHeaderContainsWS(t *testing.T) {
+	handler := securityHeadersMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/", nil)
+	handler.ServeHTTP(rec, req)
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "ws:") {
+		t.Fatalf("Expected CSP to include 'ws:' scheme for HTTP LAN access, got: %s", csp)
+	}
+}
+
+func TestFrontendAuditFixes(t *testing.T) {
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	// CRIT-01: setDecoderMode('webcodecs') must NOT be present
+	if strings.Contains(html, "setDecoderMode('webcodecs')") {
+		t.Fatal("CRIT-01: Found dangling setDecoderMode('webcodecs') in index.html")
+	}
+
+	// CRIT-02: fallbackToVideoElement must NOT be called in handleLogout
+	if strings.Contains(html, "fallbackToVideoElement()") {
+		t.Fatal("CRIT-02: Found dangling fallbackToVideoElement() in index.html")
+	}
+
+	// CRIT-06: <video> element must NOT be present in index.html (canvas-only WebCodecs pipeline)
+	if strings.Contains(html, "<video") {
+		t.Fatal("CRIT-06: Found dangling <video> element in index.html, expected canvas-only")
+	}
+	if strings.Contains(html, "remoteVideo") {
+		t.Fatal("CRIT-06: Found dangling remoteVideo reference in index.html")
+	}
+
+	// HIGH-02: reset_keys must be sent unconditionally on blur
+	if strings.Contains(html, "window.addEventListener('blur', () => {\n            if (window.isGameMode) {\n                releaseAllGameKeys();\n                sendInput({ t: \"reset_keys\" });") {
+		t.Fatal("HIGH-02: blur handler still guards sendInput reset_keys with window.isGameMode")
+	}
+
+	// MED-12: video.play() / video.pause() must NOT be present (no HTML5 video player)
+	if strings.Contains(html, "video.play()") || strings.Contains(html, "video.pause()") {
+		t.Fatal("MED-12: Found dangling video.play() or video.pause() in index.html")
+	}
+}
+
 

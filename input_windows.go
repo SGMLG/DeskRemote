@@ -2,21 +2,39 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	user32               = syscall.NewLazyDLL("user32.dll")
-	procSetCursorPos     = user32.NewProc("SetCursorPos")
-	procMouseEvent       = user32.NewProc("mouse_event")
-	procKeybdEvent       = user32.NewProc("keybd_event")
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	procLockWorkStation  = user32.NewProc("LockWorkStation")
-	procSendInput        = user32.NewProc("SendInput")
+	user32                 = syscall.NewLazyDLL("user32.dll")
+	procSetCursorPos       = user32.NewProc("SetCursorPos")
+	procMouseEvent         = user32.NewProc("mouse_event")
+	procKeybdEvent         = user32.NewProc("keybd_event")
+	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
+	procLockWorkStation    = user32.NewProc("LockWorkStation")
+	procSendInput          = user32.NewProc("SendInput")
 	procSetProcessDPIAware = user32.NewProc("SetProcessDPIAware")
+	procMapVirtualKeyW     = user32.NewProc("MapVirtualKeyW")
+	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
+	procGetKeyboardLayout        = user32.NewProc("GetKeyboardLayout")
+	procPostMessageW             = user32.NewProc("PostMessageW")
+	procLoadKeyboardLayoutW      = user32.NewProc("LoadKeyboardLayoutW")
+	procActivateKeyboardLayout   = user32.NewProc("ActivateKeyboardLayout")
+	procAttachThreadInput        = user32.NewProc("AttachThreadInput")
+	procGetCurrentThreadId       = kernel32.NewProc("GetCurrentThreadId")
+	procShellExecuteExW          = shell32.NewProc("ShellExecuteExW")
 )
 
 const (
@@ -27,21 +45,69 @@ const (
 	SM_CXVIRTUALSCREEN = 78
 	SM_CYVIRTUALSCREEN = 79
 
-	MOUSEEVENTF_MOVE       = 0x0001
-	MOUSEEVENTF_LEFTDOWN   = 0x0002
-	MOUSEEVENTF_LEFTUP     = 0x0004
-	MOUSEEVENTF_RIGHTDOWN  = 0x0008
-	MOUSEEVENTF_RIGHTUP    = 0x0010
-	MOUSEEVENTF_MIDDLEDOWN = 0x0020
-	MOUSEEVENTF_MIDDLEUP   = 0x0040
-	MOUSEEVENTF_WHEEL      = 0x0800
+	MOUSEEVENTF_MOVE        = 0x0001
+	MOUSEEVENTF_LEFTDOWN    = 0x0002
+	MOUSEEVENTF_LEFTUP      = 0x0004
+	MOUSEEVENTF_RIGHTDOWN   = 0x0008
+	MOUSEEVENTF_RIGHTUP     = 0x0010
+	MOUSEEVENTF_MIDDLEDOWN  = 0x0020
+	MOUSEEVENTF_MIDDLEUP    = 0x0040
+	MOUSEEVENTF_WHEEL       = 0x0800
+	MOUSEEVENTF_VIRTUALDESK = 0x4000
+	MOUSEEVENTF_ABSOLUTE    = 0x8000
 
+	INPUT_MOUSE    = 0
+	INPUT_KEYBOARD = 1
+
+	KEYEVENTF_EXTENDEDKEY = 0x0001
 	KEYEVENTF_KEYUP       = 0x0002
 	KEYEVENTF_UNICODE     = 0x0004
-	KEYEVENTF_EXTENDEDKEY = 0x0001
+	KEYEVENTF_SCANCODE    = 0x0008
 
-	INPUT_KEYBOARD = 1
+	WM_INPUTLANGCHANGEREQUEST = 0x0050
+	INPUTLANGCHANGE_FORWARD   = 0x0002
+	KLF_ACTIVATE              = 0x00000001
+	KLF_REORDER               = 0x00000008
+
+	MAPVK_VK_TO_VSC = 0
+	SEE_MASK_NOCLOSEPROCESS = 0x00000040
 )
+
+type SHELLEXECUTEINFO struct {
+	CbSize       uint32
+	FMask        uint32
+	Hwnd         uintptr
+	LpVerb       *uint16
+	LpFile       *uint16
+	LpParameters *uint16
+	LpDirectory  *uint16
+	NShow        int32
+	_            uint32 // 64-bit alignment padding
+	HInstApp     uintptr
+	LpIDList     uintptr
+	LpClass      *uint16
+	HkeyClass    uintptr
+	DwHotKey     uint32
+	_            uint32 // 64-bit alignment padding
+	HIcon        uintptr
+	HProcess     uintptr
+}
+
+type MOUSEINPUT struct {
+	Dx          int32
+	Dy          int32
+	MouseData   uint32
+	DwFlags     uint32
+	Time        uint32
+	_           uint32 // Padding for 64-bit alignment of DwExtraInfo
+	DwExtraInfo uintptr
+}
+
+type MOUSE_INPUT struct {
+	Type uint32
+	_    uint32 // Padding for 64-bit union alignment
+	Mi   MOUSEINPUT
+}
 
 type KEYBDINPUT struct {
 	WVk         uint16
@@ -69,11 +135,44 @@ type InputMessage struct {
 	Key    string  `json:"key,omitempty"`
 	Code   string  `json:"code,omitempty"`
 	Str    string  `json:"str,omitempty"`
+	Lang   string  `json:"lang,omitempty"`
+	Res    string  `json:"res,omitempty"`
+	FPS    int     `json:"fps,omitempty"`
+	Width  int     `json:"w_px,omitempty"`
+	Height int     `json:"h_px,omitempty"`
+	DrawMouse *bool `json:"draw_mouse,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	HasCoords bool    `json:"has_coords,omitempty"`
+}
+
+func (m *InputMessage) UnmarshalJSON(data []byte) error {
+	type Alias InputMessage
+	aux := struct {
+		*Alias
+		RawX *float64 `json:"x"`
+		RawY *float64 `json:"y"`
+	}{
+		Alias: (*Alias)(m),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.RawX != nil || aux.RawY != nil {
+		m.HasCoords = true
+		if aux.RawX != nil {
+			m.X = *aux.RawX
+		}
+		if aux.RawY != nil {
+			m.Y = *aux.RawY
+		}
+	}
+	return nil
 }
 
 var keyMap = map[string]uintptr{
 	// Row 1
 	"Escape":    0x1B,
+	"Backquote": 0xC0, "`": 0xC0, "~": 0xC0,
 	"Digit1":    0x31, "1": 0x31,
 	"Digit2":    0x32, "2": 0x32,
 	"Digit3":    0x33, "3": 0x33,
@@ -136,15 +235,16 @@ var keyMap = map[string]uintptr{
 
 	// Bottom row & Nav
 	"ControlLeft":  0x11,
-	"ControlRight": 0x11,
+	"ControlRight": 0xA3,
 	"Control":      0x11,
 	"AltLeft":      0x12,
-	"AltRight":     0x12,
+	"AltRight":     0xA5,
 	"Alt":          0x12,
 	"MetaLeft":     0x5B,
 	"MetaRight":    0x5C,
 	"Meta":         0x5B,
 	"Space":        0x20, " ": 0x20,
+	"ContextMenu":  0x5D,
 	"ArrowLeft":    0x25,
 	"ArrowUp":      0x26,
 	"ArrowRight":   0x27,
@@ -156,11 +256,32 @@ var keyMap = map[string]uintptr{
 	"PageUp":       0x21,
 	"PageDown":     0x22,
 	"PrintScreen":  0x2C,
+	"ScrollLock":   0x91,
+	"Pause":        0x13,
 
 	// Function Keys
 	"F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73,
 	"F5": 0x74, "F6": 0x75, "F7": 0x76, "F8": 0x77,
 	"F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
+
+	// Numpad Keys
+	"NumLock":        0x90,
+	"Numpad0":        0x60,
+	"Numpad1":        0x61,
+	"Numpad2":        0x62,
+	"Numpad3":        0x63,
+	"Numpad4":        0x64,
+	"Numpad5":        0x65,
+	"Numpad6":        0x66,
+	"Numpad7":        0x67,
+	"Numpad8":        0x68,
+	"Numpad9":        0x69,
+	"NumpadMultiply": 0x6A,
+	"NumpadAdd":      0x6B,
+	"NumpadSubtract": 0x6D,
+	"NumpadDecimal":  0x6E,
+	"NumpadDivide":   0x6F,
+	"NumpadEnter":    0x0D,
 }
 
 var ruKeyMap = map[rune]uintptr{
@@ -243,8 +364,23 @@ func sendUnicodeString(text string) {
 		inputs[1].Ki.WScan = ch
 		inputs[1].Ki.DwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
 
-		procSendInput.Call(2, uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(inputs[0])))
+		ret, _, _ := procSendInput.Call(2, uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(inputs[0])))
+		if ret == 0 {
+			procKeybdEvent.Call(0, uintptr(ch), KEYEVENTF_UNICODE, 0)
+			procKeybdEvent.Call(0, uintptr(ch), KEYEVENTF_UNICODE|KEYEVENTF_KEYUP, 0)
+		}
 	}
+}
+
+var activeKeys sync.Map
+
+// ReleaseAllKeys iterates over the active keys map, sends a keyup event for each, and clears the map.
+func ReleaseAllKeys() {
+	activeKeys.Range(func(key, value interface{}) bool {
+		vk := key.(uintptr)
+		sendKeyEvent(vk, true)
+		return true
+	})
 }
 
 func getVirtualScreenBounds() (x, y, w, h int) {
@@ -262,19 +398,340 @@ func getVirtualScreenBounds() (x, y, w, h int) {
 	return int(vx), int(vy), int(vw), int(vh)
 }
 
+func getPrimaryScreenBounds() (w, h int) {
+	w1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXSCREEN))
+	h1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYSCREEN))
+	if w1 == 0 || h1 == 0 {
+		return 1920, 1080
+	}
+	return int(w1), int(h1)
+}
+
+func isExtendedKey(vk uintptr) bool {
+	switch vk {
+	case 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, // PageUp, PageDown, End, Home, Left, Up, Right, Down
+		0x2C, 0x2D, 0x2E, // PrintScreen, Insert, Delete
+		0x5B, 0x5C, 0x5D, // LWin, RWin, Apps/ContextMenu
+		0x6F, 0x90,       // NumpadDivide, NumLock
+		0xA3, 0xA5:       // RControl, RMenu/RAlt
+		return true
+	default:
+		return false
+	}
+}
+
+// sendKeyEvent sends a keyboard key event using WinAPI SendInput with accurate scan codes.
+func sendKeyEvent(vk uintptr, isKeyUp bool) {
+	if vk == 0 {
+		return
+	}
+
+	var scanCode uintptr
+	if isKeyUp {
+		if stored, ok := activeKeys.Load(vk); ok {
+			scanCode = stored.(uintptr)
+		} else {
+			scanCode, _, _ = procMapVirtualKeyW.Call(vk, uintptr(MAPVK_VK_TO_VSC))
+		}
+		activeKeys.Delete(vk)
+	} else {
+		scanCode, _, _ = procMapVirtualKeyW.Call(vk, uintptr(MAPVK_VK_TO_VSC))
+		activeKeys.Store(vk, scanCode)
+	}
+
+	var inp INPUT
+	inp.Type = INPUT_KEYBOARD
+
+	var flags uint32
+	if scanCode != 0 {
+		inp.Ki.WScan = uint16(scanCode)
+		inp.Ki.WVk = 0
+		flags |= KEYEVENTF_SCANCODE
+	} else {
+		inp.Ki.WVk = uint16(vk)
+	}
+
+	if isKeyUp {
+		flags |= KEYEVENTF_KEYUP
+	}
+	if isExtendedKey(vk) {
+		flags |= KEYEVENTF_EXTENDEDKEY
+	}
+	inp.Ki.DwFlags = flags
+
+	ret, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), uintptr(unsafe.Sizeof(inp)))
+	if ret == 0 {
+		var legacyFlags uintptr
+		if isKeyUp {
+			legacyFlags |= KEYEVENTF_KEYUP
+		}
+		if isExtendedKey(vk) {
+			legacyFlags |= KEYEVENTF_EXTENDEDKEY
+		}
+		procKeybdEvent.Call(vk, scanCode, legacyFlags, 0)
+	}
+}
+
+// simulateKeyCombo simulates pressing and releasing a sequence of virtual keys using SendInput.
+// A brief delay between press and release ensures Windows Shell hotkeys (like Win+Space)
+// are reliably processed by the Windows input subsystem and Text Services Framework.
+func simulateKeyCombo(vks []uint16) {
+	if len(vks) == 0 {
+		return
+	}
+	downInputs := make([]INPUT, len(vks))
+	for i, vk := range vks {
+		scanCode, _, _ := procMapVirtualKeyW.Call(uintptr(vk), uintptr(MAPVK_VK_TO_VSC))
+		downInputs[i].Type = INPUT_KEYBOARD
+		downInputs[i].Ki.WVk = vk
+		downInputs[i].Ki.WScan = uint16(scanCode)
+		if isExtendedKey(uintptr(vk)) {
+			downInputs[i].Ki.DwFlags |= KEYEVENTF_EXTENDEDKEY
+		}
+	}
+	procSendInput.Call(uintptr(len(downInputs)), uintptr(unsafe.Pointer(&downInputs[0])), uintptr(unsafe.Sizeof(downInputs[0])))
+
+	time.Sleep(15 * time.Millisecond)
+
+	upInputs := make([]INPUT, len(vks))
+	for i := range vks {
+		idx := len(vks) - 1 - i
+		vk := vks[idx]
+		scanCode, _, _ := procMapVirtualKeyW.Call(uintptr(vk), uintptr(MAPVK_VK_TO_VSC))
+		upInputs[i].Type = INPUT_KEYBOARD
+		upInputs[i].Ki.WVk = vk
+		upInputs[i].Ki.WScan = uint16(scanCode)
+		upInputs[i].Ki.DwFlags = KEYEVENTF_KEYUP
+		if isExtendedKey(uintptr(vk)) {
+			upInputs[i].Ki.DwFlags |= KEYEVENTF_EXTENDEDKEY
+		}
+	}
+	procSendInput.Call(uintptr(len(upInputs)), uintptr(unsafe.Pointer(&upInputs[0])), uintptr(unsafe.Sizeof(upInputs[0])))
+}
+
+// getCurrentHostLayout returns the active language ID (e.g. 0x0409 for English, 0x0419 for Russian),
+// the foreground window handle, and the foreground thread ID.
+func getCurrentHostLayout() (langID uint16, hwnd uintptr, tid uint32) {
+	hwnd, _, _ = procGetForegroundWindow.Call()
+	if hwnd != 0 {
+		var pid uint32
+		t, _, _ := procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		tid = uint32(t)
+	}
+	hkl, _, _ := procGetKeyboardLayout.Call(uintptr(tid))
+	if hkl == 0 {
+		hkl, _, _ = procGetKeyboardLayout.Call(0)
+	}
+	langID = uint16(hkl & 0xFFFF)
+	return
+}
+
+// getHostLayoutCode returns "en" or "ru" according to the host's active keyboard layout.
+func getHostLayoutCode() string {
+	langID, _, _ := getCurrentHostLayout()
+	if (langID & 0xFF) == 0x09 {
+		return "en"
+	}
+	return "ru"
+}
+
+// switchHostLayout switches the Windows active keyboard layout.
+// Supports "en" (English 00000409), "ru" (Russian 00000419), or "toggle" (Win+Space).
+// Returns the resulting layout code ("en" or "ru").
+func switchHostLayout(lang string) string {
+	targetLang := strings.ToLower(strings.TrimSpace(lang))
+	curLangID, hwnd, tid := getCurrentHostLayout()
+	isCurrentEN := (curLangID & 0xFF) == 0x09
+	isCurrentRU := (curLangID & 0xFF) == 0x19
+
+	var targetKLID string
+	needSwitch := false
+
+	switch targetLang {
+	case "en", "eng", "english":
+		targetKLID = "00000409"
+		if !isCurrentEN {
+			needSwitch = true
+		}
+	case "ru", "rus", "russian":
+		targetKLID = "00000419"
+		if !isCurrentRU {
+			needSwitch = true
+		}
+	default: // "toggle" or empty
+		needSwitch = true
+		if isCurrentEN {
+			targetKLID = "00000419"
+		} else {
+			targetKLID = "00000409"
+		}
+	}
+
+	var hkl uintptr
+	if targetKLID != "" {
+		strPtr, _ := syscall.UTF16PtrFromString(targetKLID)
+		hkl, _, _ = procLoadKeyboardLayoutW.Call(uintptr(unsafe.Pointer(strPtr)), uintptr(KLF_ACTIVATE|KLF_REORDER))
+	}
+
+	if hwnd != 0 && hkl != 0 {
+		procPostMessageW.Call(hwnd, uintptr(WM_INPUTLANGCHANGEREQUEST), 0, hkl)
+		curThreadID, _, _ := procGetCurrentThreadId.Call()
+		if tid != 0 && tid != uint32(curThreadID) {
+			procAttachThreadInput.Call(curThreadID, uintptr(tid), 1)
+			procActivateKeyboardLayout.Call(hkl, uintptr(KLF_ACTIVATE|KLF_REORDER))
+			procAttachThreadInput.Call(curThreadID, uintptr(tid), 0)
+		}
+	}
+
+	if needSwitch {
+		// Simulate Win+Space for universal Windows Shell switching across modern apps (UWP, Chromium, Terminal)
+		for attempt := 0; attempt < 3; attempt++ {
+			simulateKeyCombo([]uint16{0x5B, 0x20}) // Win + Space
+			time.Sleep(30 * time.Millisecond)
+			newLangID, _, _ := getCurrentHostLayout()
+			if targetKLID == "00000409" && (newLangID&0xFF) == 0x09 {
+				break
+			}
+			if targetKLID == "00000419" && (newLangID&0xFF) == 0x19 {
+				break
+			}
+			if targetLang == "toggle" || targetLang == "" {
+				break
+			}
+		}
+	}
+
+	finalCode := getHostLayoutCode()
+	logToFile(fmt.Sprintf("[Input] Раскладка хоста: %s (запрошено: %s)", finalCode, lang))
+	return finalCode
+}
+
+// sendMouseInput injects a mouse event via WinAPI SendInput with fallback to mouse_event.
+// This works reliably across standard Win32 desktop apps and modern WinUI 3 / XAML apps (e.g. Windows 11 Task Manager).
+func sendMouseInput(flags uint32, data uint32, dx, dy int32) {
+	var inp MOUSE_INPUT
+	inp.Type = INPUT_MOUSE
+	inp.Mi.DwFlags = flags
+	inp.Mi.MouseData = data
+	inp.Mi.Dx = dx
+	inp.Mi.Dy = dy
+
+	ret, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), uintptr(unsafe.Sizeof(inp)))
+	if ret == 0 {
+		procMouseEvent.Call(uintptr(flags), uintptr(dx), uintptr(dy), uintptr(data), 0)
+	}
+}
+
+// moveCursor updates the mouse cursor position accurately on multi-monitor virtual desktop
+// and dispatches pointer movement into the Windows raw input queue so modern apps (like Task Manager)
+// register hover and hit-testing states.
+func moveCursor(targetX, targetY, vx, vy, vw, vh int) {
+	// Clamp target coordinates within virtual screen bounds
+	if targetX < vx {
+		targetX = vx
+	} else if targetX >= vx+vw {
+		targetX = vx + vw - 1
+	}
+	if targetY < vy {
+		targetY = vy
+	} else if targetY >= vy+vh {
+		targetY = vy + vh - 1
+	}
+
+	if vw > 1 && vh > 1 {
+		rawNormX := float64(targetX-vx) * 65535.0 / float64(vw-1)
+		rawNormY := float64(targetY-vy) * 65535.0 / float64(vh-1)
+		if rawNormX < 0 {
+			rawNormX = 0
+		} else if rawNormX > 65535 {
+			rawNormX = 65535
+		}
+		if rawNormY < 0 {
+			rawNormY = 0
+		} else if rawNormY > 65535 {
+			rawNormY = 65535
+		}
+		sendMouseInput(MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK, 0, int32(rawNormX), int32(rawNormY))
+	} else {
+		procSetCursorPos.Call(uintptr(targetX), uintptr(targetY))
+	}
+}
+
+var (
+	mouseBatchMu      sync.Mutex
+	mouseBatchX       int
+	mouseBatchY       int
+	mouseBatchPending bool
+	mouseBatcher      sync.Once
+)
+
+func startMouseBatcher() {
+	go func() {
+		ticker := time.NewTicker(time.Second / 250)
+		for range ticker.C {
+			flushMouseBatch()
+		}
+	}()
+}
+
+func flushMouseBatch() {
+	mouseBatchMu.Lock()
+	if mouseBatchPending {
+		tx, ty := mouseBatchX, mouseBatchY
+		mouseBatchPending = false
+		mouseBatchMu.Unlock()
+		
+		vx, vy, vw, vh := getVirtualScreenBounds()
+		moveCursor(tx, ty, vx, vy, vw, vh)
+	} else {
+		mouseBatchMu.Unlock()
+	}
+}
+
+func mapCoordsToPrimaryScreen(msgX, msgY float64) (targetX, targetY, vx, vy, vw, vh int) {
+	pw, ph := getPrimaryScreenBounds()
+	vx, vy, vw, vh = getVirtualScreenBounds()
+	
+	targetX = int(msgX * float64(pw))
+	targetY = int(msgY * float64(ph))
+	
+	// Clamp to virtual desktop bounds for multi-monitor support
+	if targetX < vx {
+		targetX = vx
+	} else if targetX >= vx+vw {
+		targetX = vx + vw - 1
+	}
+	if targetY < vy {
+		targetY = vy
+	} else if targetY >= vy+vh {
+		targetY = vy + vh - 1
+	}
+	
+	return
+}
+
 func handleInputEvent(msg InputMessage) {
 	switch msg.Type {
 	case "mm":
-		vx, vy, vw, vh := getVirtualScreenBounds()
-		targetX := vx + int(msg.X*float64(vw))
-		targetY := vy + int(msg.Y*float64(vh))
-		procSetCursorPos.Call(uintptr(targetX), uintptr(targetY))
+		targetX, targetY, _, _, _, _ := mapCoordsToPrimaryScreen(msg.X, msg.Y)
+		mouseBatcher.Do(startMouseBatcher)
+		mouseBatchMu.Lock()
+		mouseBatchX = targetX
+		mouseBatchY = targetY
+		mouseBatchPending = true
+		mouseBatchMu.Unlock()
 
 	case "mrel":
-		procMouseEvent.Call(MOUSEEVENTF_MOVE, uintptr(int32(msg.DX)), uintptr(int32(msg.DY)), 0, 0)
+		flushMouseBatch()
+		sendMouseInput(MOUSEEVENTF_MOVE, 0, int32(msg.DX), int32(msg.DY))
 
 	case "md":
-		var flag uintptr
+		flushMouseBatch()
+		if msg.HasCoords || msg.X > 0 || msg.Y > 0 {
+			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(msg.X, msg.Y)
+			moveCursor(targetX, targetY, vx, vy, vw, vh)
+		}
+		var flag uint32
 		switch msg.Button {
 		case 0:
 			flag = MOUSEEVENTF_LEFTDOWN
@@ -284,11 +741,16 @@ func handleInputEvent(msg InputMessage) {
 			flag = MOUSEEVENTF_RIGHTDOWN
 		}
 		if flag != 0 {
-			procMouseEvent.Call(flag, 0, 0, 0, 0)
+			sendMouseInput(flag, 0, 0, 0)
 		}
 
 	case "mu":
-		var flag uintptr
+		flushMouseBatch()
+		if msg.HasCoords || msg.X > 0 || msg.Y > 0 {
+			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(msg.X, msg.Y)
+			moveCursor(targetX, targetY, vx, vy, vw, vh)
+		}
+		var flag uint32
 		switch msg.Button {
 		case 0:
 			flag = MOUSEEVENTF_LEFTUP
@@ -298,33 +760,111 @@ func handleInputEvent(msg InputMessage) {
 			flag = MOUSEEVENTF_RIGHTUP
 		}
 		if flag != 0 {
-			procMouseEvent.Call(flag, 0, 0, 0, 0)
+			sendMouseInput(flag, 0, 0, 0)
 		}
 
 	case "mw":
+		flushMouseBatch()
 		// msg.Wheel contains scroll direction (-1 or 1)
-		procMouseEvent.Call(MOUSEEVENTF_WHEEL, 0, 0, uintptr(uint32(msg.Wheel*120)), 0)
+		sendMouseInput(MOUSEEVENTF_WHEEL, uint32(msg.Wheel*120), 0, 0)
 
 	case "kd":
+		flushMouseBatch()
 		vk := getVK(msg.Key, msg.Code)
 		if vk != 0 {
-			procKeybdEvent.Call(vk, 0, 0, 0)
+			sendKeyEvent(vk, false)
 		}
 
 	case "ku":
+		flushMouseBatch()
 		vk := getVK(msg.Key, msg.Code)
 		if vk != 0 {
-			procKeybdEvent.Call(vk, 0, KEYEVENTF_KEYUP, 0)
+			sendKeyEvent(vk, true)
 		}
 
 	case "char":
+		flushMouseBatch()
 		if len(msg.Str) > 0 {
 			sendUnicodeString(msg.Str)
 		}
+
+	case "reset_keys":
+		flushMouseBatch()
+		ReleaseAllKeys()
+
+	case "layout":
+		switchHostLayout(msg.Lang)
+
+	case "quality":
+		applyQualityUpdate(msg.Res, msg.Width, msg.Height, msg.FPS)
 
 	case "lock":
 		// Lock workstation via official Windows API
 		logToFile("[Input] Блокировка рабочей станции (LockWorkStation)")
 		procLockWorkStation.Call()
 	}
+}
+
+// isProcessElevated returns true if current process token has High Integrity / Administrator rights.
+func isProcessElevated() bool {
+	var token windows.Token
+	err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token)
+	if err != nil {
+		return false
+	}
+	defer token.Close()
+	return token.IsElevated()
+}
+
+// relaunchElevated requests UAC elevation and relaunches the current executable as administrator.
+// Uses ShellExecuteExW with SEE_MASK_NOCLOSEPROCESS to verify whether elevation was granted.
+func relaunchElevated() error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
+	verbPtr, _ := syscall.UTF16PtrFromString("runas")
+	exePtr, _ := syscall.UTF16PtrFromString(exePath)
+	cwdPtr, _ := syscall.UTF16PtrFromString(filepath.Dir(exePath))
+
+	var args string
+	if len(os.Args) > 1 {
+		var escapedArgs []string
+		for _, arg := range os.Args[1:] {
+			if strings.Contains(arg, " ") || strings.Contains(arg, `"`) {
+				escapedArgs = append(escapedArgs, `"`+strings.ReplaceAll(arg, `"`, `\"`)+`"`)
+			} else {
+				escapedArgs = append(escapedArgs, arg)
+			}
+		}
+		args = strings.Join(escapedArgs, " ")
+	}
+
+	var argsPtr *uint16
+	if args != "" {
+		argsPtr, _ = syscall.UTF16PtrFromString(args)
+	}
+
+	var sei SHELLEXECUTEINFO
+	sei.CbSize = uint32(unsafe.Sizeof(sei))
+	sei.FMask = SEE_MASK_NOCLOSEPROCESS
+	sei.LpVerb = verbPtr
+	sei.LpFile = exePtr
+	sei.LpParameters = argsPtr
+	sei.LpDirectory = cwdPtr
+	sei.NShow = windows.SW_SHOWNORMAL
+
+	ret, _, errCode := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
+	if ret == 0 {
+		if errCode != nil && errCode != windows.ERROR_SUCCESS {
+			return errCode
+		}
+		return fmt.Errorf("ShellExecuteEx failed")
+	}
+
+	if sei.HProcess != 0 {
+		_ = windows.CloseHandle(windows.Handle(sei.HProcess))
+	}
+	return nil
 }

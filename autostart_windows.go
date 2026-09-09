@@ -24,14 +24,22 @@ func setAutostart(enable bool) error {
 			return err
 		}
 		cmdLine := `"` + exePath + `"`
-		if len(os.Args) > 1 {
-			for _, arg := range os.Args[1:] {
-				if strings.Contains(arg, " ") || strings.Contains(arg, `"`) {
-					escapedArg := strings.ReplaceAll(arg, `"`, `\"`)
-					cmdLine += ` "` + escapedArg + `"`
-				} else {
-					cmdLine += " " + arg
+		for i := 1; i < len(os.Args); i++ {
+			arg := os.Args[i]
+			lower := strings.ToLower(arg)
+			if strings.HasPrefix(lower, "-pin") || strings.HasPrefix(lower, "--pin") ||
+				strings.HasPrefix(lower, "-token") || strings.HasPrefix(lower, "--token") ||
+				strings.HasPrefix(lower, "-tg-token") || strings.HasPrefix(lower, "--tg-token") {
+				if !strings.Contains(arg, "=") && i+1 < len(os.Args) && !strings.HasPrefix(os.Args[i+1], "-") {
+					i++
 				}
+				continue
+			}
+			if strings.Contains(arg, " ") || strings.Contains(arg, `"`) {
+				escapedArg := strings.ReplaceAll(arg, `"`, `\"`)
+				cmdLine += ` "` + escapedArg + `"`
+			} else {
+				cmdLine += " " + arg
 			}
 		}
 		return k.SetStringValue(appRegistryName, cmdLine)

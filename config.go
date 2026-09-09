@@ -13,6 +13,8 @@ type Config struct {
 	TunnelToken      string `json:"tunnel_token"`
 	TelegramBotToken string `json:"telegram_bot_token"`
 	TelegramChatID   int64  `json:"telegram_chat_id"`
+	ForceDXGI        bool   `json:"force_dxgi"`
+	DrawMouse        bool   `json:"draw_mouse"`
 }
 
 func getConfigPath() string {

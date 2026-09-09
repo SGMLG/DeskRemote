@@ -71,22 +71,55 @@
             transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
         }
 
-        video {
+        canvas#remoteCanvas {
             width: 100%;
             height: 100%;
             object-fit: contain;
-            cursor: crosshair;
+            cursor: default;
             background: transparent;
             touch-action: none;
-            filter: drop-shadow(0 0 45px rgba(2, 132, 199, 0.18));
+            transform: translateZ(0);
+            will-change: transform;
         }
 
+        body.cursor-server canvas#remoteCanvas {
+            cursor: none;
+        }
+
+        .telemetry-tag.tag-wc, .telemetry-tag.tag-wc-gpu {
+            border-color: rgba(16, 185, 129, 0.5);
+            color: #34d399;
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.35);
+        }
+
+        .telemetry-tag.tag-wc-gl2 {
+            border-color: rgba(56, 189, 248, 0.5);
+            color: #38bdf8;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.35);
+        }
+
+        #decoderBadge {
+            cursor: pointer;
+            user-select: none;
+            transition: all 0.2s ease;
+        }
+
+        #decoderBadge:hover {
+            transform: scale(1.06);
+            filter: brightness(1.2);
+        }
+
+        #decoderBadge:active {
+            transform: scale(0.95);
+        }
+
+        /* ─── Верхний бейдж телеметрии (HUD Badge) ─── */
         /* ─── Верхний бейдж телеметрии (HUD Badge) ─── */
         #topTelemetry {
             position: absolute;
             top: max(14px, env(safe-area-inset-top));
             right: 16px;
-            z-index: 25;
+            z-index: 40;
             display: flex;
             align-items: center;
             gap: 8px;
@@ -97,7 +130,20 @@
             padding: 5px 12px;
             border-radius: 9999px;
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-            transition: opacity 0.4s ease;
+            transition: opacity 0.4s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease, border-color 0.2s ease;
+            cursor: pointer;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #topTelemetry:hover {
+            background: rgba(15, 23, 42, 0.9);
+            border-color: rgba(255, 255, 255, 0.2);
+            transform: translateY(-1px);
+        }
+
+        #topTelemetry:active {
+            transform: translateY(0) scale(0.98);
         }
 
         .status-dot {
@@ -130,6 +176,25 @@
             font-size: 12px;
             font-weight: 500;
             color: var(--text-muted);
+            white-space: nowrap;
+            max-width: 320px;
+            opacity: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            transition: max-width 0.4s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease, margin 0.3s ease;
+        }
+
+        #statusText.status-faded {
+            max-width: 0;
+            opacity: 0;
+            margin-right: -4px;
+            pointer-events: none;
+        }
+
+        #topTelemetry:hover #statusText.status-faded {
+            max-width: 320px;
+            opacity: 1;
+            margin-right: 0;
         }
 
         .telemetry-tag {
@@ -140,6 +205,28 @@
             padding: 2px 6px;
             border-radius: 6px;
             border: 1px solid rgba(255, 255, 255, 0.08);
+            white-space: nowrap;
+            transition: all 0.2s ease;
+        }
+
+        .telemetry-tag.latency-good {
+            color: #34d399;
+            border-color: rgba(16, 185, 129, 0.25);
+        }
+        .telemetry-tag.latency-warn {
+            color: #fbbf24;
+            border-color: rgba(245, 158, 11, 0.25);
+        }
+        .telemetry-tag.latency-bad {
+            color: #f87171;
+            border-color: rgba(239, 68, 68, 0.25);
+        }
+        .telemetry-tag.fps-badge {
+            color: #38bdf8;
+        }
+        .telemetry-tag.bitrate-badge {
+            color: #a78bfa;
+            border-color: rgba(167, 139, 250, 0.25);
         }
 
         /* ─── Нижний парящий YouTube-тулбар (The Dock) ─── */
@@ -148,7 +235,7 @@
             bottom: max(16px, env(safe-area-inset-bottom));
             left: 50%;
             transform: translateX(-50%);
-            z-index: 30;
+            z-index: 40;
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -162,6 +249,32 @@
             box-shadow: 0 16px 45px rgba(0, 0, 0, 0.65), 0 0 25px rgba(2, 132, 199, 0.15);
             max-width: calc(100vw - 24px);
             transition: opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s ease;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #bottomDock.hud-dimmed {
+            opacity: 0.15;
+            transform: translateX(-50%) translateY(8px);
+        }
+
+        #bottomDock:hover, #bottomDock:focus-within {
+            opacity: 1 !important;
+            transform: translateX(-50%) translateY(0) !important;
+        }
+
+        /* ─── Backdrop для закрытия всплывающих карточек ─── */
+        #cardBackdrop {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 32;
+            display: none;
+            background: transparent;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: none;
         }
 
         .dock-group {
@@ -216,7 +329,37 @@
         }
 
         .icon-only {
-            padding: 6px 9px;
+            padding: 6px 10px;
+            min-width: 38px;
+            height: 34px;
+            font-size: 16px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .live-pill {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: transparent;
+            border: none;
+            padding: 0;
+            cursor: pointer;
+            outline: none;
+            user-select: none;
+            -webkit-user-select: none;
+            transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .live-pill:hover {
+            transform: scale(1.03);
+        }
+        .live-pill:active {
+            transform: scale(0.97);
+        }
+        .live-pill.active .live-badge {
+            box-shadow: 0 0 14px rgba(16, 185, 129, 0.5);
+            border-color: #34d399;
         }
 
         .live-badge {
@@ -231,6 +374,53 @@
             display: flex;
             align-items: center;
             gap: 6px;
+            transition: all 0.25s ease;
+        }
+
+        .live-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #10b981;
+            box-shadow: 0 0 8px #10b981;
+            animation: pulse-live 2s infinite ease-in-out;
+            transition: all 0.3s;
+        }
+
+        @keyframes pulse-live {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.5; transform: scale(1.25); }
+        }
+
+        /* Здоровье сети в LIVE бейдже */
+        .live-badge.health-good {
+            background: rgba(16, 185, 129, 0.15);
+            border-color: rgba(16, 185, 129, 0.35);
+            color: #6ee7b7;
+        }
+        .live-badge.health-good .live-dot {
+            background: #10b981;
+            box-shadow: 0 0 8px #10b981;
+        }
+
+        .live-badge.health-warning {
+            background: rgba(245, 158, 11, 0.18);
+            border-color: rgba(245, 158, 11, 0.4);
+            color: #fcd34d;
+        }
+        .live-badge.health-warning .live-dot {
+            background: #f59e0b;
+            box-shadow: 0 0 8px #f59e0b;
+        }
+
+        .live-badge.health-bad {
+            background: rgba(239, 68, 68, 0.2);
+            border-color: rgba(239, 68, 68, 0.45);
+            color: #fca5a5;
+        }
+        .live-badge.health-bad .live-dot {
+            background: #ef4444;
+            box-shadow: 0 0 8px #ef4444;
         }
 
         .session-timer {
@@ -241,6 +431,12 @@
             padding: 3px 8px;
             border-radius: 9999px;
             border: 1px solid rgba(255, 255, 255, 0.06);
+            transition: all 0.2s ease;
+        }
+
+        .live-pill:hover .session-timer {
+            border-color: rgba(255, 255, 255, 0.2);
+            color: #fff;
         }
 
         .hd-tag {
@@ -252,6 +448,54 @@
             border-radius: 4px;
             letter-spacing: 0.5px;
             box-shadow: 0 2px 6px rgba(220, 38, 38, 0.4);
+        }
+
+        /* ─── ТОСТ ДИНАМИЧЕСКОГО ПЕРЕКЛЮЧЕНИЯ КАЧЕСТВА ─── */
+        .quality-toast {
+            position: fixed;
+            top: 60px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(18, 18, 24, 0.85);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 9999px;
+            padding: 8px 18px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #fff;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+            z-index: 10000;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            pointer-events: none;
+            transition: opacity 0.25s ease, transform 0.25s ease;
+            white-space: nowrap;
+        }
+        .quality-toast.toast-loading {
+            border-color: rgba(99, 102, 241, 0.5);
+            background: rgba(20, 20, 36, 0.88);
+        }
+        .quality-toast.toast-success {
+            border-color: rgba(16, 185, 129, 0.5);
+            background: rgba(10, 32, 22, 0.88);
+        }
+        .quality-toast.toast-warning {
+            border-color: rgba(239, 68, 68, 0.5);
+            background: rgba(36, 16, 16, 0.88);
+        }
+        .quality-toast .toast-spinner {
+            width: 12px;
+            height: 12px;
+            border: 2px solid rgba(255, 255, 255, 0.25);
+            border-top-color: #6366f1;
+            border-radius: 50%;
+            animation: toastSpin 0.8s linear infinite;
+        }
+        @keyframes toastSpin {
+            to { transform: rotate(360deg); }
         }
 
         /* ─── АВТОЗАТУХАНИЕ (Auto-Dimming) ─── */
@@ -424,75 +668,304 @@
             color: #fda4af;
         }
 
-        /* ─── Карточка Умного Буфера ─── */
-        #clipboardCard {
-            width: 340px;
+        /* ─── Карточка расширенной телеметрии (#statsCard) ─── */
+        #statsCard {
+            width: 360px;
+            max-width: calc(100vw - 24px);
             left: 50%;
-            margin-left: -170px;
+            margin-left: -180px;
+            padding: 16px;
+            gap: 12px;
         }
 
-        .clip-input-row {
+        .stats-header {
             display: flex;
-            gap: 6px;
-            margin-bottom: 10px;
+            align-items: center;
+            justify-content: space-between;
+            padding-bottom: 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         }
 
-        .clip-input-row input {
-            flex: 1;
-            padding: 9px 12px;
-            background: rgba(15, 23, 42, 0.85);
-            border: 1px solid var(--surface-glass-border);
-            border-radius: 10px;
-            color: #fff;
-            font-size: 13px;
-            outline: none;
-            user-select: text;
-        }
-
-        .clip-input-row input:focus {
-            border-color: var(--primary-glow);
-            box-shadow: 0 0 10px rgba(56, 189, 248, 0.3);
-        }
-
-        .clip-input-row button {
-            background: var(--primary-gradient);
-            color: #fff;
-            border: none;
-            border-radius: 10px;
-            padding: 0 14px;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-            white-space: nowrap;
-            transition: all 0.15s;
-        }
-
-        .clip-chips {
+        .stats-header-left {
             display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
+            align-items: center;
+            gap: 8px;
         }
 
-        .clip-chip {
-            background: rgba(30, 41, 59, 0.7);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 8px;
-            padding: 4px 8px;
+        .stats-header-icon {
+            font-size: 16px;
+        }
+
+        .stats-header-title {
+            font-size: 14px;
+            font-weight: 700;
+            color: #f1f5f9;
+        }
+
+        .stats-header-badge {
             font-size: 11px;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 9999px;
+            background: rgba(16, 185, 129, 0.2);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.35);
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+
+        .stat-box {
+            background: rgba(30, 41, 59, 0.55);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            border-radius: 12px;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .stat-label {
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: var(--text-muted);
+        }
+
+        .stat-value {
+            font-size: 17px;
+            font-weight: 800;
             font-family: monospace;
+            color: #fff;
+            margin-top: 1px;
+        }
+
+        .stat-sub {
+            font-size: 10.5px;
+            color: var(--text-muted);
+            font-family: monospace;
+            margin-top: 2px;
+        }
+
+        .stats-details-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.4);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            padding: 8px 12px;
+        }
+
+        .stats-detail-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 12px;
+        }
+
+        .stat-detail-name {
+            color: var(--text-muted);
+        }
+
+        .stat-detail-val {
+            color: #e2e8f0;
+            font-weight: 600;
+            font-family: monospace;
+        }
+
+        /* ─── Карточка Настроек (YouTube Style Menu & Photo 2 Subpage) ─── */
+        #settingsCard {
+            width: 370px;
+            max-width: calc(100vw - 24px);
+            left: 50%;
+            margin-left: -185px;
+            padding: 14px 16px;
+        }
+
+        /* Список строк меню (Фото 1) */
+        .settings-menu-list {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .settings-menu-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 11px 12px;
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            user-select: none;
+            color: #f1f5f9;
+        }
+
+        .settings-menu-row:hover {
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .settings-menu-row:active {
+            transform: scale(0.98);
+        }
+
+        .settings-info-top {
+            background: rgba(255, 255, 255, 0.03);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            margin-bottom: 4px;
+            cursor: default !important;
+        }
+
+        .settings-info-top:hover {
+            background: rgba(255, 255, 255, 0.03) !important;
+        }
+
+        .settings-info-top:active {
+            transform: none !important;
+        }
+
+        .version-badge {
+            background: rgba(56, 189, 248, 0.15);
+            color: var(--primary-glow);
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 8px;
+            border-radius: 6px;
+            border: 1px solid rgba(56, 189, 248, 0.3);
+            letter-spacing: 0.5px;
+        }
+
+        .settings-row-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .settings-row-icon {
+            font-size: 16px;
+            width: 22px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0.9;
+        }
+
+        .settings-row-right {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: #94a3b8;
+        }
+
+        .settings-row-chevron {
+            font-size: 16px;
+            line-height: 1;
+            color: rgba(255, 255, 255, 0.35);
+            margin-left: 2px;
+        }
+        /* Подстраница Качество / FPS (Фото 2) */
+        .settings-subpage-header {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding-bottom: 10px;
+            margin-bottom: 14px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        .settings-back-btn {
+            background: transparent;
+            border: none;
             color: var(--text-muted);
             cursor: pointer;
-            transition: all 0.15s;
-            max-width: 100%;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            font-size: 16px;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px 8px;
+            border-radius: 8px;
+            transition: all 0.15s ease;
         }
 
-        .clip-chip:hover {
+        .settings-back-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
             color: #fff;
-            background: rgba(2, 132, 199, 0.2);
+        }
+
+        .settings-subpage-title {
+            font-size: 14px;
+            font-weight: 700;
+            color: #fff;
+        }
+
+        .settings-section-title {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            margin-bottom: 8px;
+            text-align: center;
+        }
+
+        .settings-section {
+            margin-bottom: 16px;
+        }
+
+        /* Кнопки разрешения и FPS в точности по Фото 2 */
+        .settings-grid-res {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
+        }
+
+        .settings-grid-res .settings-opt-btn {
+            flex: 1 1 calc(33.333% - 8px);
+            min-width: 95px;
+        }
+
+        .settings-grid-fps {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+
+        .settings-opt-btn {
+            background: rgba(30, 41, 59, 0.7);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            padding: 12px 6px;
+            color: #fff;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            text-align: center;
+            transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .settings-opt-btn:hover {
+            background: rgba(2, 132, 199, 0.25);
             border-color: var(--primary-glow);
+            transform: translateY(-1px);
+        }
+
+        .settings-opt-btn:active {
+            transform: scale(0.97);
+        }
+
+        .settings-opt-btn.active {
+            background: rgba(37, 99, 235, 0.9) !important;
+            border: 1.5px solid #38bdf8 !important;
+            color: #fff !important;
+            box-shadow: 0 0 16px rgba(56, 189, 248, 0.45);
         }
 
         /* ─── Карточка Трекпада ─── */
@@ -600,7 +1073,21 @@
 
         .kb-key.wide-15 { flex: 1.5; }
         .kb-key.wide-2 { flex: 2; }
-        .kb-key.wide-space { flex: 4; }
+        .kb-key.wide-space { flex: 3.2; }
+        .kb-key.kb-lang-key {
+            flex: 1.3;
+            font-size: 11px;
+            font-weight: 700;
+            color: #38bdf8;
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            letter-spacing: 0.5px;
+        }
+        .kb-key.kb-lang-key:hover {
+            border-color: var(--primary-glow);
+            background: rgba(2, 132, 199, 0.25);
+            color: #fff;
+        }
         .kb-key.fn-key {
             background: rgba(15, 23, 42, 0.75);
             color: var(--text-muted);
@@ -773,6 +1260,282 @@
             from { opacity: 0; transform: scale(0.95); }
             to { opacity: 1; transform: scale(1); }
         }
+
+        /* ─── ИГРОВОЙ РЕЖИМ: АНИМАЦИИ И СТИЛИ ─── */
+        /* Анимация сжатия на стике и плавного уезда тулбара вправо */
+        #bottomDock.dock-game-exit {
+            animation: dockSlideOutRight 0.45s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+            pointer-events: none;
+        }
+
+        #bottomDock.dock-game-enter {
+            animation: dockSlideInRight 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        @keyframes dockSlideOutRight {
+            0% {
+                opacity: 1;
+                transform: translateX(-50%) scale(1);
+            }
+            30% {
+                opacity: 0.95;
+                transform: translateX(-50%) scale(0.85);
+            }
+            100% {
+                opacity: 0;
+                transform: translateX(120vw) scale(0.6);
+            }
+        }
+
+        @keyframes dockSlideInRight {
+            0% {
+                opacity: 0;
+                transform: translateX(120vw) scale(0.6);
+            }
+            70% {
+                opacity: 1;
+                transform: translateX(-50%) scale(1.03);
+            }
+            100% {
+                opacity: 1;
+                transform: translateX(-50%) scale(1);
+            }
+        }
+
+        /* Наэкранный игровой HUD (мобильные) */
+        #gamingHUD {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 35;
+            pointer-events: none;
+            display: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #gamingHUD.active {
+            display: block;
+        }
+
+        /* Плавающая кнопка возврата (сворачивание HUD / выход из игрового режима) */
+        #gameHUDExitBtn {
+            position: absolute;
+            z-index: 50;
+            pointer-events: auto;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            background: rgba(15, 23, 42, 0.82);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--surface-glass-border);
+            color: #fff;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 16px rgba(56, 189, 248, 0.2);
+            cursor: pointer;
+            transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        #gameHUDExitBtn.active {
+            display: flex;
+        }
+
+        /* Мобильное позиционирование кнопки возврата: правый верхний угол */
+        #gameHUDExitBtn.pos-mobile {
+            top: max(14px, env(safe-area-inset-top));
+            right: 14px;
+        }
+
+        /* ПК позиционирование кнопки возврата: правый нижний угол */
+        #gameHUDExitBtn.pos-pc {
+            bottom: 20px;
+            right: 20px;
+        }
+
+        #gameHUDExitBtn:hover {
+            background: rgba(30, 41, 59, 0.95);
+            border-color: var(--primary-glow);
+            transform: scale(1.08);
+        }
+
+        #gameHUDExitBtn:active {
+            transform: scale(0.92);
+        }
+
+        /* Левая область: Виртуальный 8-позиционный D-Pad / стик */
+        #gamepadLeft {
+            position: absolute;
+            bottom: max(24px, env(safe-area-inset-bottom));
+            left: max(24px, env(safe-area-inset-left));
+            width: 150px;
+            height: 150px;
+            pointer-events: auto;
+            touch-action: none;
+        }
+
+        .dpad-base {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(30, 41, 59, 0.45) 0%, rgba(15, 23, 42, 0.7) 100%);
+            border: 2px solid rgba(255, 255, 255, 0.15);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            position: relative;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 0 15px rgba(2, 132, 199, 0.15);
+        }
+
+        .dpad-thumb {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 60px;
+            height: 60px;
+            margin-top: -30px;
+            margin-left: -30px;
+            border-radius: 50%;
+            background: var(--primary-gradient);
+            border: 2px solid rgba(255, 255, 255, 0.5);
+            box-shadow: 0 4px 15px rgba(2, 132, 199, 0.5);
+            pointer-events: none;
+            transition: transform 0.05s ease-out;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            color: #fff;
+            font-weight: 700;
+        }
+
+        .dpad-arrow {
+            position: absolute;
+            color: rgba(255, 255, 255, 0.45);
+            font-size: 11px;
+            font-weight: 800;
+            pointer-events: none;
+        }
+
+        .dpad-arrow.up { top: 8px; left: 50%; transform: translateX(-50%); }
+        .dpad-arrow.down { bottom: 8px; left: 50%; transform: translateX(-50%); }
+        .dpad-arrow.left { left: 8px; top: 50%; transform: translateY(-50%); }
+        .dpad-arrow.right { right: 8px; top: 50%; transform: translateY(-50%); }
+
+        /* Правая область: Кластер кнопок действий */
+        #gamepadRight {
+            position: absolute;
+            bottom: max(20px, env(safe-area-inset-bottom));
+            right: max(20px, env(safe-area-inset-right));
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 12px;
+            pointer-events: auto;
+            touch-action: none;
+        }
+
+        .action-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .game-btn {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            background: rgba(15, 23, 42, 0.65);
+            border: 1.5px solid rgba(255, 255, 255, 0.18);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            color: #fff;
+            font-weight: 700;
+            font-size: 13px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            touch-action: none;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+            transition: transform 0.08s ease, background 0.08s ease, border-color 0.08s ease;
+            position: relative;
+        }
+
+        .game-btn-sub {
+            font-size: 8px;
+            color: var(--text-muted);
+            line-height: 1;
+            margin-top: 1px;
+            text-transform: uppercase;
+        }
+
+        .game-btn.pressed {
+            background: var(--primary-gradient) !important;
+            border-color: var(--primary-glow) !important;
+            box-shadow: 0 0 20px rgba(56, 189, 248, 0.6) !important;
+            transform: scale(0.92) !important;
+        }
+
+        .game-btn.btn-space {
+            width: 74px;
+            height: 48px;
+            border-radius: 24px;
+        }
+
+        .game-btn.btn-mouse {
+            background: rgba(2, 132, 199, 0.25);
+            border-color: rgba(56, 189, 248, 0.35);
+        }
+
+        /* Адаптивность для компактных мобильных экранов в ландшафтном режиме (iPhone SE, compact viewports) */
+        @media (max-height: 480px) {
+            #gamepadLeft {
+                bottom: max(12px, env(safe-area-inset-bottom));
+                left: max(12px, env(safe-area-inset-left));
+                width: 120px;
+                height: 120px;
+            }
+            .dpad-thumb {
+                width: 48px;
+                height: 48px;
+                margin-top: -24px;
+                margin-left: -24px;
+                font-size: 14px;
+            }
+            #gamepadRight {
+                bottom: max(10px, env(safe-area-inset-bottom));
+                right: max(10px, env(safe-area-inset-right));
+                gap: 6px;
+            }
+            .action-row {
+                gap: 6px;
+            }
+            .game-btn {
+                width: 40px;
+                height: 40px;
+                font-size: 11px;
+            }
+            .game-btn.btn-space {
+                width: 60px;
+                height: 40px;
+            }
+        }
+
+        /* Режим чистого экрана для ПК */
+        body.game-mode-pc #topTelemetry {
+            display: none !important;
+        }
+        body.game-mode-pc #bottomDock {
+            display: none !important;
+        }
+        body.game-mode-pc canvas#remoteCanvas {
+            cursor: none !important;
+        }
     </style>
 </head>
 <body>
@@ -798,29 +1561,40 @@
     <div id="container">
         
         <!-- Верхний бейдж телеметрии (HUD Badge) -->
-        <div id="topTelemetry">
+        <div id="topTelemetry" onclick="toggleGenieCard('statsCard', this)" title="Статистика стрима">
             <div class="status-dot" id="statusDot"></div>
             <span id="statusText">Ожидание PIN...</span>
             <span class="telemetry-tag" id="latencyBadge">-- ms</span>
-            <span class="telemetry-tag" id="fpsBadge">-- FPS</span>
-            <span class="hd-tag">HD</span>
+            <span class="telemetry-tag bitrate-badge" id="bitrateBadge" style="display:none;">-- Mbps</span>
+            <span class="telemetry-tag" id="lanBadge" style="display:none; color:#34d399; font-weight:700;">[LAN]</span>
+            <span class="telemetry-tag fps-badge" id="fpsBadge">-- FPS</span>
+            <span class="hd-tag" id="resBadge">FHD</span>
+            <span class="telemetry-tag" id="decoderBadge" style="display:none;">[V]</span>
+        </div>
+
+        <!-- Тост динамического переключения качества -->
+        <div id="qualityToast" class="quality-toast" style="display: none;">
+            <span class="quality-toast-icon">⚡</span>
+            <span id="qualityToastText">Применение...</span>
         </div>
 
         <!-- Полотно видеопотока -->
         <div id="videoWrapper">
-            <video id="remoteVideo" autoplay playsinline webkit-playsinline x5-playsinline muted></video>
+            <canvas id="remoteCanvas"></canvas>
+            <audio id="remoteAudio" autoplay playsinline style="display:none;"></audio>
+            <div id="virtualCursor" style="display:none; position:absolute; pointer-events:none; z-index:100; transform:translate(0, 0); filter:drop-shadow(0 2px 4px rgba(0,0,0,0.6)); transition:opacity 0.2s ease;">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                    <path d="M4 3L18 13.5L11.5 14.5L8.5 21L5.5 19.5L8.5 13.5L4 3Z" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
+                </svg>
+            </div>
         </div>
 
         <!-- ==================== ВСПЛЫВАЮЩИЕ GENIE КАРТОЧКИ ==================== -->
+        <!-- Backdrop для надежного закрытия всплывающих карточек -->
+        <div id="cardBackdrop"></div>
 
         <!-- 1. Карточка ⚡ Макросы -->
         <div id="macrosCard" class="flyout-card">
-            <div class="card-header">
-                <div class="card-title">
-                    <span>⚡</span> <span>Быстрые шорткаты</span>
-                </div>
-                <button class="card-close-btn" onclick="closeActiveCard()">✕</button>
-            </div>
             <div class="macros-grid">
                 <button type="button" class="macro-btn" onclick="triggerMacro('desktop')">
                     <div class="macro-label">Свернуть всё</div>
@@ -846,6 +1620,10 @@
                     <div class="macro-label">Вставить</div>
                     <div class="macro-key">Ctrl + V</div>
                 </button>
+                <button type="button" class="macro-btn" onclick="triggerMacro('layout')">
+                    <div class="macro-label">Сменить язык</div>
+                    <div class="macro-key">Win + Пробел</div>
+                </button>
                 <button type="button" class="macro-btn macro-danger" onclick="triggerMacro('lock')">
                     <div class="macro-label">Блокировка ПК</div>
                     <div class="macro-key">Win + L</div>
@@ -857,33 +1635,161 @@
             </div>
         </div>
 
-        <!-- 2. Карточка 📋 Умный буфер -->
-        <div id="clipboardCard" class="flyout-card">
-            <div class="card-header">
-                <div class="card-title">
-                    <span>📋</span> <span>Умный буфер обмена</span>
+        <!-- Карточка ⚙️ Настройки (YouTube Style Menu & Subpage) -->
+        <div id="settingsCard" class="flyout-card">
+            <!-- Вид 1: Главное меню настроек (Фото 1) -->
+            <div id="settingsMainView">
+                <div class="settings-menu-list">
+                    <!-- Раздел: О сервере (Вверху) -->
+                    <div class="settings-menu-row settings-info-top">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon">🖥️</span>
+                            <span>DeskRemote</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span class="version-badge">v1.4.0</span>
+                        </div>
+                    </div>
+
+                    <!-- Раздел: Качество / FPS (открывает Фото 2) -->
+                    <div class="settings-menu-row" onclick="openSettingsSubpage('quality')">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon">📊</span>
+                            <span>Качество / FPS</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span id="settingsQualityVal">1920×1080, 60 FPS</span>
+                            <span class="settings-row-chevron">›</span>
+                        </div>
+                    </div>
+
+                    <!-- Раздел: Курсор мыши -->
+                    <div class="settings-menu-row" onclick="openSettingsSubpage('cursor')">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon">🖱️</span>
+                            <span>Курсор мыши</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span id="settingsCursorVal">Локальный (0 ms)</span>
+                            <span class="settings-row-chevron">›</span>
+                        </div>
+                    </div>
+                    <!-- Раздел: Видеодекодер -->
+                    <div class="settings-menu-row" onclick="openSettingsSubpage('decoder')">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon">⚡</span>
+                            <span>Видеодекодер</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span id="settingsDecoderVal">[WC-GPU] WebGPU</span>
+                            <span class="settings-row-chevron">›</span>
+                        </div>
+                    </div>
                 </div>
-                <button class="card-close-btn" onclick="closeActiveCard()">✕</button>
             </div>
-            <div class="clip-input-row">
-                <input type="text" id="clipTextInp" placeholder="Текст или ссылка на ПК...">
-                <button type="button" id="sendClipBtn" onclick="sendClipboardText()">Вставить ⏎</button>
+
+            <!-- Вид 2: Подраздел Качество / FPS (Фото 2) -->
+            <div id="settingsQualityView" style="display: none;">
+                <div class="settings-subpage-header">
+                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                        <span>‹</span> <span>Назад</span>
+                    </button>
+                    <span class="settings-subpage-title">Качество / FPS</span>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">РАЗРЕШЕНИЕ ЭКРАНА</div>
+                    <div class="settings-grid-res">
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('1280×720', this)">1280×720</button>
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('1600×900', this)">1600×900</button>
+                        <button type="button" class="settings-opt-btn active" onclick="selectSettingResolution('1920×1080', this)">1920×1080</button>
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('2560×1440', this)">2560×1440</button>
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('3840×2160', this)">3840×2160</button>
+                    </div>
+                </div>
+
+                <div class="settings-section" style="margin-bottom: 0;">
+                    <div class="settings-section-title">ЧАСТОТА КАДРОВ (FPS)</div>
+                    <div class="settings-grid-fps">
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(30, this)">30</button>
+                        <button type="button" class="settings-opt-btn active" onclick="selectSettingFPS(60, this)">60</button>
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(90, this)">90</button>
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(120, this)">120</button>
+                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(144, this)">144</button>
+                        <div class="settings-custom-fps-wrap" style="position:relative; display:flex;">
+                            <input type="number" id="customFpsInput" min="15" max="240" placeholder="FPS" 
+                                   style="width:100%; background:rgba(30,41,59,0.7); border:1px solid rgba(255,255,255,0.1); border-radius:12px; color:#fff; font-size:13px; font-weight:600; text-align:center; padding:12px 2px; outline:none; transition:all 0.15s cubic-bezier(0.16,1,0.3,1);"
+                                   onfocus="this.style.borderColor='var(--primary-glow)'" 
+                                   onblur="this.style.borderColor='rgba(255,255,255,0.1)'"
+                                   onkeydown="if(event.key==='Enter'){applyCustomFPS(this);}">
+                        </div>
+                    </div>
+                </div>
             </div>
-            <div class="clip-chips" id="clipHistory">
-                <span class="clip-chip" onclick="quickFillClip(this.textContent)">https://</span>
-                <span class="clip-chip" onclick="quickFillClip(this.textContent)">123456</span>
-                <span class="clip-chip" onclick="quickFillClip(this.textContent)">cmd.exe</span>
+
+            <!-- Вид 3: Подраздел Курсор мыши -->
+            <div id="settingsCursorView" style="display: none;">
+                <div class="settings-subpage-header">
+                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                        <span>‹</span> <span>Назад</span>
+                    </button>
+                    <span class="settings-subpage-title">Курсор мыши</span>
+                </div>
+
+                <div class="settings-section" style="margin-bottom: 0;">
+                    <div class="settings-section-title">РЕЖИМ ОТОБРАЖЕНИЯ</div>
+                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <button type="button" id="btnCursorLocal" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCursorMode(false)">
+                            <div>
+                                <div style="font-weight: 600; color: #fff; font-size: 13px;">Локальный курсор (0 ms)</div>
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Мгновенный отклик стрелки браузера, без лага видео</div>
+                            </div>
+                            <span class="cursor-check" id="checkCursorLocal" style="color: var(--primary-glow); font-size: 16px; font-weight: bold;">✓</span>
+                        </button>
+                        <button type="button" id="btnCursorServer" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCursorMode(true)">
+                            <div>
+                                <div style="font-weight: 600; color: #fff; font-size: 13px;">Серверный курсор (DXGI)</div>
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Отрисовка сервером в видеопотоке Windows</div>
+                            </div>
+                            <span class="cursor-check" id="checkCursorServer" style="display: none; color: var(--primary-glow); font-size: 16px; font-weight: bold;">✓</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Вид 4: Подраздел Видеодекодер (WebGPU vs WebGL 2.0) -->
+            <div id="settingsDecoderView" style="display: none;">
+                <div class="settings-subpage-header">
+                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                        <span>‹</span> <span>Назад</span>
+                    </button>
+                    <span class="settings-subpage-title">Видеодекодер</span>
+                </div>
+
+                <div class="settings-section" style="margin-bottom: 0;">
+                    <div class="settings-section-title">ГРАФИЧЕСКОЕ ЯДРО (WEB WORKER)</div>
+                    <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <button type="button" id="btnDecoderWebGPU" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('webgpu')">
+                            <div>
+                                <div style="font-weight: 600; color: #34d399; font-size: 13px;">[WC-GPU] WebGPU (Zero-Copy)</div>
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Прямой импорт текстуры из видеочипа, задержка &lt;1-2 ms</div>
+                            </div>
+                            <span class="cursor-check" id="checkDecoderWebGPU" style="color: #34d399; font-size: 16px; font-weight: bold;">✓</span>
+                        </button>
+                        <button type="button" id="btnDecoderWebGL2" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('webgl2')">
+                            <div>
+                                <div style="font-weight: 600; color: #38bdf8; font-size: 13px;">[WC-GL2] WebGL 2.0 (Low-Latency)</div>
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Аппаратные шейдеры GLSL ES 3.00, универсальная совместимость</div>
+                            </div>
+                            <span class="cursor-check" id="checkDecoderWebGL2" style="display: none; color: #38bdf8; font-size: 16px; font-weight: bold;">✓</span>
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
 
         <!-- 3. Карточка 🖱 Сенсорный трекпад -->
         <div id="trackpadCard" class="flyout-card">
-            <div class="card-header">
-                <div class="card-title">
-                    <span>🖱</span> <span>Сенсорный трекпад</span>
-                </div>
-                <button class="card-close-btn" onclick="closeActiveCard()">✕</button>
-            </div>
             <div class="trackpad-surface" id="trackpadZone">
                 <span>Водите пальцем для перемещения курсора</span>
             </div>
@@ -895,15 +1801,6 @@
 
         <!-- 4. Карточка ⌨ Экранная клавиатура -->
         <div id="keyboardCard" class="flyout-card">
-            <div class="card-header">
-                <div class="card-title">
-                    <span>⌨</span> <span>Экранная клавиатура</span>
-                </div>
-                <div style="display: flex; gap: 8px;">
-                    <button type="button" id="langSwitchBtn" style="background: rgba(30, 41, 59, 0.8); border: 1px solid var(--surface-glass-border); color: #fff; padding: 2px 8px; border-radius: 6px; font-size: 11px; cursor: pointer;">🌐 RU</button>
-                    <button class="card-close-btn" onclick="closeActiveCard()">✕</button>
-                </div>
-            </div>
             <!-- Ряды клавиш -->
             <div class="kb-row" id="kbRow1"></div>
             <div class="kb-row" id="kbRow2"></div>
@@ -912,37 +1809,103 @@
             <div class="kb-row" id="kbRow5"></div>
         </div>
 
+        <!-- 5. Карточка 📊 Телеметрия стрима -->
+        <div id="statsCard" class="flyout-card">
+            <div class="stats-header">
+                <div class="stats-header-left">
+                    <span class="stats-header-icon">📊</span>
+                    <span class="stats-header-title">Статистика стрима</span>
+                </div>
+                <div class="stats-header-badge" id="statsHealthBadge">Отличное</div>
+            </div>
+
+            <div class="stats-grid">
+                <!-- Битрейт -->
+                <div class="stat-box">
+                    <div class="stat-label">БИТРЕЙТ ВИДЕО</div>
+                    <div class="stat-value" id="statBitrate">-- Mbps</div>
+                    <div class="stat-sub" id="statTotalBytes">Принято: 0 MB</div>
+                </div>
+
+                <!-- Задержка RTT -->
+                <div class="stat-box">
+                    <div class="stat-label">ЗАДЕРЖКА (RTT)</div>
+                    <div class="stat-value" id="statPing">-- ms</div>
+                    <div class="stat-sub" id="statJitter">Джиттер: -- ms</div>
+                </div>
+
+                <!-- FPS -->
+                <div class="stat-box">
+                    <div class="stat-label">КАДРЫ / СЕК (FPS)</div>
+                    <div class="stat-value" id="statFps">-- FPS</div>
+                    <div class="stat-sub" id="statFpsTarget">Цель: 60 FPS</div>
+                </div>
+
+                <!-- Дропы и потери -->
+                <div class="stat-box">
+                    <div class="stat-label">ПОТЕРИ ПАКЕТОВ</div>
+                    <div class="stat-value" id="statPacketLoss">0</div>
+                    <div class="stat-sub" id="statFramesDropped">Дроп кадров: 0</div>
+                </div>
+            </div>
+
+            <!-- Строки деталей -->
+            <div class="stats-details-list">
+                <div class="stats-detail-row">
+                    <span class="stat-detail-name">Декодер видео</span>
+                    <span class="stat-detail-val" id="statDecoder">WebCodecs</span>
+                </div>
+                <div class="stats-detail-row">
+                    <span class="stat-detail-name">Разрешение</span>
+                    <span class="stat-detail-val" id="statResolution">1920×1080</span>
+                </div>
+                <div class="stats-detail-row">
+                    <span class="stat-detail-name">Тип сети</span>
+                    <span class="stat-detail-val" id="statNetworkType">Cloudflare Tunnel</span>
+                </div>
+                <div class="stats-detail-row">
+                    <span class="stat-detail-name">Время сессии</span>
+                    <span class="stat-detail-val" id="statSessionTime">00:00:00</span>
+                </div>
+            </div>
+        </div>
+
         <!-- ==================== ПАРЯЩИЙ YOUTUBE-ТУЛБАР (THE DOCK) ==================== -->
         <div id="bottomDock">
-            <!-- Левая группа: LIVE + таймер сессии -->
+            <!-- Левая группа: LIVE + таймер сессии (интерактивный вызов телеметрии) -->
             <div class="dock-group">
-                <div class="live-badge">
-                    <span style="width:6px;height:6px;border-radius:50%;background:#10b981;box-shadow:0 0 8px #10b981;"></span>
-                    <span>LIVE</span>
-                </div>
-                <span class="session-timer" id="sessionTimer">00:00:00</span>
-            </div>
-
-            <!-- Центральная группа: Интерактивные капсулы (Genie Triggers) -->
-            <div class="dock-group">
-                <button type="button" id="pillMacros" class="dock-pill" onclick="toggleGenieCard('macrosCard', this)">
-                    <span>⚡</span> <span>Шорткаты</span>
-                </button>
-                <button type="button" id="pillClipboard" class="dock-pill" onclick="toggleGenieCard('clipboardCard', this)">
-                    <span>📋</span> <span>Буфер</span>
-                </button>
-                <button type="button" id="pillKeyboard" class="dock-pill" onclick="toggleGenieCard('keyboardCard', this)">
-                    <span>⌨</span> <span>Клавиатура</span>
-                </button>
-                <button type="button" id="pillTrackpad" class="dock-pill" onclick="toggleGenieCard('trackpadCard', this)">
-                    <span>🖱</span> <span>Мышь</span>
+                <button type="button" id="liveGroup" class="live-pill" title="Статистика соединения" onclick="toggleGenieCard('statsCard', this)">
+                    <div class="live-badge health-good">
+                        <span class="live-dot"></span>
+                        <span>LIVE</span>
+                    </div>
+                    <span class="session-timer" id="sessionTimer">00:00:00</span>
                 </button>
             </div>
 
-            <!-- Правая группа: Звук, Fullscreen, Logout -->
+            <!-- Центральная группа: Интерактивные иконки [ ⚡ ] [ ⌨️ ] [ 🖱️ ] [ 🎮 ] -->
+            <div class="dock-group">
+                <button type="button" id="pillMacros" class="dock-pill icon-only" title="Шорткаты" onclick="toggleGenieCard('macrosCard', this)">
+                    <span>⚡</span>
+                </button>
+                <button type="button" id="pillKeyboard" class="dock-pill icon-only" title="Экранная клавиатура" onclick="toggleGenieCard('keyboardCard', this)">
+                    <span>⌨️</span>
+                </button>
+                <button type="button" id="pillTrackpad" class="dock-pill icon-only" title="Сенсорный трекпад" onclick="toggleGenieCard('trackpadCard', this)">
+                    <span>🖱️</span>
+                </button>
+                <button type="button" id="pillGameHUD" class="dock-pill icon-only" title="Игровой режим (HUD / Pointer Lock)" onclick="toggleGameMode()">
+                    <span style="font-size: 16px;">🎮</span>
+                </button>
+            </div>
+
+            <!-- Правая группа: [ 🔇 ] [ ⚙️ ] [ ⛶ ] [ ⎋ ] -->
             <div class="dock-group">
                 <button type="button" id="pillAudio" class="dock-pill icon-only" title="Звук (Вкл/Выкл)" onclick="toggleAudio()">
                     <span id="audioIcon" style="font-size: 15px;">🔇</span>
+                </button>
+                <button type="button" id="pillSettings" class="dock-pill icon-only" title="Настройки" onclick="toggleGenieCard('settingsCard', this)">
+                    <span>⚙️</span>
                 </button>
                 <button type="button" id="fsBtn" class="dock-pill icon-only" title="Полноэкранный режим" onclick="toggleFullScreen()">
                     <svg id="fsIcon" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>
@@ -952,17 +1915,686 @@
                 </button>
             </div>
         </div>
+
+        <!-- ==================== НАЭКРАННЫЙ ИГРОВОЙ HUD (TOUCH GAMING) ==================== -->
+        <div id="gamingHUD">
+            <!-- Левая область: 8-позиционный виртуальный D-Pad / стик -->
+            <div id="gamepadLeft">
+                <div class="dpad-base" id="dpadBase">
+                    <span class="dpad-arrow up">W</span>
+                    <span class="dpad-arrow down">S</span>
+                    <span class="dpad-arrow left">A</span>
+                    <span class="dpad-arrow right">D</span>
+                    <div class="dpad-thumb" id="dpadThumb">🕹️</div>
+                </div>
+            </div>
+
+            <!-- Правая область: Кластер кнопок действий -->
+            <div id="gamepadRight">
+                <!-- Верхний ряд: Цифры оружия/слотов и мышь -->
+                <div class="action-row">
+                    <button type="button" class="game-btn" data-code="Digit1" data-key="1">1</button>
+                    <button type="button" class="game-btn" data-code="Digit2" data-key="2">2</button>
+                    <button type="button" class="game-btn btn-mouse" data-mouse="0" title="Левая кнопка мыши (Атака)">
+                        <span>LMB</span>
+                        <span class="game-btn-sub">FIRE</span>
+                    </button>
+                    <button type="button" class="game-btn btn-mouse" data-mouse="2" title="Правая кнопка мыши (Прицел)">
+                        <span>RMB</span>
+                        <span class="game-btn-sub">AIM</span>
+                    </button>
+                </div>
+                <!-- Средний ряд: Игровые взаимодействия -->
+                <div class="action-row">
+                    <button type="button" class="game-btn" data-code="KeyE" data-key="e">
+                        <span>E</span>
+                        <span class="game-btn-sub">USE</span>
+                    </button>
+                    <button type="button" class="game-btn" data-code="KeyR" data-key="r">
+                        <span>R</span>
+                        <span class="game-btn-sub">RELOAD</span>
+                    </button>
+                    <button type="button" class="game-btn" data-code="KeyF" data-key="f">
+                        <span>F</span>
+                        <span class="game-btn-sub">ACT</span>
+                    </button>
+                    <button type="button" class="game-btn" data-code="KeyC" data-key="c">
+                        <span>C</span>
+                        <span class="game-btn-sub">CROUCH</span>
+                    </button>
+                </div>
+                <!-- Нижний ряд: Прыжок и бег -->
+                <div class="action-row">
+                    <button type="button" class="game-btn" data-code="ShiftLeft" data-key="Shift">
+                        <span>SHIFT</span>
+                        <span class="game-btn-sub">RUN</span>
+                    </button>
+                    <button type="button" class="game-btn btn-space" data-code="Space" data-key=" ">
+                        <span>SPACE</span>
+                        <span class="game-btn-sub">JUMP</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Плавающая кнопка возврата (сворачивание HUD / выход из игрового режима) -->
+        <button type="button" id="gameHUDExitBtn" title="Вернуть панель управления" onclick="exitGameMode()">
+            <span style="font-size: 20px;">🎮</span>
+        </button>
     </div>
 
     <script>
-        const video = document.getElementById('remoteVideo');
-        video.addEventListener('playing', () => {
-            hideResumeOverlay();
-            setStatus("В сети", 'connected');
-        });
+        const canvas = document.getElementById('remoteCanvas');
+        let remoteCanvasWidth = 1920;
+        let remoteCanvasHeight = 1080;
+        const decoderBadge = document.getElementById('decoderBadge');
+
+        /* ─── WebCodecs + WebGPU/WebGL2 Worker Ultra-Low Latency Pipeline State ─── */
+        // Режим декодирования: всегда WebCodecs (WebGPU или WebGL2). [V] HTML5 Video не используется.
+        let currentDecoderBackend = 'webgpu'; // 'webgpu' | 'webgl2'
+        try {
+            const savedBackend = localStorage.getItem('deskremote_decoder_backend');
+            if (savedBackend === 'webgl2' || savedBackend === 'webgpu') {
+                currentDecoderBackend = savedBackend;
+            }
+        } catch(e) {}
+
+        let renderWorker = null;
+        let workerOffscreenTransferred = false;
+        let wcDecodedFrames = 0;
+        let lastWCDecodedFrames = 0;
+        let hasReceivedKeyFrame = false;
+        let isWebGPUSupported = false;
+        let isWebGL2Supported = false;
+
+        function updateDecoderBadge() {
+            // Только WebCodecs — всегда [WC-GPU] или [WC-GL2]
+            const badgeText = currentDecoderBackend === 'webgpu' ? '[WC-GPU]' : '[WC-GL2]';
+
+            if (decoderBadge) {
+                decoderBadge.textContent = badgeText;
+                decoderBadge.style.display = 'inline-block';
+                if (currentDecoderBackend === 'webgpu') {
+                    decoderBadge.className = 'telemetry-tag tag-wc-gpu';
+                    decoderBadge.title = 'WebCodecs + WebGPU (Worker Zero-Copy). Клик для переключения на [WC-GL2]';
+                } else {
+                    decoderBadge.className = 'telemetry-tag tag-wc-gl2';
+                    decoderBadge.title = 'WebCodecs + WebGL 2.0 (Worker Low-Latency). Клик для переключения на [WC-GPU]';
+                }
+            }
+
+            const statDec = document.getElementById('statDecoder');
+            if (statDec) {
+                statDec.textContent = currentDecoderBackend === 'webgpu'
+                    ? 'WebCodecs (WebGPU Zero-Copy Worker)'
+                    : 'WebCodecs (WebGL 2.0 Worker)';
+            }
+
+            const settingsDecVal = document.getElementById('settingsDecoderVal');
+            if (settingsDecVal) {
+                settingsDecVal.textContent = currentDecoderBackend === 'webgpu' ? '[WC-GPU] WebGPU' : '[WC-GL2] WebGL 2.0';
+            }
+
+            const btnGPU = document.getElementById('btnDecoderWebGPU');
+            const btnGL2 = document.getElementById('btnDecoderWebGL2');
+            const checkGPU = document.getElementById('checkDecoderWebGPU');
+            const checkGL2 = document.getElementById('checkDecoderWebGL2');
+
+            if (btnGPU && btnGL2 && checkGPU && checkGL2) {
+                if (currentDecoderBackend === 'webgpu') {
+                    btnGPU.classList.add('active');
+                    btnGL2.classList.remove('active');
+                    checkGPU.style.display = 'inline';
+                    checkGL2.style.display = 'none';
+                } else {
+                    btnGPU.classList.remove('active');
+                    btnGL2.classList.add('active');
+                    checkGPU.style.display = 'none';
+                    checkGL2.style.display = 'inline';
+                }
+            }
+        }
+
+        function selectDecoderBackend(backend) {
+            if (backend !== 'webgpu' && backend !== 'webgl2') return;
+            if (backend === currentDecoderBackend) return;
+
+            currentDecoderBackend = backend;
+            try {
+                localStorage.setItem('deskremote_decoder_backend', backend);
+            } catch(e) {}
+
+            if (renderWorker) {
+                renderWorker.postMessage({
+                    type: 'set_backend',
+                    backend: backend
+                });
+            }
+
+            updateDecoderBadge();
+            const label = backend === 'webgpu' ? 'WebGPU (Zero-Copy)' : 'WebGL 2.0 (Low-Latency)';
+            showQualityToast(`Видеоядро: ${label}`, 'success', 2500);
+            setStatus(`Видеоядро: ${backend === 'webgpu' ? '[WC-GPU]' : '[WC-GL2]'}`, 'connected');
+        }
+
+        // Клик на бейдж переключает между [WC-GPU] и [WC-GL2]
+        if (decoderBadge) {
+            decoderBadge.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const nextBackend = currentDecoderBackend === 'webgpu' ? 'webgl2' : 'webgpu';
+                selectDecoderBackend(nextBackend);
+            });
+        }
+
+        // Сброс Worker-декодера при ошибках
+        function resetWorkerDecoder() {
+            if (renderWorker) {
+                try { renderWorker.postMessage({ type: 'reset' }); } catch(e) {}
+            }
+            hasReceivedKeyFrame = false;
+        }
+
+        function isH264KeyFrame(data) {
+            if (!data) return false;
+            const view = new Uint8Array(data);
+            const limit = Math.min(view.length - 4, 1024);
+            for (let i = 0; i <= limit; i++) {
+                if (view[i] === 0 && view[i+1] === 0) {
+                    let offset = -1;
+                    if (view[i+2] === 1) {
+                        offset = i + 3;
+                    } else if (view[i+2] === 0 && i + 3 < view.length && view[i+3] === 1) {
+                        offset = i + 4;
+                    }
+                    if (offset >= 0 && offset < view.length) {
+                        const nalType = view[offset] & 0x1f;
+                        if (nalType === 5 || nalType === 7) {
+                            return true;
+                        }
+                        if (nalType === 1) {
+                            // Non-IDR slice: access unit is definitively a delta frame
+                            return false;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        function getNegotiatedH264Profile() {
+            try {
+                const sdp = pc?.remoteDescription?.sdp || pc?.currentRemoteDescription?.sdp || pc?.localDescription?.sdp || '';
+                const match = sdp.match(/profile-level-id=([0-9a-fA-F]{6})/i);
+                if (match) {
+                    return 'avc1.' + match[1].toLowerCase();
+                }
+            } catch(e) {}
+            return 'avc1.42e02a';
+        }
+
+        /* ─── Dual WebGPU + WebGL 2.0 Worker Script Generator ─── */
+        function createRenderWorker() {
+            const workerCode = `
+                let canvas = null;
+                let activeBackend = 'webgpu'; // 'webgpu' | 'webgl2'
+                let decoder = null;
+                let decodedFramesCount = 0;
+                let lastWidth = 0;
+                let lastHeight = 0;
+
+                // --- WebGPU State ---
+                let gpuDevice = null;
+                let gpuContext = null;
+                let gpuPipeline = null;
+                let gpuSampler = null;
+                let gpuBindGroupLayout = null;
+
+                const shaderWGSL = \`
+                    struct VertexOutput {
+                        @builtin(position) position : vec4<f32>,
+                        @location(0) uv : vec2<f32>,
+                    };
+
+                    @vertex
+                    fn vs_main(@builtin(vertex_index) vertexIndex : u32) -> VertexOutput {
+                        var pos = array<vec2<f32>, 4>(
+                            vec2<f32>(-1.0, -1.0),
+                            vec2<f32>( 1.0, -1.0),
+                            vec2<f32>(-1.0,  1.0),
+                            vec2<f32>( 1.0,  1.0)
+                        );
+                        var uvs = array<vec2<f32>, 4>(
+                            vec2<f32>(0.0, 1.0),
+                            vec2<f32>(1.0, 1.0),
+                            vec2<f32>(0.0, 0.0),
+                            vec2<f32>(1.0, 0.0)
+                        );
+                        var output : VertexOutput;
+                        output.position = vec4<f32>(pos[vertexIndex], 0.0, 1.0);
+                        output.uv = uvs[vertexIndex];
+                        return output;
+                    }
+
+                    @group(0) @binding(0) var mySampler : sampler;
+                    @group(0) @binding(1) var myTexture : texture_external;
+
+                    @fragment
+                    fn fs_main(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
+                        return textureSampleBaseClampToEdge(myTexture, mySampler, uv);
+                    }
+                \`;
+
+                // --- WebGL 2.0 State ---
+                let gl = null;
+                let glProgram = null;
+                let glTexture = null;
+                let glVao = null;
+
+                const vsGLSL = \`#version 300 es
+                    precision highp float;
+                    const vec2 pos[4] = vec2[4](
+                        vec2(-1.0, -1.0),
+                        vec2( 1.0, -1.0),
+                        vec2(-1.0,  1.0),
+                        vec2( 1.0,  1.0)
+                    );
+                    const vec2 uv[4] = vec2[4](
+                        vec2(0.0, 1.0),
+                        vec2(1.0, 1.0),
+                        vec2(0.0, 0.0),
+                        vec2(1.0, 0.0)
+                    );
+                    out vec2 v_uv;
+                    void main() {
+                        gl_Position = vec4(pos[gl_VertexID], 0.0, 1.0);
+                        v_uv = uv[gl_VertexID];
+                    }
+                \`;
+
+                const fsGLSL = \`#version 300 es
+                    precision highp float;
+                    uniform sampler2D u_texture;
+                    in vec2 v_uv;
+                    out vec4 fragColor;
+                    void main() {
+                        fragColor = texture(u_texture, v_uv);
+                    }
+                \`;
+
+                async function initWebGPUBackend() {
+                    if (!navigator.gpu) throw new Error('WebGPU unavailable in navigator.gpu');
+                    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+                    if (!adapter) throw new Error('No high-performance GPUAdapter');
+                    gpuDevice = await adapter.requestDevice();
+                    const format = navigator.gpu.getPreferredCanvasFormat();
+                    gpuContext = canvas.getContext('webgpu');
+                    gpuContext.configure({
+                        device: gpuDevice,
+                        format: format,
+                        alphaMode: 'opaque'
+                    });
+
+                    const sm = gpuDevice.createShaderModule({ code: shaderWGSL });
+                    gpuSampler = gpuDevice.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+
+                    gpuBindGroupLayout = gpuDevice.createBindGroupLayout({
+                        entries: [
+                            { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+                            { binding: 1, visibility: GPUShaderStage.FRAGMENT, externalTexture: {} }
+                        ]
+                    });
+
+                    const pl = gpuDevice.createPipelineLayout({ bindGroupLayouts: [gpuBindGroupLayout] });
+                    gpuPipeline = gpuDevice.createRenderPipeline({
+                        layout: pl,
+                        vertex: { module: sm, entryPoint: 'vs_main' },
+                        fragment: { module: sm, entryPoint: 'fs_main', targets: [{ format: format }] },
+                        primitive: { topology: 'triangle-strip' }
+                    });
+                }
+
+                function initWebGL2Backend() {
+                    gl = canvas.getContext('webgl2', {
+                        alpha: false,
+                        desynchronized: true,
+                        powerPreference: 'high-performance'
+                    });
+                    if (!gl) throw new Error('WebGL 2.0 context not available');
+
+                    function createShader(type, src) {
+                        const s = gl.createShader(type);
+                        gl.shaderSource(s, src);
+                        gl.compileShader(s);
+                        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+                            const err = gl.getShaderInfoLog(s);
+                            gl.deleteShader(s);
+                            throw new Error('GLSL compilation error: ' + err);
+                        }
+                        return s;
+                    }
+
+                    const vs = createShader(gl.VERTEX_SHADER, vsGLSL);
+                    const fs = createShader(gl.FRAGMENT_SHADER, fsGLSL);
+                    glProgram = gl.createProgram();
+                    gl.attachShader(glProgram, vs);
+                    gl.attachShader(glProgram, fs);
+                    gl.linkProgram(glProgram);
+                    if (!gl.getProgramParameter(glProgram, gl.LINK_STATUS)) {
+                        throw new Error('GLSL link error: ' + gl.getProgramInfoLog(glProgram));
+                    }
+
+                    glTexture = gl.createTexture();
+                    gl.bindTexture(gl.TEXTURE_2D, glTexture);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+                    glVao = gl.createVertexArray();
+                }
+
+                function renderFrameWebGPU(frame) {
+                    if (!gpuDevice || !gpuContext || !gpuPipeline) return;
+                    const externalTexture = gpuDevice.importExternalTexture({ source: frame });
+                    const bindGroup = gpuDevice.createBindGroup({
+                        layout: gpuBindGroupLayout,
+                        entries: [
+                            { binding: 0, resource: gpuSampler },
+                            { binding: 1, resource: externalTexture }
+                        ]
+                    });
+
+                    const ce = gpuDevice.createCommandEncoder();
+                    const pass = ce.beginRenderPass({
+                        colorAttachments: [{
+                            view: gpuContext.getCurrentTexture().createView(),
+                            loadOp: 'clear',
+                            storeOp: 'store',
+                            clearValue: { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+                        }]
+                    });
+                    pass.setPipeline(gpuPipeline);
+                    pass.setBindGroup(0, bindGroup);
+                    pass.draw(4);
+                    pass.end();
+                    gpuDevice.queue.submit([ce.finish()]);
+                }
+
+                function renderFrameWebGL2(frame) {
+                    if (!gl || !glProgram || !glTexture) return;
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.useProgram(glProgram);
+                    gl.bindVertexArray(glVao);
+
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, glTexture);
+                    // Zero-copy texImage2D directly from VideoFrame
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+
+                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                }
+
+                function renderFrame(frame) {
+                    try {
+                        const frameW = frame.displayWidth || frame.codedWidth || 1920;
+                        const frameH = frame.displayHeight || frame.codedHeight || 1080;
+
+                        if (frameW > 0 && frameH > 0 && (canvas.width !== frameW || canvas.height !== frameH)) {
+                            canvas.width = frameW;
+                            canvas.height = frameH;
+                            lastWidth = frameW;
+                            lastHeight = frameH;
+                            self.postMessage({ type: 'resize', width: frameW, height: frameH });
+                        }
+
+                        if (activeBackend === 'webgpu') {
+                            renderFrameWebGPU(frame);
+                        } else {
+                            renderFrameWebGL2(frame);
+                        }
+
+                        decodedFramesCount++;
+                        if (decodedFramesCount % 10 === 1) {
+                            self.postMessage({ type: 'frame', count: decodedFramesCount, backend: activeBackend });
+                        }
+                    } catch(err) {
+                        // ignore render exception
+                    } finally {
+                        try { frame.close(); } catch(e) {}
+                    }
+                }
+
+                function initDecoder(config) {
+                    if (decoder) {
+                        try { decoder.close(); } catch(e) {}
+                        decoder = null;
+                    }
+                    decoder = new VideoDecoder({
+                        output: (frame) => renderFrame(frame),
+                        error: (err) => self.postMessage({ type: 'error', error: err ? err.message : 'Decoder error' })
+                    });
+                    decoder.configure(config);
+                }
+
+                self.onmessage = async (e) => {
+                    const msg = e.data;
+                    if (msg.type === 'init') {
+                        canvas = msg.canvas;
+                        activeBackend = msg.preferredBackend || 'webgpu';
+                        let initialized = false;
+
+                        if (activeBackend === 'webgpu') {
+                            try {
+                                await initWebGPUBackend();
+                                initialized = true;
+                            } catch(gpuErr) {
+                                console.warn('[Worker] WebGPU failed, trying WebGL 2.0 fallback:', gpuErr);
+                                try {
+                                    initWebGL2Backend();
+                                    activeBackend = 'webgl2';
+                                    initialized = true;
+                                } catch(glErr) {}
+                            }
+                        } else {
+                            try {
+                                initWebGL2Backend();
+                                initialized = true;
+                            } catch(glErr) {
+                                try {
+                                    await initWebGPUBackend();
+                                    activeBackend = 'webgpu';
+                                    initialized = true;
+                                } catch(gpuErr) {}
+                            }
+                        }
+
+                        if (!initialized) {
+                            self.postMessage({ type: 'init_failed', error: 'Neither WebGPU nor WebGL 2.0 available' });
+                            return;
+                        }
+
+                        initDecoder(msg.config);
+                        self.postMessage({ type: 'ready', backend: activeBackend });
+                    } else if (msg.type === 'set_backend') {
+                        const target = msg.backend;
+                        if (target === activeBackend) return;
+                        try {
+                            if (target === 'webgpu') {
+                                if (!gpuDevice) await initWebGPUBackend();
+                                activeBackend = 'webgpu';
+                            } else if (target === 'webgl2') {
+                                if (!gl) initWebGL2Backend();
+                                activeBackend = 'webgl2';
+                            }
+                            self.postMessage({ type: 'backend_switched', backend: activeBackend });
+                        } catch(switchErr) {
+                            self.postMessage({ type: 'error', error: 'Backend switch failed: ' + switchErr.message });
+                        }
+                    } else if (msg.type === 'decode') {
+                        if (decoder && decoder.state === 'configured') {
+                            try {
+                                const chunk = new EncodedVideoChunk({
+                                    type: msg.chunkType,
+                                    timestamp: msg.timestamp,
+                                    data: msg.data
+                                });
+                                decoder.decode(chunk);
+                            } catch(err) {
+                                self.postMessage({ type: 'error', error: err.message });
+                            }
+                        }
+                    } else if (msg.type === 'reset') {
+                        if (decoder) {
+                            try { decoder.reset(); } catch(e) {}
+                        }
+                        hasReceivedKeyFrame = false;
+                    } else if (msg.type === 'init_decoder') {
+                        // Переинициализация декодера при реконнекте (canvas уже transferred)
+                        initDecoder(msg.config);
+                        self.postMessage({ type: 'ready', backend: activeBackend });
+                    }
+                };
+            `;
+            const blob = new Blob([workerCode], { type: 'application/javascript' });
+            return new Worker(URL.createObjectURL(blob));
+        }
+
+
+        async function setupWebCodecsPipeline(receiver) {
+            const supportsWebCodecs = typeof window.VideoDecoder === 'function' &&
+                                      typeof window.EncodedVideoChunk === 'function' &&
+                                      typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function' &&
+                                      receiver && typeof receiver.createEncodedStreams === 'function';
+
+            if (!supportsWebCodecs || !canvas) {
+                console.warn('[WebCodecs] WebCodecs или OffscreenCanvas не поддерживаются в этом браузере');
+                return false;
+            }
+
+            if (receiver._encodedStreamsCreated) {
+                console.warn('[WebCodecs] Encoded streams already created on this receiver');
+                return true;
+            }
+
+            try {
+                const negotiatedCodec = getNegotiatedH264Profile();
+                const decoderConfig = {
+                    codec: negotiatedCodec,
+                    avc: { format: 'annexb' },
+                    optimizeForLatency: true,
+                    hardwareAcceleration: 'prefer-hardware'
+                };
+
+                if (typeof VideoDecoder.isConfigSupported === 'function') {
+                    let support = await VideoDecoder.isConfigSupported(decoderConfig).catch(() => null);
+                    if (!support || !support.supported) {
+                        delete decoderConfig.hardwareAcceleration;
+                        support = await VideoDecoder.isConfigSupported(decoderConfig).catch(() => null);
+                    }
+                    if (!support || !support.supported) {
+                        console.warn('[WebCodecs] Decoder config unsupported:', decoderConfig);
+                        return false;
+                    }
+                }
+
+                if (!renderWorker) {
+                    renderWorker = createRenderWorker();
+                }
+
+                if (!workerOffscreenTransferred) {
+                    const offscreen = canvas.transferControlToOffscreen();
+                    workerOffscreenTransferred = true;
+                    renderWorker.postMessage({
+                        type: 'init',
+                        canvas: offscreen,
+                        preferredBackend: currentDecoderBackend,
+                        config: decoderConfig
+                    }, [offscreen]);
+                } else {
+                    // Реконнект: canvas уже transferred, только переинициализируем декодер
+                    renderWorker.postMessage({
+                        type: 'init_decoder',
+                        config: decoderConfig
+                    });
+                }
+
+                hasReceivedKeyFrame = false;
+                let firstFrameDecoded = false;
+
+                renderWorker.onmessage = (e) => {
+                    const msg = e.data;
+                    if (msg.type === 'ready' || msg.type === 'backend_switched') {
+                        currentDecoderBackend = msg.backend;
+                        if (msg.backend === 'webgpu') isWebGPUSupported = true;
+                        if (msg.backend === 'webgl2') isWebGL2Supported = true;
+                        updateDecoderBadge();
+                        console.log(`[Render Worker] Аппаратный пайплайн активен: ${msg.backend}`);
+                    } else if (msg.type === 'frame') {
+                        wcDecodedFrames = msg.count;
+                        window.wcDecodedFrames = msg.count;
+                        if (!firstFrameDecoded) {
+                            firstFrameDecoded = true;
+                            hideResumeOverlay();
+                            updateDecoderBadge();
+                            setStatus(currentDecoderBackend === 'webgpu' ? 'В сети [WC-GPU]' : 'В сети [WC-GL2]', 'connected');
+                            console.log(`[Render Worker] Ультранизколатентный поток активен [${currentDecoderBackend === 'webgpu' ? 'WC-GPU' : 'WC-GL2'}]`);
+                        }
+                        if ((window.isAwaitingNewQualityFrame || isAwaitingNewQualityFrame) && typeof onQualityFrameRendered === 'function') {
+                            onQualityFrameRendered();
+                        }
+                    } else if (msg.type === 'resize') {
+                        if (msg.width > 0 && msg.height > 0) {
+                            remoteCanvasWidth = msg.width;
+                            remoteCanvasHeight = msg.height;
+                        }
+                        updateResolutionBadge();
+                    } else if (msg.type === 'error' || msg.type === 'init_failed') {
+                        console.warn('[Render Worker] Ошибка воркера:', msg.error);
+                        resetWorkerDecoder();
+                    }
+                };
+
+                const { readable, writable } = receiver.createEncodedStreams();
+                receiver._encodedStreamsCreated = true;
+                const transformStream = new TransformStream({
+                    transform(encodedFrame, controller) {
+                        const isKey = encodedFrame.type ? (encodedFrame.type === 'key') : isH264KeyFrame(encodedFrame.data);
+                        if (isKey) {
+                            hasReceivedKeyFrame = true;
+                        }
+                        if (hasReceivedKeyFrame && renderWorker) {
+                            try {
+                                const buffer = encodedFrame.data;
+                                renderWorker.postMessage({
+                                    type: 'decode',
+                                    chunkType: isKey ? 'key' : 'delta',
+                                    timestamp: encodedFrame.timestamp || Math.round(performance.now() * 1000),
+                                    data: buffer
+                                }, [buffer]);
+                            } catch(decodeErr) {
+                                console.warn('[WebCodecs] Decode error, resetting Worker:', decodeErr);
+                                resetWorkerDecoder();
+                            }
+                        }
+                    }
+                });
+
+                readable.pipeThrough(transformStream).pipeTo(writable).catch(err => {
+                    console.warn('[WebCodecs/WebGPU] Stream pipeline ended:', err);
+                    resetWorkerDecoder();
+                });
+
+                return true;
+            } catch(err) {
+                console.warn('[WebCodecs/WebGPU] Инициализация не удалась:', err);
+                return false;
+            }
+        }
+
         const statusDot = document.getElementById('statusDot');
         const statusText = document.getElementById('statusText');
         const latencyBadge = document.getElementById('latencyBadge');
+        const lanBadge = document.getElementById('lanBadge');
         const sessionTimer = document.getElementById('sessionTimer');
         const bottomDock = document.getElementById('bottomDock');
         const topTelemetry = document.getElementById('topTelemetry');
@@ -973,8 +2605,20 @@
         const authError = document.getElementById('authError');
         const fsBtn = document.getElementById('fsBtn');
         const fsIcon = document.getElementById('fsIcon');
-        const clipTextInp = document.getElementById('clipTextInp');
-        const langSwitchBtn = document.getElementById('langSwitchBtn');
+
+        const cardBackdrop = document.getElementById('cardBackdrop');
+        if (cardBackdrop) {
+            cardBackdrop.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closeActiveCard();
+            });
+            cardBackdrop.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closeActiveCard();
+            }, { passive: false });
+        }
 
         let pc, inputChannel, ws;
         let activeCardId = null;
@@ -982,19 +2626,25 @@
         let sessionStartTime = null;
         let timerInterval = null;
         let idleTimer = null;
+        window.isGameMode = false;
 
+        // encodedInsertableStreams is required for WebCodecs pipeline but not supported on iOS Safari.
+        // Detect support before enabling it to avoid breaking the PeerConnection on iOS.
+        const supportsInsertableStreams = typeof RTCRtpReceiver !== 'undefined' &&
+            typeof RTCRtpReceiver.prototype.createEncodedStreams === 'function';
         const iceConfig = {
             iceServers: [
                 { urls: 'stun:stun.l.google.com:19302' },
                 { urls: 'stun:stun1.l.google.com:19302' },
                 { urls: 'stun:stun2.l.google.com:19302' },
                 { urls: 'stun:stun.cloudflare.com:3478' }
-            ]
+            ],
+            ...(supportsInsertableStreams ? { encodedInsertableStreams: true } : {})
         };
 
-        function safeStorageSet(k, v) { try { localStorage.setItem(k, v); } catch(e){} }
-        function safeStorageGet(k) { try { return localStorage.getItem(k); } catch(e){ return null; } }
-        function safeStorageRemove(k) { try { localStorage.removeItem(k); } catch(e){} }
+        function safeStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch(e){} }
+        function safeStorageGet(k) { try { return sessionStorage.getItem(k); } catch(e){ return null; } }
+        function safeStorageRemove(k) { try { sessionStorage.removeItem(k); } catch(e){} }
 
         /* ─── GENIE EFFECT УПРАВЛЕНИЕ ─── */
         function toggleGenieCard(cardId, triggerBtn) {
@@ -1018,19 +2668,21 @@
             }
 
             // Вычисляем экранный центр кнопки для эффекта втягивания Джинна
-            const btnRect = triggerBtn.getBoundingClientRect();
+            const btnRect = triggerBtn ? triggerBtn.getBoundingClientRect() : { left: window.innerWidth / 2, width: 0, top: window.innerHeight - 50 };
             const btnCenterX = btnRect.left + btnRect.width / 2;
 
             // Устанавливаем карточке transform-origin в точку нажатой кнопки
             card.style.display = 'flex';
+            if (cardBackdrop) cardBackdrop.style.display = 'block';
             const cardRect = card.getBoundingClientRect();
-            const originX = btnCenterX - cardRect.left;
-            card.style.transformOrigin = `${originX}px bottom`;
+            const originX = Math.max(10, Math.min(cardRect.width - 10, btnCenterX - cardRect.left));
+            const isTopTrigger = btnRect.top < 150;
+            card.style.transformOrigin = isTopTrigger ? `${originX}px top` : `${originX}px bottom`;
 
             // Запускаем открытие
             card.classList.remove('closing');
             card.classList.add('open');
-            triggerBtn.classList.add('active');
+            if (triggerBtn && triggerBtn.classList) triggerBtn.classList.add('active');
 
             activeCardId = cardId;
             activePillBtn = triggerBtn;
@@ -1038,6 +2690,7 @@
 
         function closeActiveCard() {
             if (!activeCardId) return;
+            if (cardBackdrop) cardBackdrop.style.display = 'none';
             const card = document.getElementById(activeCardId);
             if (card) {
                 card.classList.remove('open');
@@ -1045,6 +2698,9 @@
                 setTimeout(() => {
                     card.classList.remove('closing');
                     card.style.display = 'none';
+                    if (card.id === 'settingsCard') {
+                        showSettingsMainMenu();
+                    }
                 }, 210);
             }
             if (activePillBtn) {
@@ -1103,6 +2759,7 @@
                 case 'explorer': sendCombo(["MetaLeft", "KeyE"]); break;
                 case 'copy': sendCombo(["ControlLeft", "KeyC"]); break;
                 case 'paste': sendCombo(["ControlLeft", "KeyV"]); break;
+                case 'layout': toggleLanguage(); break;
                 case 'lock': sendInput({ t: "lock" }); break;
                 case 'esc': sendCombo(["Escape"]); break;
             }
@@ -1116,39 +2773,294 @@
             }, 40);
         }
 
-        /* ─── УМНЫЙ БУФЕР ОБМЕНА ─── */
-        function sendClipboardText() {
-            const text = clipTextInp.value;
-            if (text) {
-                sendInput({ t: "char", str: text });
-                addClipHistory(text);
-                clipTextInp.value = "";
-                closeActiveCard();
+        /* ─── НАСТРОЙКИ (YOUTUBE STYLE MENU & SUBPAGES) ─── */
+        let currentSettingRes = '1920×1080';
+        let currentSettingFps = 60;
+        let isAwaitingNewQualityFrame = false;
+        let qualityToastTimer = null;
+
+        function showQualityToast(text, type = 'info', duration = 0) {
+            const toast = document.getElementById('qualityToast');
+            const toastText = document.getElementById('qualityToastText');
+            const toastIcon = toast ? toast.querySelector('.quality-toast-icon') : null;
+            if (!toast || !toastText) return;
+
+            if (qualityToastTimer) {
+                clearTimeout(qualityToastTimer);
+                qualityToastTimer = null;
+            }
+
+            toastText.textContent = text;
+            toast.className = 'quality-toast toast-' + type;
+
+            if (toastIcon) {
+                if (type === 'loading') {
+                    toastIcon.innerHTML = '<span class="toast-spinner"></span>';
+                } else if (type === 'success') {
+                    toastIcon.textContent = '✓';
+                } else if (type === 'warning') {
+                    toastIcon.textContent = '⚠';
+                } else {
+                    toastIcon.textContent = '⚡';
+                }
+            }
+
+            toast.style.display = 'flex';
+            toast.style.opacity = '1';
+
+            if (duration > 0) {
+                qualityToastTimer = setTimeout(() => {
+                    hideQualityToast();
+                }, duration);
             }
         }
 
-        clipTextInp.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                sendClipboardText();
-            }
-        });
-
-        function quickFillClip(text) {
-            clipTextInp.value = text;
-            clipTextInp.focus();
+        function hideQualityToast() {
+            const toast = document.getElementById('qualityToast');
+            if (!toast) return;
+            toast.style.opacity = '0';
+            setTimeout(() => {
+                if (toast.style.opacity === '0') {
+                    toast.style.display = 'none';
+                }
+            }, 250);
         }
 
-        function addClipHistory(text) {
-            const container = document.getElementById('clipHistory');
-            const chip = document.createElement('span');
-            chip.className = 'clip-chip';
-            chip.textContent = text;
-            chip.onclick = () => quickFillClip(text);
-            container.prepend(chip);
-            if (container.children.length > 5) {
-                container.lastElementChild.remove();
+        function updateResolutionBadge(resStr) {
+            const badge = document.getElementById('resBadge') || document.querySelector('.hd-tag');
+            if (!badge) return;
+            let tag = 'FHD';
+            if (resStr) {
+                const str = resStr.toLowerCase().replace('x', '×');
+                if (str.includes('3840') || str.includes('2160')) tag = '4K';
+                else if (str.includes('2560') || str.includes('1440')) tag = '2K';
+                else if (str.includes('1920') || str.includes('1080')) tag = 'FHD';
+                else if (str.includes('1600') || str.includes('900')) tag = 'HD+';
+                else if (str.includes('1280') || str.includes('720')) tag = 'HD';
+            } else if (remoteCanvasWidth > 0) {
+                const maxDim = Math.max(remoteCanvasWidth, remoteCanvasHeight);
+                if (maxDim >= 3840) tag = '4K';
+                else if (maxDim >= 2560) tag = '2K';
+                else if (maxDim >= 1920) tag = 'FHD';
+                else if (maxDim >= 1600) tag = 'HD+';
+                else tag = 'HD';
+            } else if (currentSettingRes) {
+                const str = currentSettingRes.toLowerCase().replace('x', '×');
+                if (str.includes('3840') || str.includes('2160')) tag = '4K';
+                else if (str.includes('2560') || str.includes('1440')) tag = '2K';
+                else if (str.includes('1920') || str.includes('1080')) tag = 'FHD';
+                else if (str.includes('1600') || str.includes('900')) tag = 'HD+';
+                else if (str.includes('1280') || str.includes('720')) tag = 'HD';
             }
+            badge.textContent = tag;
+        }
+
+        function syncQualityButtons(res, fps) {
+            const normRes = (res || '').replace('x', '×');
+            const resGrid = document.querySelector('.settings-grid-res');
+            if (resGrid) {
+                resGrid.querySelectorAll('.settings-opt-btn').forEach(btn => {
+                    const btnNorm = btn.textContent.trim().replace('x', '×');
+                    if (btnNorm === normRes) {
+                        btn.classList.add('active');
+                    } else {
+                        btn.classList.remove('active');
+                    }
+                });
+            }
+            const fpsGrid = document.querySelector('.settings-grid-fps');
+            if (fpsGrid) {
+                let matched = false;
+                fpsGrid.querySelectorAll('.settings-opt-btn').forEach(btn => {
+                    const btnFps = parseInt(btn.textContent.trim(), 10);
+                    if (btnFps === fps) {
+                        btn.classList.add('active');
+                        matched = true;
+                    } else {
+                        btn.classList.remove('active');
+                    }
+                });
+                const customInput = document.getElementById('customFpsInput');
+                if (customInput) {
+                    if (!matched) {
+                        customInput.value = fps;
+                        customInput.style.borderColor = 'var(--primary-glow)';
+                        customInput.style.background = 'rgba(2, 132, 199, 0.25)';
+                    } else {
+                        customInput.value = '';
+                        customInput.style.borderColor = 'rgba(255, 255, 255, 0.1)';
+                        customInput.style.background = 'rgba(30, 41, 59, 0.7)';
+                    }
+                }
+            }
+            updateSettingsQualityLabel();
+        }
+
+        let isServerCursor = false;
+
+        function setCursorMode(serverCursor, sendToServer = true) {
+            isServerCursor = !!serverCursor;
+            try {
+                localStorage.setItem('deskremote_cursor_mode', isServerCursor ? 'server' : 'local');
+            } catch (e) {}
+
+            const btnLocal = document.getElementById('btnCursorLocal');
+            const btnServer = document.getElementById('btnCursorServer');
+            const checkLocal = document.getElementById('checkCursorLocal');
+            const checkServer = document.getElementById('checkCursorServer');
+            const labelVal = document.getElementById('settingsCursorVal');
+            const virtCursor = document.getElementById('virtualCursor');
+
+            if (isServerCursor) {
+                document.body.classList.add('cursor-server');
+                if (btnLocal) btnLocal.classList.remove('active');
+                if (btnServer) btnServer.classList.add('active');
+                if (checkLocal) checkLocal.style.display = 'none';
+                if (checkServer) checkServer.style.display = 'inline';
+                if (labelVal) labelVal.textContent = 'Серверный (DXGI)';
+                if (virtCursor) virtCursor.style.display = 'none';
+            } else {
+                document.body.classList.remove('cursor-server');
+                if (btnLocal) btnLocal.classList.add('active');
+                if (btnServer) btnServer.classList.remove('active');
+                if (checkLocal) checkLocal.style.display = 'inline';
+                if (checkServer) checkServer.style.display = 'none';
+                if (labelVal) labelVal.textContent = 'Локальный (0 ms)';
+            }
+
+            if (sendToServer) {
+                sendInput({ t: "cursor", draw_mouse: isServerCursor });
+                setStatus(isServerCursor ? 'Курсор: Серверный (DXGI)' : 'Курсор: Локальный (0 ms)');
+            }
+        }
+
+        function selectCursorMode(serverCursor) {
+            setCursorMode(serverCursor, true);
+        }
+
+        try {
+            const savedCursorMode = localStorage.getItem('deskremote_cursor_mode');
+            if (savedCursorMode === 'server') {
+                setCursorMode(true, false);
+            }
+        } catch (e) {}
+
+        function openSettingsSubpage(page) {
+            const main = document.getElementById('settingsMainView');
+            const quality = document.getElementById('settingsQualityView');
+            const cursor = document.getElementById('settingsCursorView');
+            const decoder = document.getElementById('settingsDecoderView');
+            if (main) main.style.display = 'none';
+            if (quality) quality.style.display = page === 'quality' ? 'block' : 'none';
+            if (cursor) cursor.style.display = page === 'cursor' ? 'block' : 'none';
+            if (decoder) decoder.style.display = page === 'decoder' ? 'block' : 'none';
+        }
+
+        function showSettingsMainMenu() {
+            const main = document.getElementById('settingsMainView');
+            const quality = document.getElementById('settingsQualityView');
+            const cursor = document.getElementById('settingsCursorView');
+            const decoder = document.getElementById('settingsDecoderView');
+            if (quality) quality.style.display = 'none';
+            if (cursor) cursor.style.display = 'none';
+            if (decoder) decoder.style.display = 'none';
+            if (main) main.style.display = 'block';
+        }
+
+        function selectSettingResolution(res, btn) {
+            if (!btn || currentSettingRes === res) return;
+            btn.parentElement.querySelectorAll('.settings-opt-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentSettingRes = res;
+            updateSettingsQualityLabel();
+            updateResolutionBadge(res);
+            setStatus('Разрешение: ' + res);
+            sendQualityChange();
+        }
+
+        function selectSettingFPS(fps, btn) {
+            if (!btn || currentSettingFps === fps) return;
+            btn.parentElement.querySelectorAll('.settings-opt-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const customInput = document.getElementById('customFpsInput');
+            if (customInput) {
+                customInput.value = '';
+                customInput.style.borderColor = 'rgba(255, 255, 255, 0.1)';
+                customInput.style.background = 'rgba(30, 41, 59, 0.7)';
+            }
+            currentSettingFps = fps;
+            updateSettingsQualityLabel();
+            setStatus('Макс. FPS: ' + fps);
+            sendQualityChange();
+        }
+
+        function applyCustomFPS(inputEl) {
+            if (!inputEl) return;
+            let val = parseInt(inputEl.value, 10);
+            if (isNaN(val) || val < 15) val = 15;
+            if (val > 240) val = 240;
+            inputEl.value = val;
+            const fpsGrid = document.querySelector('.settings-grid-fps');
+            if (fpsGrid) {
+                fpsGrid.querySelectorAll('.settings-opt-btn').forEach(b => b.classList.remove('active'));
+            }
+            inputEl.style.borderColor = 'var(--primary-glow)';
+            inputEl.style.background = 'rgba(2, 132, 199, 0.25)';
+            currentSettingFps = val;
+            updateSettingsQualityLabel();
+            setStatus('Макс. FPS: ' + val);
+            sendQualityChange();
+        }
+
+        function sendQualityChange() {
+            const parts = (currentSettingRes || '1920x1080').toLowerCase().replace('×', 'x').split('x');
+            const w = parseInt(parts[0], 10) || 1920;
+            const h = parseInt(parts[1], 10) || 1080;
+            const payload = {
+                t: "quality",
+                type: "quality",
+                res: currentSettingRes,
+                fps: currentSettingFps,
+                w_px: w,
+                h_px: h
+            };
+            showQualityToast(`Применение ${currentSettingRes} @ ${currentSettingFps} FPS...`, 'loading');
+            isAwaitingNewQualityFrame = true;
+            window.isAwaitingNewQualityFrame = true;
+
+            applyLowLatencyToReceiver();
+            sendInput(payload);
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(payload));
+            }
+        }
+
+        function onQualityFrameRendered() {
+            if (!isAwaitingNewQualityFrame && !window.isAwaitingNewQualityFrame) return;
+            isAwaitingNewQualityFrame = false;
+            window.isAwaitingNewQualityFrame = false;
+            applyLowLatencyToReceiver();
+            showQualityToast(`Режим ${currentSettingRes} @ ${currentSettingFps} FPS применен`, 'success', 2500);
+            setStatus(`Качество применено (${currentSettingRes} @ ${currentSettingFps} FPS)`, 'connected');
+            updateResolutionBadge(currentSettingRes);
+        }
+
+        function handleQualityFallback(res, fps, errText) {
+            isAwaitingNewQualityFrame = false;
+            window.isAwaitingNewQualityFrame = false;
+            currentSettingRes = (res || '1920×1080').replace('x', '×');
+            currentSettingFps = parseInt(fps, 10) || 60;
+            applyLowLatencyToReceiver();
+            syncQualityButtons(currentSettingRes, currentSettingFps);
+            showQualityToast(`Сбой режима: возврат к ${currentSettingRes} @ ${currentSettingFps} FPS`, 'warning', 4000);
+            setStatus(`Откат качества: ${currentSettingRes} @ ${currentSettingFps} FPS`, 'error');
+        }
+        window.onQualityFrameRendered = onQualityFrameRendered;
+        window.handleQualityFallback = handleQualityFallback;
+
+        function updateSettingsQualityLabel() {
+            const lbl = document.getElementById('settingsQualityVal');
+            if (lbl) lbl.textContent = currentSettingRes + ', ' + currentSettingFps + ' FPS';
         }
 
         /* ─── ВИРТУАЛЬНЫЙ ТРЕКПАД ─── */
@@ -1162,31 +3074,84 @@
             trackpadZone.setPointerCapture(e.pointerId);
         });
 
-        let tpAccumDX = 0, tpAccumDY = 0, tpTicking = false;
+        let tpAccumDX = 0, tpAccumDY = 0;
+        let lastTpDispatchTime = 0;
+        let tpDispatchTimer = null;
+        const MOUSE_DISPATCH_INTERVAL_MS = 4; // До 250 Гц частоты отправки без задержки на VSync/rAF
+
+        let virtCursorX = -1, virtCursorY = -1;
+        let virtCursorHideTimer = null;
+
+        function updateVirtualCursorTrackpad(deltaX, deltaY) {
+            if (isServerCursor) return;
+            const virt = document.getElementById('virtualCursor');
+            const wrapper = document.getElementById('videoWrapper');
+            if (!virt || !wrapper) return;
+
+            const rect = wrapper.getBoundingClientRect();
+            if (virtCursorX < 0 || virtCursorY < 0) {
+                virtCursorX = rect.width / 2;
+                virtCursorY = rect.height / 2;
+            }
+
+            virtCursorX = Math.max(0, Math.min(rect.width - 2, virtCursorX + deltaX));
+            virtCursorY = Math.max(0, Math.min(rect.height - 2, virtCursorY + deltaY));
+
+            virt.style.left = virtCursorX + 'px';
+            virt.style.top = virtCursorY + 'px';
+            virt.style.display = 'block';
+            virt.style.opacity = '1';
+
+            if (virtCursorHideTimer) clearTimeout(virtCursorHideTimer);
+            virtCursorHideTimer = setTimeout(() => {
+                virt.style.opacity = '0';
+                setTimeout(() => { if (virt.style.opacity === '0') virt.style.display = 'none'; }, 200);
+            }, 2500);
+        }
+
+        function flushTrackpadDelta() {
+            if (tpAccumDX !== 0 || tpAccumDY !== 0) {
+                sendInput({ t: "mrel", dx: tpAccumDX, dy: tpAccumDY });
+                tpAccumDX = 0;
+                tpAccumDY = 0;
+                lastTpDispatchTime = performance.now();
+            }
+        }
 
         trackpadZone.addEventListener('pointermove', (e) => {
             if (!isTpDragging) return;
-            tpAccumDX += (e.clientX - tpLastX) * 1.5;
-            tpAccumDY += (e.clientY - tpLastY) * 1.5;
+            const dX = (e.clientX - tpLastX) * 1.5;
+            const dY = (e.clientY - tpLastY) * 1.5;
+            tpAccumDX += dX;
+            tpAccumDY += dY;
+            updateVirtualCursorTrackpad(dX, dY);
             tpLastX = e.clientX;
             tpLastY = e.clientY;
 
-            if (!tpTicking) {
-                window.requestAnimationFrame(() => {
-                    if (tpAccumDX !== 0 || tpAccumDY !== 0) {
-                        sendInput({ t: "mrel", dx: tpAccumDX, dy: tpAccumDY });
-                        tpAccumDX = 0;
-                        tpAccumDY = 0;
-                    }
-                    tpTicking = false;
-                });
-                tpTicking = true;
+            const now = performance.now();
+            const elapsed = now - lastTpDispatchTime;
+            if (elapsed >= MOUSE_DISPATCH_INTERVAL_MS) {
+                if (tpDispatchTimer) {
+                    clearTimeout(tpDispatchTimer);
+                    tpDispatchTimer = null;
+                }
+                flushTrackpadDelta();
+            } else if (!tpDispatchTimer) {
+                tpDispatchTimer = setTimeout(() => {
+                    tpDispatchTimer = null;
+                    flushTrackpadDelta();
+                }, Math.max(1, MOUSE_DISPATCH_INTERVAL_MS - elapsed));
             }
         });
 
         ['pointerup', 'pointercancel'].forEach(evt => {
             trackpadZone.addEventListener(evt, (e) => {
                 isTpDragging = false;
+                if (tpDispatchTimer) {
+                    clearTimeout(tpDispatchTimer);
+                    tpDispatchTimer = null;
+                }
+                flushTrackpadDelta();
                 try { trackpadZone.releasePointerCapture(e.pointerId); } catch(err){}
             });
         });
@@ -1205,10 +3170,10 @@
             en: {
                 row1: [
                     { label: "Esc", code: "Escape", cls: "fn-key" },
-                    { label: "1", code: "Digit1" }, { label: "2", code: "Digit2" }, { label: "3", code: "Digit3" },
-                    { label: "4", code: "Digit4" }, { label: "5", code: "Digit5" }, { label: "6", code: "Digit6" },
-                    { label: "7", code: "Digit7" }, { label: "8", code: "Digit8" }, { label: "9", code: "Digit9" },
-                    { label: "0", code: "Digit0" }, { label: "-", code: "Minus" }, { label: "=", code: "Equal" },
+                    { label: "1", code: "Digit1", shift: "!" }, { label: "2", code: "Digit2", shift: "@" }, { label: "3", code: "Digit3", shift: "#" },
+                    { label: "4", code: "Digit4", shift: "$" }, { label: "5", code: "Digit5", shift: "%" }, { label: "6", code: "Digit6", shift: "^" },
+                    { label: "7", code: "Digit7", shift: "&" }, { label: "8", code: "Digit8", shift: "*" }, { label: "9", code: "Digit9", shift: "(" },
+                    { label: "0", code: "Digit0", shift: ")" }, { label: "-", code: "Minus", shift: "_" }, { label: "=", code: "Equal", shift: "+" },
                     { label: "⌫", code: "Backspace", cls: "wide-15 fn-key" }
                 ],
                 row2: [
@@ -1216,28 +3181,29 @@
                     { label: "q", code: "KeyQ" }, { label: "w", code: "KeyW" }, { label: "e", code: "KeyE" },
                     { label: "r", code: "KeyR" }, { label: "t", code: "KeyT" }, { label: "y", code: "KeyY" },
                     { label: "u", code: "KeyU" }, { label: "i", code: "KeyI" }, { label: "o", code: "KeyO" },
-                    { label: "p", code: "KeyP" }, { label: "[", code: "BracketLeft" }, { label: "]", code: "BracketRight" }
+                    { label: "p", code: "KeyP" }, { label: "[", code: "BracketLeft", shift: "{" }, { label: "]", code: "BracketRight", shift: "}" }
                 ],
                 row3: [
                     { label: "Caps", code: "CapsLock", cls: "fn-key" },
                     { label: "a", code: "KeyA" }, { label: "s", code: "KeyS" }, { label: "d", code: "KeyD" },
                     { label: "f", code: "KeyF" }, { label: "g", code: "KeyG" }, { label: "h", code: "KeyH" },
                     { label: "j", code: "KeyJ" }, { label: "k", code: "KeyK" }, { label: "l", code: "KeyL" },
-                    { label: ";", code: "Semicolon" }, { label: "'", code: "Quote" },
+                    { label: ";", code: "Semicolon", shift: ":" }, { label: "'", code: "Quote", shift: "\"" },
                     { label: "⏎", code: "Enter", cls: "wide-15 fn-key" }
                 ],
                 row4: [
                     { label: "⇧", code: "ShiftLeft", cls: "wide-15 fn-key" },
                     { label: "z", code: "KeyZ" }, { label: "x", code: "KeyX" }, { label: "c", code: "KeyC" },
                     { label: "v", code: "KeyV" }, { label: "b", code: "KeyB" }, { label: "n", code: "KeyN" },
-                    { label: "m", code: "KeyM" }, { label: ",", code: "Comma" }, { label: ".", code: "Period" },
-                    { label: "/", code: "Slash" }, { label: "▲", code: "ArrowUp", cls: "fn-key" }
+                    { label: "m", code: "KeyM" }, { label: ",", code: "Comma", shift: "<" }, { label: ".", code: "Period", shift: ">" },
+                    { label: "/", code: "Slash", shift: "?" }, { label: "▲", code: "ArrowUp", cls: "fn-key" }
                 ],
                 row5: [
                     { label: "Ctrl", code: "ControlLeft", cls: "fn-key" },
                     { label: "Win", code: "MetaLeft", cls: "fn-key" },
                     { label: "Alt", code: "AltLeft", cls: "fn-key" },
                     { label: "Пробел", code: "Space", cls: "wide-space" },
+                    { label: "EN", code: "LangSwitch", cls: "fn-key kb-lang-key" },
                     { label: "◄", code: "ArrowLeft", cls: "fn-key" },
                     { label: "▼", code: "ArrowDown", cls: "fn-key" },
                     { label: "►", code: "ArrowRight", cls: "fn-key" }
@@ -1246,10 +3212,10 @@
             ru: {
                 row1: [
                     { label: "Esc", code: "Escape", cls: "fn-key" },
-                    { label: "1", code: "Digit1" }, { label: "2", code: "Digit2" }, { label: "3", code: "Digit3" },
-                    { label: "4", code: "Digit4" }, { label: "5", code: "Digit5" }, { label: "6", code: "Digit6" },
-                    { label: "7", code: "Digit7" }, { label: "8", code: "Digit8" }, { label: "9", code: "Digit9" },
-                    { label: "0", code: "Digit0" }, { label: "-", code: "Minus" }, { label: "=", code: "Equal" },
+                    { label: "1", code: "Digit1", shift: "!" }, { label: "2", code: "Digit2", shift: "\"" }, { label: "3", code: "Digit3", shift: "№" },
+                    { label: "4", code: "Digit4", shift: ";" }, { label: "5", code: "Digit5", shift: "%" }, { label: "6", code: "Digit6", shift: ":" },
+                    { label: "7", code: "Digit7", shift: "?" }, { label: "8", code: "Digit8", shift: "*" }, { label: "9", code: "Digit9", shift: "(" },
+                    { label: "0", code: "Digit0", shift: ")" }, { label: "-", code: "Minus", shift: "_" }, { label: "=", code: "Equal", shift: "+" },
                     { label: "⌫", code: "Backspace", cls: "wide-15 fn-key" }
                 ],
                 row2: [
@@ -1272,19 +3238,39 @@
                     { label: "я", code: "KeyZ" }, { label: "ч", code: "KeyX" }, { label: "с", code: "KeyC" },
                     { label: "м", code: "KeyV" }, { label: "и", code: "KeyB" }, { label: "т", code: "KeyN" },
                     { label: "ь", code: "KeyM" }, { label: "б", code: "Comma" }, { label: "ю", code: "Period" },
-                    { label: ".", code: "Slash" }, { label: "▲", code: "ArrowUp", cls: "fn-key" }
+                    { label: ".", code: "Slash", shift: "," }, { label: "▲", code: "ArrowUp", cls: "fn-key" }
                 ],
                 row5: [
                     { label: "Ctrl", code: "ControlLeft", cls: "fn-key" },
                     { label: "Win", code: "MetaLeft", cls: "fn-key" },
                     { label: "Alt", code: "AltLeft", cls: "fn-key" },
                     { label: "Пробел", code: "Space", cls: "wide-space" },
+                    { label: "RU", code: "LangSwitch", cls: "fn-key kb-lang-key" },
                     { label: "◄", code: "ArrowLeft", cls: "fn-key" },
                     { label: "▼", code: "ArrowDown", cls: "fn-key" },
                     { label: "►", code: "ArrowRight", cls: "fn-key" }
                 ]
             }
         };
+
+        function toggleLanguage(lang) {
+            if (lang === 'en' || lang === 'ru') {
+                currentLang = lang;
+            } else {
+                currentLang = currentLang === 'ru' ? 'en' : 'ru';
+            }
+            renderVirtualKeyboard();
+            sendInput({ t: "layout", lang: currentLang });
+            updateLangUI();
+            setStatus(currentLang === 'ru' ? 'Раскладка: РУС' : 'Layout: ENG');
+        }
+
+        function updateLangUI() {
+            const dockLang = document.getElementById('dockLangLabel');
+            if (dockLang) dockLang.textContent = currentLang.toUpperCase();
+            const langBtn = document.getElementById('kbLangBtn') || document.getElementById('langSwitchBtn');
+            if (langBtn) langBtn.textContent = currentLang.toUpperCase();
+        }
 
         function renderVirtualKeyboard() {
             const layout = kbLayout[currentLang];
@@ -1300,8 +3286,15 @@
                     btn.className = 'kb-key ' + (k.cls || '');
 
                     let displayLabel = k.label;
-                    if (displayLabel.length === 1 && /[a-zа-я]/i.test(displayLabel)) {
+                    if (k.code === 'LangSwitch') {
+                        displayLabel = currentLang.toUpperCase();
+                        btn.id = 'kbLangBtn';
+                        btn.setAttribute('data-id', 'kbLangBtn');
+                        btn.setAttribute('name', 'langSwitchBtn');
+                    } else if (displayLabel.length === 1 && /[a-zа-я]/i.test(displayLabel)) {
                         displayLabel = isUpper ? displayLabel.toUpperCase() : displayLabel.toLowerCase();
+                    } else if (isShiftActive && k.shift) {
+                        displayLabel = k.shift;
                     }
                     btn.textContent = displayLabel;
 
@@ -1319,15 +3312,14 @@
                     rowElem.appendChild(btn);
                 });
             }
-            langSwitchBtn.textContent = currentLang === 'ru' ? '🌐 RU' : '🌐 EN';
+            updateLangUI();
         }
 
-        langSwitchBtn.addEventListener('click', () => {
-            currentLang = currentLang === 'ru' ? 'en' : 'ru';
-            renderVirtualKeyboard();
-        });
-
         function handleVirtualKeyPress(k) {
+            if (k.code === 'LangSwitch') {
+                toggleLanguage();
+                return;
+            }
             if (k.code === 'ShiftLeft') {
                 isShiftActive = !isShiftActive;
                 sendInput({ t: isShiftActive ? "kd" : "ku", code: "ShiftLeft", key: "Shift" });
@@ -1360,10 +3352,26 @@
                 return;
             }
 
-            sendInput({ t: "kd", code: k.code, key: k.label });
-            setTimeout(() => {
-                sendInput({ t: "ku", code: k.code, key: k.label });
-            }, 30);
+            const isModActive = activeModifiers.Control || activeModifiers.Alt || activeModifiers.Meta;
+            const isFnKey = k.cls && (k.cls.includes('fn-key') || k.cls.includes('wide-15'));
+
+            if (isModActive || isFnKey) {
+                sendInput({ t: "kd", code: k.code, key: k.label });
+                setTimeout(() => {
+                    sendInput({ t: "ku", code: k.code, key: k.label });
+                }, 30);
+            } else if (k.code === 'Space') {
+                sendInput({ t: "char", str: " " });
+            } else {
+                const isUpper = (isShiftActive && !isCapsLockActive) || (!isShiftActive && isCapsLockActive);
+                let charToSend = k.label;
+                if (charToSend.length === 1 && /[a-zа-я]/i.test(charToSend)) {
+                    charToSend = isUpper ? charToSend.toUpperCase() : charToSend.toLowerCase();
+                } else if (isShiftActive && k.shift) {
+                    charToSend = k.shift;
+                }
+                sendInput({ t: "char", str: charToSend });
+            }
 
             if (isShiftActive) {
                 isShiftActive = false;
@@ -1383,9 +3391,33 @@
         renderVirtualKeyboard();
 
         /* ─── ФИЗИЧЕСКАЯ КЛАВИАТУРА ─── */
+        let isAltShiftChord = false;
+        let chordInterrupted = false;
+
         window.addEventListener('keydown', (e) => {
             if (authModal.style.display !== 'none') return;
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+            // Win+Space / Meta+Space triggers host layout toggle (when not in PC game mode)
+            if (!window.isGameMode && e.metaKey && e.code === 'Space') {
+                e.preventDefault();
+                toggleLanguage();
+                return;
+            }
+
+            // Track Alt+Shift chord safely without swallowing shortcuts like Ctrl+Shift+P, Ctrl+Space
+            if (!window.isGameMode && (e.code === 'AltLeft' || e.code === 'AltRight')) {
+                if (e.shiftKey) {
+                    isAltShiftChord = true;
+                }
+            } else if (!window.isGameMode && (e.code === 'ShiftLeft' || e.code === 'ShiftRight')) {
+                if (e.altKey) {
+                    isAltShiftChord = true;
+                }
+            } else {
+                chordInterrupted = true;
+            }
+
             e.preventDefault();
             sendInput({ t: "kd", key: e.key, code: e.code });
         });
@@ -1393,18 +3425,52 @@
         window.addEventListener('keyup', (e) => {
             if (authModal.style.display !== 'none') return;
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+            // If Alt+Shift was pressed and released cleanly without other keys, trigger toggle
+            if (!window.isGameMode && isAltShiftChord && !chordInterrupted &&
+                (e.code === 'AltLeft' || e.code === 'AltRight' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')) {
+                toggleLanguage();
+                isAltShiftChord = false;
+                chordInterrupted = false;
+            } else if (!window.isGameMode && (e.code === 'AltLeft' || e.code === 'AltRight' || e.code === 'ShiftLeft' || e.code === 'ShiftRight')) {
+                isAltShiftChord = false;
+                chordInterrupted = false;
+            }
+
             e.preventDefault();
             sendInput({ t: "ku", key: e.key, code: e.code });
         });
 
         /* ─── СТАТУС И СЕНСОРНЫЙ ОТКЛИК ─── */
+        let statusFadeTimer = null;
+
         function setStatus(text, state = 'normal') {
-            statusText.textContent = text;
-            statusDot.className = 'status-dot';
-            if (state === 'connected') {
-                statusDot.classList.add('connected');
-            } else if (state === 'error') {
-                statusDot.classList.add('error');
+
+            if (statusFadeTimer) {
+                clearTimeout(statusFadeTimer);
+                statusFadeTimer = null;
+            }
+
+            if (statusText) {
+                statusText.classList.remove('status-faded');
+                statusText.textContent = text;
+            }
+            if (statusDot) {
+                statusDot.className = 'status-dot';
+                if (state === 'connected') {
+                    statusDot.classList.add('connected');
+                } else if (state === 'error') {
+                    statusDot.classList.add('error');
+                }
+            }
+
+            // Автоматическое затухание текста через 3 секунды для всех информационных уведомлений
+            if (state !== 'error') {
+                statusFadeTimer = setTimeout(() => {
+                    if (statusText) {
+                        statusText.classList.add('status-faded');
+                    }
+                }, 3000);
             }
         }
 
@@ -1455,12 +3521,17 @@
         let isAudioEnabled = false;
         function toggleAudio() {
             isAudioEnabled = !isAudioEnabled;
-            video.muted = !isAudioEnabled;
+            const audioEl = document.getElementById('remoteAudio');
+            if (audioEl) {
+                audioEl.muted = !isAudioEnabled;
+                if (isAudioEnabled) {
+                    audioEl.volume = 1.0;
+                    audioEl.play().catch(e => console.log('Audio play error:', e));
+                }
+            }
             const pill = document.getElementById('pillAudio');
             const icon = document.getElementById('audioIcon');
             if (isAudioEnabled) {
-                video.volume = 1.0;
-                video.play().catch(e => console.log('Audio play error:', e));
                 if (icon) icon.textContent = '🔊';
                 if (pill) pill.classList.add('active');
                 setStatus("Звук ПК включен", 'connected');
@@ -1496,17 +3567,6 @@
         document.addEventListener('visibilitychange', async () => {
             if (document.visibilityState === 'visible' && pc && pc.connectionState === 'connected') {
                 await acquireWakeLock();
-                // Auto-resume video after returning from background
-                if (video.paused && video.srcObject) {
-                    video.muted = true;
-                    video.play().then(() => {
-                        video.muted = !isAudioEnabled;
-                        hideResumeOverlay();
-                        setStatus("В сети", 'connected');
-                    }).catch(() => {
-                        showResumeOverlay();
-                    });
-                }
             }
         });
 
@@ -1537,30 +3597,11 @@
                     setTimeout(() => { isResuming = false; }, 500);
 
                     clearPlayWatchdog();
-                    video.muted = true;
-                    const subText = document.getElementById('resume-overlay-sub');
-                    if (subText) subText.textContent = "Запуск потока...";
-
-                    playWatchdog = setTimeout(() => {
-                        const sub = document.getElementById('resume-overlay-sub');
-                        if (sub && document.getElementById('resume-overlay')) {
-                            sub.innerHTML = '<span style="color:#f59e0b;font-weight:600">Ожидание видеокадров...</span><br><span style="font-size:12px;opacity:0.9">Если ПК заблокирован, разблокируйте Windows.</span>';
-                        }
-                    }, 4000);
-
-                    video.play().then(() => {
-                        video.muted = !isAudioEnabled;
-                        if (!video.paused && video.readyState >= 3) {
-                            hideResumeOverlay();
-                            setStatus("В сети", 'connected');
-                        }
-                    }).catch((playErr) => {
-                        console.error("Resume play failed:", playErr);
-                        clearPlayWatchdog();
-                        if (subText) {
-                            subText.innerHTML = `<span style="color:#ef4444;font-weight:600">Ошибка: ${playErr.name}</span><br><span style="font-size:12px;opacity:0.8">${playErr.message || 'Проверьте поддержку H.264'}</span>`;
-                        }
-                    });
+                    const audioEl = document.getElementById('remoteAudio');
+                    if (audioEl && isAudioEnabled) {
+                        audioEl.play().catch(() => {});
+                    }
+                    hideResumeOverlay();
                 };
 
                 overlay.addEventListener('click', resumeHandler);
@@ -1591,6 +3632,7 @@
 
         function handleLogout() {
             isUserLoggedOut = true;
+            resetWorkerDecoder();
             releaseWakeLock();
             hideResumeOverlay();
             clearTimeout(reconnectTimer);
@@ -1621,9 +3663,10 @@
                     ws = null;
                 }
                 const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-                ws = new WebSocket(`${protocol}//${location.host}/ws?pin=${encodeURIComponent(pin)}`);
+                ws = new WebSocket(`${protocol}//${location.host}/ws`);
 
                 ws.onopen = () => {
+                    ws.send(JSON.stringify({ type: "auth", pin: pin }));
                     safeStorageSet('deskremote_pin', pin);
                     authModal.style.display = 'none';
                     loginBtn.textContent = "Подключиться";
@@ -1695,6 +3738,30 @@
             initConnection(savedPin);
         }
 
+        /* ─── НИЗКАЯ ЗАДЕРЖКА И СИНХРОНИЗАЦИЯ С ЖИВЫМ ПОТОКОМ ─── */
+        function applyLowLatencyToReceiver(target) {
+            if (!target) {
+                if (pc && typeof pc.getReceivers === 'function') {
+                    try {
+                        pc.getReceivers().forEach(r => applyLowLatencyToReceiver(r));
+                    } catch(e) {}
+                }
+                return;
+            }
+            const receiver = (target && target.receiver) ? target.receiver : target;
+            if (!receiver) return;
+            try {
+                if ('playoutDelayHint' in receiver) {
+                    receiver.playoutDelayHint = 0;
+                }
+            } catch(e) {}
+            try {
+                if ('jitterBufferTarget' in receiver) {
+                    receiver.jitterBufferTarget = 0;
+                }
+            } catch(e) {}
+        }
+
         /* ─── WEBRTC ПОТОК ─── */
         async function setupWebRTC() {
             try {
@@ -1703,51 +3770,73 @@
                     pc.close();
                 }
                 pc = new RTCPeerConnection(iceConfig);
+                window.pc = pc;
 
                 let pendingCandidates = [];
                 let isRemoteSet = false;
 
-                let remoteStream = null;
-
-                video.onplaying = () => {
-                    hideResumeOverlay();
-                    setStatus("В сети", 'connected');
-                };
-
-                video.onerror = () => {
-                    const err = video.error;
-                    const msg = err ? `Код ${err.code}: ${err.message}` : "Ошибка видео";
-                    showResumeOverlay({ name: "Ошибка декодера", message: msg });
-                };
-
                 pc.ontrack = (event) => {
                     console.log('[WebRTC] ontrack:', event.track.kind);
-                    if (event.streams && event.streams[0]) {
-                        if (video.srcObject !== event.streams[0]) {
-                            video.srcObject = event.streams[0];
-                        }
-                    } else {
-                        if (!remoteStream) {
-                            remoteStream = new MediaStream();
-                            video.srcObject = remoteStream;
-                        }
-                        remoteStream.addTrack(event.track);
+                    if (event.receiver) {
+                        applyLowLatencyToReceiver(event.receiver);
                     }
-
+                    if (event.transceiver) {
+                        applyLowLatencyToReceiver(event.transceiver);
+                    }
+                    applyLowLatencyToReceiver();
                     if (event.track.kind === 'video') {
-                        video.muted = true;
-                        video.play().then(() => {
-                            video.muted = !isAudioEnabled;
-                            setStatus("В сети", 'connected');
-                            startTelemetryMonitoring();
-                            if (!video.paused && video.readyState >= 3) {
-                                hideResumeOverlay();
+                        // Launch WebCodecs low-latency pipeline directly from receiver
+                        setupWebCodecsPipeline(event.receiver).then((supported) => {
+                            if (!supported) {
+                                console.error('[WebRTC] WebCodecs / Insertable Streams не поддерживаются в этом браузере');
+                                setStatus("Браузер не поддерживается", 'error');
+                                showResumeOverlay({
+                                    name: "WebCodecs не поддерживается",
+                                    message: "Ваш браузер не поддерживает аппаратное декодирование WebCodecs и Insertable Streams. Пожалуйста, используйте современный Chrome, Edge или обновите браузер."
+                                });
+                            } else {
+                                startTelemetryMonitoring();
                             }
                         }).catch((err) => {
-                            console.warn("Autoplay blocked:", err);
-                            setStatus("Коснитесь для старта", 'normal');
-                            showResumeOverlay(err);
+                            console.error('[WebRTC] WebCodecs pipeline error:', err);
+                            setStatus("Ошибка видеопотока", 'error');
+                            showResumeOverlay({
+                                name: "Ошибка видеопотока",
+                                message: err ? err.message : "Не удалось инициализировать WebCodecs декодер"
+                            });
                         });
+                    } else if (event.track.kind === 'audio') {
+                        let audioEl = document.getElementById('remoteAudio');
+                        if (!audioEl) {
+                            audioEl = document.createElement('audio');
+                            audioEl.id = 'remoteAudio';
+                            audioEl.autoplay = true;
+                            audioEl.playsInline = true;
+                            audioEl.style.display = 'none';
+                            audioEl.addEventListener('timeupdate', () => {
+                                if (audioEl.buffered && audioEl.buffered.length > 0) {
+                                    const end = audioEl.buffered.end(audioEl.buffered.length - 1);
+                                    if (end - audioEl.currentTime > 0.15) {
+                                        audioEl.currentTime = end;
+                                    }
+                                }
+                            });
+                            document.body.appendChild(audioEl);
+                        }
+                        const aStream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
+                        audioEl.srcObject = aStream;
+                        audioEl.muted = !isAudioEnabled;
+                        if (isAudioEnabled) {
+                            audioEl.play().catch(() => {});
+                        }
+                        // Разблокировка аудио при первом жесте пользователя (Autoplay policy)
+                        const unlockAudio = () => {
+                            if (isAudioEnabled && audioEl.paused) {
+                                audioEl.play().catch(() => {});
+                            }
+                        };
+                        window.addEventListener('click', unlockAudio, { once: true });
+                        window.addEventListener('touchstart', unlockAudio, { once: true });
                     }
                 };
 
@@ -1764,7 +3853,32 @@
                 };
 
                 inputChannel = pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
-                inputChannel.onopen = () => bindInputEvents();
+                inputChannel.onopen = () => {
+                    bindInputEvents();
+                    sendInput({ t: "get_layout" });
+                    if (isServerCursor) {
+                        sendInput({ t: "cursor", draw_mouse: true });
+                    }
+                };
+                inputChannel.onmessage = (event) => {
+                    try {
+                        const msg = JSON.parse(event.data);
+                        if (msg.t === 'layout' && (msg.lang === 'en' || msg.lang === 'ru')) {
+                            if (currentLang !== msg.lang) {
+                                currentLang = msg.lang;
+                                updateLangUI();
+                                renderVirtualKeyboard();
+                                setStatus(currentLang === 'ru' ? 'Раскладка: РУС' : 'Layout: ENG');
+                            }
+                        } else if (msg.t === 'quality_applied' || msg.type === 'quality_applied') {
+                            setStatus(`Качество применено (${msg.res || ''} ${msg.fps ? msg.fps + ' FPS' : ''})`.trim());
+                            applyLowLatencyToReceiver();
+                            setTimeout(onQualityFrameRendered, 80);
+                        } else if (msg.t === 'quality_fallback' || msg.type === 'quality_fallback') {
+                            handleQualityFallback(msg.res, msg.fps, msg.error);
+                        }
+                    } catch(e) {}
+                };
 
                 pc.onicecandidate = (e) => {
                     if (e.candidate && ws && ws.readyState === WebSocket.OPEN) {
@@ -1772,8 +3886,12 @@
                     }
                 };
 
-                pc.addTransceiver('video', { direction: 'recvonly' });
-                pc.addTransceiver('audio', { direction: 'recvonly' });
+                const videoTransceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+                const audioTransceiver = pc.addTransceiver('audio', { direction: 'recvonly' });
+                applyLowLatencyToReceiver(videoTransceiver);
+                applyLowLatencyToReceiver(audioTransceiver);
+                applyLowLatencyToReceiver();
+
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
                 if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1796,6 +3914,12 @@
                             } else {
                                 try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch(err){}
                             }
+                        } else if (msg.type === "quality_applied" || msg.t === "quality_applied") {
+                            setStatus(`Качество применено (${msg.res || ''} ${msg.fps ? msg.fps + ' FPS' : ''})`.trim());
+                            applyLowLatencyToReceiver();
+                            setTimeout(onQualityFrameRendered, 80);
+                        } else if (msg.type === "quality_fallback" || msg.t === "quality_fallback") {
+                            handleQualityFallback(msg.res, msg.fps, msg.error);
                         }
                     } catch (err) {}
                 };
@@ -1804,57 +3928,206 @@
             }
         }
 
+        let fpsHistory = [];
+        let lastBytesReceived = 0;
+        let totalSessionBytes = 0;
+        let currentBitrateMbps = 0;
+        let currentJitterMs = null;
+        let currentPacketsLost = 0;
+        let currentFramesDropped = 0;
+
+        function formatBytes(bytes) {
+            if (!bytes || bytes <= 0) return '0 MB';
+            const mb = bytes / (1024 * 1024);
+            if (mb < 1000) return mb.toFixed(1) + ' MB';
+            return (mb / 1024).toFixed(2) + ' GB';
+        }
+
         function startTelemetryMonitoring() {
             clearInterval(statsInterval);
+            fpsHistory = [];
             statsInterval = setInterval(async () => {
                 if (!pc || pc.connectionState !== 'connected') return;
                 try {
+                    if (pc.getReceivers) {
+                        pc.getReceivers().forEach(r => applyLowLatencyToReceiver(r));
+                    }
+
                     const stats = await pc.getStats();
                     let currentFps = 0;
                     let currentRtt = null;
+                    let isLan = false;
                     const now = performance.now();
+
+                    // 1. Calculate WebCodecs FPS from Worker frame counter
+                    if (lastStatsCheck > 0) {
+                        const timeDiff = (now - lastStatsCheck) / 1000;
+                        const frameDiff = wcDecodedFrames - lastWCDecodedFrames;
+                        if (timeDiff > 0 && frameDiff >= 0) {
+                            currentFps = Math.round(frameDiff / timeDiff);
+                        }
+                    }
+                    lastWCDecodedFrames = wcDecodedFrames;
 
                     stats.forEach(report => {
                         if (report.type === 'inbound-rtp' && report.kind === 'video') {
-                            if (report.framesPerSecond !== undefined) {
-                                currentFps = Math.round(report.framesPerSecond);
-                            } else if (report.framesDecoded !== undefined) {
-                                if (lastStatsCheck > 0) {
+                            if (report.bytesReceived !== undefined) {
+                                if (lastStatsCheck > 0 && lastBytesReceived > 0) {
                                     const timeDiff = (now - lastStatsCheck) / 1000;
-                                    const frameDiff = report.framesDecoded - lastDecodedFrames;
-                                    if (timeDiff > 0) currentFps = Math.round(frameDiff / timeDiff);
+                                    const byteDiff = report.bytesReceived - lastBytesReceived;
+                                    if (timeDiff > 0 && byteDiff >= 0) {
+                                        currentBitrateMbps = (byteDiff * 8) / (timeDiff * 1000000);
+                                    }
                                 }
-                                lastDecodedFrames = report.framesDecoded;
-                                lastStatsCheck = now;
+                                totalSessionBytes = report.bytesReceived;
+                                lastBytesReceived = report.bytesReceived;
+                            }
+                            if (report.jitter !== undefined) {
+                                currentJitterMs = Math.round(report.jitter * 1000);
+                            }
+                            if (report.packetsLost !== undefined) {
+                                currentPacketsLost = report.packetsLost;
+                            }
+                            if (report.framesDropped !== undefined) {
+                                currentFramesDropped = report.framesDropped;
                             }
                         }
                         if (report.type === 'candidate-pair' && report.state === 'succeeded') {
                             if (report.currentRoundTripTime !== undefined) {
                                 currentRtt = Math.round(report.currentRoundTripTime * 1000);
                             }
+                            // Detect LAN Direct P2P connection
+                            if (report.localCandidateId && stats.get(report.localCandidateId)) {
+                                const localCand = stats.get(report.localCandidateId);
+                                if (localCand.candidateType === 'host') isLan = true;
+                            }
+                            if (report.remoteCandidateId && stats.get(report.remoteCandidateId)) {
+                                const remoteCand = stats.get(report.remoteCandidateId);
+                                if (remoteCand.candidateType === 'host') isLan = true;
+                            }
+                            if (currentRtt !== null && currentRtt <= 3) {
+                                isLan = true;
+                            }
+                            if (lanBadge) {
+                                lanBadge.style.display = isLan ? 'inline-block' : 'none';
+                            }
                         }
                     });
 
+                    lastStatsCheck = now;
+
+                    // 1. Latency badge with color coding
                     if (currentRtt !== null) {
                         latencyBadge.textContent = currentRtt + ' ms';
+                        latencyBadge.classList.remove('latency-good', 'latency-warn', 'latency-bad');
+                        if (currentRtt <= 30) {
+                            latencyBadge.classList.add('latency-good');
+                        } else if (currentRtt <= 80) {
+                            latencyBadge.classList.add('latency-warn');
+                        } else {
+                            latencyBadge.classList.add('latency-bad');
+                        }
                     }
+
+                    // 2. Bitrate badge in top HUD
+                    const bitrateBadge = document.getElementById('bitrateBadge');
+                    if (bitrateBadge) {
+                        if (currentBitrateMbps > 0) {
+                            bitrateBadge.textContent = currentBitrateMbps.toFixed(1) + ' Mbps';
+                            bitrateBadge.style.display = 'inline-block';
+                        } else if (bitrateBadge.textContent !== '-- Mbps') {
+                            bitrateBadge.style.display = 'inline-block';
+                        }
+                    }
+
+                    // 3. FPS badge
+                    let avgFps = currentFps;
                     if (currentFps > 0) {
+                        fpsHistory.push(currentFps);
+                        if (fpsHistory.length > 3) fpsHistory.shift();
+                        avgFps = Math.round(fpsHistory.reduce((a, b) => a + b, 0) / fpsHistory.length);
                         const fpsBadge = document.getElementById('fpsBadge');
-                        if (fpsBadge) fpsBadge.textContent = currentFps + ' FPS';
+                        if (fpsBadge) {
+                            fpsBadge.textContent = avgFps + ' FPS';
+                        }
                     }
+
+                    // 4. Network health indicator on bottom LIVE badge
+                    const liveBadge = document.querySelector('.live-badge');
+                    if (liveBadge) {
+                        liveBadge.classList.remove('health-good', 'health-warning', 'health-bad');
+                        if (currentRtt !== null && (currentRtt > 80 || currentPacketsLost > 25)) {
+                            liveBadge.classList.add('health-bad');
+                        } else if (currentRtt !== null && currentRtt > 35) {
+                            liveBadge.classList.add('health-warning');
+                        } else {
+                            liveBadge.classList.add('health-good');
+                        }
+                    }
+
+                    // 5. Update full Telemetry Card (#statsCard)
+                    const statBitrate = document.getElementById('statBitrate');
+                    if (statBitrate) statBitrate.textContent = currentBitrateMbps > 0 ? (currentBitrateMbps.toFixed(1) + ' Mbps') : '-- Mbps';
+                    const statTotal = document.getElementById('statTotalBytes');
+                    if (statTotal) statTotal.textContent = 'Принято: ' + formatBytes(totalSessionBytes);
+                    const statPing = document.getElementById('statPing');
+                    if (statPing) statPing.textContent = (currentRtt !== null ? currentRtt : '--') + ' ms';
+                    const statJitter = document.getElementById('statJitter');
+                    if (statJitter) statJitter.textContent = 'Джиттер: ' + (currentJitterMs !== null ? currentJitterMs : '--') + ' ms';
+                    const statFps = document.getElementById('statFps');
+                    if (statFps) statFps.textContent = (avgFps > 0 ? avgFps : '--') + ' FPS';
+                    const statFpsTarget = document.getElementById('statFpsTarget');
+                    if (statFpsTarget) statFpsTarget.textContent = 'Цель: ' + currentSettingFps + ' FPS';
+                    const statLoss = document.getElementById('statPacketLoss');
+                    if (statLoss) statLoss.textContent = currentPacketsLost;
+                    const statDrops = document.getElementById('statFramesDropped');
+                    if (statDrops) statDrops.textContent = 'Дроп кадров: ' + currentFramesDropped;
+                    const statRes = document.getElementById('statResolution');
+                    if (statRes) statRes.textContent = currentSettingRes;
+                    const statNet = document.getElementById('statNetworkType');
+                    if (statNet) statNet.textContent = isLan ? 'Direct LAN (P2P)' : 'Cloudflare Tunnel';
+                    const statSess = document.getElementById('statSessionTime');
+                    if (statSess && sessionTimer) statSess.textContent = sessionTimer.textContent;
+                    const statsHealth = document.getElementById('statsHealthBadge');
+                    if (statsHealth) {
+                        if (currentRtt !== null && (currentRtt > 80 || currentPacketsLost > 25)) {
+                            statsHealth.textContent = 'Нестабильное';
+                            statsHealth.style.background = 'rgba(239, 68, 68, 0.2)';
+                            statsHealth.style.color = '#fca5a5';
+                            statsHealth.style.borderColor = 'rgba(239, 68, 68, 0.35)';
+                        } else if (currentRtt !== null && currentRtt > 35) {
+                            statsHealth.textContent = 'Нормальное';
+                            statsHealth.style.background = 'rgba(245, 158, 11, 0.2)';
+                            statsHealth.style.color = '#fcd34d';
+                            statsHealth.style.borderColor = 'rgba(245, 158, 11, 0.35)';
+                        } else {
+                            statsHealth.textContent = 'Отличное';
+                            statsHealth.style.background = 'rgba(16, 185, 129, 0.2)';
+                            statsHealth.style.color = '#34d399';
+                            statsHealth.style.borderColor = 'rgba(16, 185, 129, 0.35)';
+                        }
+                    }
+
+                    updateDecoderBadge();
                 } catch(e) {}
             }, 1000);
         }
 
         function sendInput(data) {
+            if (window.__inputListener) {
+                try { window.__inputListener(data); } catch(e) {}
+            }
             if (inputChannel && inputChannel.readyState === "open") {
                 inputChannel.send(JSON.stringify(data));
             }
         }
+        window.sendInput = sendInput;
 
         function getNormalizedCoords(e) {
-            const rect = video.getBoundingClientRect();
-            const videoRatio = (video.videoWidth || 16) / (video.videoHeight || 9);
+            const rect = canvas.getBoundingClientRect();
+            const surfW = remoteCanvasWidth || 1920;
+            const surfH = remoteCanvasHeight || 1080;
+            const videoRatio = surfW / surfH;
             const elementRatio = rect.width / rect.height;
             let renderW = rect.width, renderH = rect.height, offsetX = 0, offsetY = 0;
 
@@ -1890,123 +4163,470 @@
             };
         }
 
+        /* ─── ВЫСОКОЧАСТОТНЫЙ ДИСПЕТЧЕР МЫШИ (HIGH-FREQUENCY INPUT DISPATCH) ─── */
+        let lastMouseDispatchTime = 0;
+        let mouseDispatchTimer = null;
+        let pendingMouseCoords = null;
+
+        function dispatchMouseMove(coords) {
+            if (!coords || coords.oob) return;
+            const now = performance.now();
+            const elapsed = now - lastMouseDispatchTime;
+
+            if (elapsed >= MOUSE_DISPATCH_INTERVAL_MS) {
+                if (mouseDispatchTimer) {
+                    clearTimeout(mouseDispatchTimer);
+                    mouseDispatchTimer = null;
+                }
+                lastMouseDispatchTime = now;
+                pendingMouseCoords = null;
+                sendInput({ t: "mm", x: coords.x, y: coords.y });
+            } else {
+                pendingMouseCoords = coords;
+                if (!mouseDispatchTimer) {
+                    mouseDispatchTimer = setTimeout(() => {
+                        mouseDispatchTimer = null;
+                        if (pendingMouseCoords) {
+                            lastMouseDispatchTime = performance.now();
+                            sendInput({ t: "mm", x: pendingMouseCoords.x, y: pendingMouseCoords.y });
+                            pendingMouseCoords = null;
+                        }
+                    }, Math.max(1, MOUSE_DISPATCH_INTERVAL_MS - elapsed));
+                }
+            }
+        }
+
         let eventsBound = false;
         function bindInputEvents() {
             if (eventsBound) return;
             eventsBound = true;
-            let ticking = false;
+
+            if (!canvas) return;
+            const surface = canvas;
 
             // Мышь (ПК)
-            video.addEventListener('mousemove', (e) => {
-                if (!ticking) {
-                    window.requestAnimationFrame(() => {
-                        const coords = getNormalizedCoords(e);
-                        if (!coords.oob) {
-                            sendInput({ t: "mm", x: coords.x, y: coords.y });
-                        }
-                        ticking = false;
-                    });
-                    ticking = true;
+            surface.addEventListener('mousemove', (e) => {
+                const isLocked = document.pointerLockElement === canvas || document.mozPointerLockElement === canvas;
+                if (window.isGameMode && isLocked) {
+                    return; // В режиме Pointer Lock перемещения мыши отправляются как mrel
                 }
-            });
-
-            video.addEventListener('mousedown', (e) => {
-                video.play().catch(() => {});
                 const coords = getNormalizedCoords(e);
-                if (coords.oob) return; // Prevent clicking outside video bounds
-                showTouchRipple(coords.rawX, coords.rawY, e.button === 2);
-                sendInput({ t: "md", b: e.button });
+                dispatchMouseMove(coords);
             });
 
-            video.addEventListener('mouseup', (e) => sendInput({ t: "mu", b: e.button }));
-            video.addEventListener('contextmenu', (e) => e.preventDefault());
-            video.addEventListener('wheel', (e) => {
-                e.preventDefault();
-                sendInput({ t: "mw", wheel: e.deltaY < 0 ? 1 : -1 });
-            }, { passive: false });
-
-            // Сенсорное управление (Смартфон / Планшет)
-            let touchStartX = 0, touchStartY = 0;
-            let isTouchDragging = false;
-            let isLongPressTriggered = false;
-            let longPressTimer = null;
-            let isValidTouchStart = false;
-
-            video.addEventListener('touchstart', (e) => {
-                video.play().catch(() => {});
-                if (e.touches.length === 1) {
-                    const coords = getNormalizedCoords(e);
-                    if (coords.oob) {
-                        isValidTouchStart = false;
+                surface.addEventListener('mousedown', (e) => {
+                    if (activeCardId) {
+                        closeActiveCard();
                         return;
                     }
-                    isValidTouchStart = true;
-                    const t = e.touches[0];
-                    touchStartX = t.clientX;
-                    touchStartY = t.clientY;
-                    isTouchDragging = false;
-                    isLongPressTriggered = false;
+                    const coords = getNormalizedCoords(e);
+                    if (coords.oob) return; // Prevent clicking outside video bounds
+                    showTouchRipple(coords.rawX, coords.rawY, e.button === 2);
+                    sendInput({ t: "md", b: e.button, x: coords.x, y: coords.y });
+                });
 
+                surface.addEventListener('mouseup', (e) => {
+                    if (activeCardId) return;
+                    const coords = getNormalizedCoords(e);
+                    sendInput({ t: "mu", b: e.button, x: coords.x, y: coords.y });
+                });
+                surface.addEventListener('contextmenu', (e) => e.preventDefault());
+                surface.addEventListener('wheel', (e) => {
+                    e.preventDefault();
+                    sendInput({ t: "mw", wheel: e.deltaY < 0 ? 1 : -1 });
+                }, { passive: false });
+
+                // Сенсорное управление (Смартфон / Планшет)
+                let touchStartX = 0, touchStartY = 0;
+                let isTouchDragging = false;
+                let isLongPressTriggered = false;
+                let longPressTimer = null;
+                let isValidTouchStart = false;
+
+                surface.addEventListener('touchstart', (e) => {
+                    if (activeCardId) {
+                        closeActiveCard();
+                        e.preventDefault();
+                        return;
+                    }
+                    if (e.touches.length === 1) {
+                        const coords = getNormalizedCoords(e);
+                        if (coords.oob) {
+                            isValidTouchStart = false;
+                            return;
+                        }
+                        isValidTouchStart = true;
+                        const t = e.touches[0];
+                        touchStartX = t.clientX;
+                        touchStartY = t.clientY;
+                        isTouchDragging = false;
+                        isLongPressTriggered = false;
+
+                        clearTimeout(longPressTimer);
+                        longPressTimer = setTimeout(() => {
+                            isLongPressTriggered = true;
+                            showTouchRipple(coords.rawX, coords.rawY, true);
+                            if (navigator.vibrate) navigator.vibrate(50);
+                            // Right click via long press
+                            sendInput({ t: "mm", x: coords.x, y: coords.y });
+                            sendInput({ t: "md", b: 2, x: coords.x, y: coords.y });
+                            setTimeout(() => sendInput({ t: "mu", b: 2, x: coords.x, y: coords.y }), 40);
+                        }, 500);
+                    }
+                }, { passive: false });
+
+                surface.addEventListener('touchmove', (e) => {
+                    if (e.touches.length === 1) {
+                        const t = e.touches[0];
+                        const dist = Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY);
+                        if (dist > 8) {
+                            clearTimeout(longPressTimer);
+                            if (!isValidTouchStart) return; // Ignore drag if started OOB
+                            e.preventDefault();
+                            const coords = getNormalizedCoords(e);
+                            if (!isTouchDragging) {
+                                isTouchDragging = true;
+                                sendInput({ t: "mm", x: coords.x, y: coords.y });
+                                sendInput({ t: "md", b: 0, x: coords.x, y: coords.y });
+                            } else {
+                                dispatchMouseMove(coords);
+                            }
+                        }
+                    }
+                }, { passive: false });
+
+                surface.addEventListener('touchend', (e) => {
                     clearTimeout(longPressTimer);
-                    longPressTimer = setTimeout(() => {
-                        isLongPressTriggered = true;
-                        showTouchRipple(coords.rawX, coords.rawY, true);
-                        if (navigator.vibrate) navigator.vibrate(50);
-                        // Right click via long press
-                        sendInput({ t: "mm", x: coords.x, y: coords.y });
-                        sendInput({ t: "md", b: 2 });
-                        setTimeout(() => sendInput({ t: "mu", b: 2 }), 40);
-                    }, 500);
+                    if (!isValidTouchStart) return;
+                    
+                    if (isLongPressTriggered) {
+                        isLongPressTriggered = false;
+                        return;
+                    }
+                    if (isTouchDragging) {
+                        isTouchDragging = false;
+                        if (mouseDispatchTimer) {
+                            clearTimeout(mouseDispatchTimer);
+                            mouseDispatchTimer = null;
+                            pendingMouseCoords = null;
+                        }
+                        const endCoords = getNormalizedCoords(e.changedTouches && e.changedTouches[0] ? e.changedTouches[0] : { clientX: touchStartX, clientY: touchStartY });
+                        sendInput({ t: "mu", b: 0, x: endCoords.x, y: endCoords.y });
+                        return;
+                    }
+                    // Quick clean Tap without dragging -> Left Click
+                    const coords = getNormalizedCoords({ clientX: touchStartX, clientY: touchStartY });
+                    showTouchRipple(coords.rawX, coords.rawY, false);
+                    sendInput({ t: "mm", x: coords.x, y: coords.y });
+                    sendInput({ t: "md", b: 0, x: coords.x, y: coords.y });
+                    setTimeout(() => {
+                        sendInput({ t: "mu", b: 0, x: coords.x, y: coords.y });
+                    }, 35);
+                }, { passive: false });
+        }
+
+        /* ═══════════════════════════════════════════════════════════════════
+           ИГРОВОЙ РЕЖИМ (GAME MODE): МОБИЛЬНЫЙ HUD & ПК POINTER LOCK
+           ═══════════════════════════════════════════════════════════════════ */
+        window.isGameMode = false;
+        const gamingHUD = document.getElementById('gamingHUD');
+        const gameHUDExitBtn = document.getElementById('gameHUDExitBtn');
+        const pillGameHUD = document.getElementById('pillGameHUD');
+
+        function isMobileClient() {
+            return ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.matchMedia("(pointer: coarse)").matches;
+        }
+
+        function toggleGameMode() {
+            if (window.isGameMode) {
+                exitGameMode();
+            } else {
+                enterGameMode();
+            }
+        }
+
+        function enterGameMode() {
+            if (window.isGameMode) return;
+            window.isGameMode = true;
+
+            // Закрываем любые активные карточки
+            closeActiveCard();
+
+            if (pillGameHUD) pillGameHUD.classList.add('active');
+
+            // Анимация уезда тулбара: фокус на стике/кнопке и плавный улет вправо
+            bottomDock.classList.remove('dock-game-enter');
+            bottomDock.classList.add('dock-game-exit');
+
+            const isMobile = isMobileClient();
+
+            if (isMobile) {
+                // Мобильный режим: открываем игровой HUD
+                gamingHUD.classList.add('active');
+                gameHUDExitBtn.className = 'active pos-mobile';
+                gameHUDExitBtn.style.display = 'flex';
+                setStatus('Игровой режим (Touch HUD)');
+                setTimeout(() => setStatus('В сети', 'connected'), 2000);
+            } else {
+                // ПК режим: чистый экран + Pointer Lock
+                document.body.classList.add('game-mode-pc');
+                gameHUDExitBtn.className = 'active pos-pc';
+                gameHUDExitBtn.style.display = 'flex';
+                setStatus('Игровой режим (ПК)');
+
+                // Захватываем указатель мыши при клике по видео
+                requestPointerLockSafe();
+            }
+        }
+
+        function exitGameMode() {
+            if (!window.isGameMode) return;
+            window.isGameMode = false;
+
+            if (pillGameHUD) pillGameHUD.classList.remove('active');
+
+            // Освобождаем все зажатые виртуальные и физические клавиши
+            releaseAllGameKeys();
+            sendInput({ t: "reset_keys" });
+
+            // Скрываем мобильный HUD
+            gamingHUD.classList.remove('active');
+            gameHUDExitBtn.style.display = 'none';
+            gameHUDExitBtn.className = '';
+
+            // Выходим из режима ПК и Pointer Lock
+            document.body.classList.remove('game-mode-pc');
+            if (document.pointerLockElement) {
+                try { document.exitPointerLock(); } catch(e) {}
+            }
+
+            // Плавный возврат тулбара справа налево
+            bottomDock.classList.remove('dock-game-exit');
+            bottomDock.classList.add('dock-game-enter');
+            setTimeout(() => {
+                bottomDock.classList.remove('dock-game-enter');
+            }, 500);
+
+            setStatus('Игровой режим выключен');
+            setTimeout(() => setStatus('В сети', 'connected'), 2000);
+        }
+
+        // Pointer Lock API для ПК
+        function requestPointerLockSafe() {
+            try {
+                if (!canvas) return;
+                if (canvas.requestPointerLock) {
+                    canvas.requestPointerLock();
+                } else if (canvas.mozRequestPointerLock) {
+                    canvas.mozRequestPointerLock();
                 }
+            } catch (e) {
+                console.warn('Pointer lock failed:', e);
+            }
+        }
+
+        document.addEventListener('pointerlockchange', onPointerLockChange);
+        document.addEventListener('mozpointerlockchange', onPointerLockChange);
+
+        function onPointerLockChange() {
+            const isLocked = canvas && (document.pointerLockElement === canvas || document.mozPointerLockElement === canvas);
+            if (isLocked) {
+                setStatus('Мышь зафиксирована (Pointer Lock)');
+            } else if (isGameMode && !isMobileClient()) {
+                setStatus('Нажмите на экран для захвата мыши');
+            }
+        }
+
+        // Обработка относительного перемещения мыши при Pointer Lock
+        window.addEventListener('mousemove', (e) => {
+            if (!window.isGameMode) return;
+            const isLocked = canvas && (document.pointerLockElement === canvas || document.mozPointerLockElement === canvas);
+            if (isLocked) {
+                const dx = e.movementX || e.mozMovementX || 0;
+                const dy = e.movementY || e.mozMovementY || 0;
+                if (dx !== 0 || dy !== 0) {
+                    sendInput({ t: "mrel", dx: dx, dy: dy });
+                }
+            }
+        }, { passive: true });
+
+        // Если ПК пользователь кликает по канвасу в игровом режиме — повторный захват Pointer Lock
+        if (canvas) {
+            canvas.addEventListener('click', () => {
+                if (window.isGameMode && !isMobileClient() && !document.pointerLockElement) {
+                    requestPointerLockSafe();
+                }
+            });
+        }
+
+        // Защитный сброс клавиш при потере фокуса окна браузера или вкладки
+        window.addEventListener('blur', () => {
+            if (window.isGameMode) {
+                releaseAllGameKeys();
+            }
+            sendInput({ t: "reset_keys" });
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                if (window.isGameMode) {
+                    releaseAllGameKeys();
+                }
+                sendInput({ t: "reset_keys" });
+            }
+        });
+
+        /* ─── ВИРТУАЛЬНЫЙ СТИК / D-PAD (WASD) ─── */
+        const dpadBase = document.getElementById('dpadBase');
+        const dpadThumb = document.getElementById('dpadThumb');
+        let dpadTouchId = null;
+        let dpadCenter = { x: 0, y: 0 };
+        let activeWasdKeys = { W: false, A: false, S: false, D: false };
+
+        function updateWasdKeys(w, a, s, d) {
+            const keys = [
+                { key: 'KeyW', label: 'w', active: w, old: activeWasdKeys.W, name: 'W' },
+                { key: 'KeyA', label: 'a', active: a, old: activeWasdKeys.A, name: 'A' },
+                { key: 'KeyS', label: 's', active: s, old: activeWasdKeys.S, name: 'S' },
+                { key: 'KeyD', label: 'd', active: d, old: activeWasdKeys.D, name: 'D' }
+            ];
+
+            keys.forEach(k => {
+                if (k.active && !k.old) {
+                    sendInput({ t: "kd", code: k.key, key: k.label });
+                    activeWasdKeys[k.name] = true;
+                } else if (!k.active && k.old) {
+                    sendInput({ t: "ku", code: k.key, key: k.label });
+                    activeWasdKeys[k.name] = false;
+                }
+            });
+        }
+
+        function releaseAllGameKeys() {
+            updateWasdKeys(false, false, false, false);
+            if (dpadThumb) {
+                dpadThumb.style.transform = `translate(0px, 0px)`;
+            }
+            dpadTouchId = null;
+        }
+
+        if (dpadBase) {
+            dpadBase.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (dpadTouchId !== null) return;
+                const touch = e.changedTouches[0];
+                dpadTouchId = touch.identifier;
+
+                const rect = dpadBase.getBoundingClientRect();
+                dpadCenter = {
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2
+                };
+                handleDpadMove(touch.clientX, touch.clientY);
             }, { passive: false });
 
-            video.addEventListener('touchmove', (e) => {
-                if (e.touches.length === 1) {
-                    const t = e.touches[0];
-                    const dist = Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY);
-                    if (dist > 8) {
-                        clearTimeout(longPressTimer);
-                        if (!isValidTouchStart) return; // Ignore drag if started OOB
+            window.addEventListener('touchmove', (e) => {
+                if (dpadTouchId === null) return;
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                    if (e.changedTouches[i].identifier === dpadTouchId) {
                         e.preventDefault();
-                        const coords = getNormalizedCoords(e);
-                        if (!isTouchDragging) {
-                            isTouchDragging = true;
-                            sendInput({ t: "mm", x: coords.x, y: coords.y });
-                            sendInput({ t: "md", b: 0 });
-                        } else if (!ticking) {
-                            window.requestAnimationFrame(() => {
-                                sendInput({ t: "mm", x: coords.x, y: coords.y });
-                                ticking = false;
-                            });
-                            ticking = true;
-                        }
+                        handleDpadMove(e.changedTouches[i].clientX, e.changedTouches[i].clientY);
+                        break;
                     }
                 }
             }, { passive: false });
 
-            video.addEventListener('touchend', (e) => {
-                clearTimeout(longPressTimer);
-                if (!isValidTouchStart) return;
-                
-                if (isLongPressTriggered) {
-                    isLongPressTriggered = false;
-                    return;
+            const endDpad = (e) => {
+                if (dpadTouchId === null) return;
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                    if (e.changedTouches[i].identifier === dpadTouchId) {
+                        e.preventDefault();
+                        releaseAllGameKeys();
+                        break;
+                    }
                 }
-                if (isTouchDragging) {
-                    isTouchDragging = false;
-                    sendInput({ t: "mu", b: 0 });
-                    return;
-                }
-                // Quick clean Tap without dragging -> Left Click
-                const coords = getNormalizedCoords({ clientX: touchStartX, clientY: touchStartY });
-                showTouchRipple(coords.rawX, coords.rawY, false);
-                sendInput({ t: "mm", x: coords.x, y: coords.y });
-                sendInput({ t: "md", b: 0 });
-                setTimeout(() => {
-                    sendInput({ t: "mu", b: 0 });
-                }, 35);
-            }, { passive: false });
+            };
+
+            window.addEventListener('touchend', endDpad, { passive: false });
+            window.addEventListener('touchcancel', endDpad, { passive: false });
         }
+
+        function handleDpadMove(clientX, clientY) {
+            const maxRadius = 50;
+            const deadZone = 12;
+
+            let dx = clientX - dpadCenter.x;
+            let dy = clientY - dpadCenter.y;
+            const dist = Math.hypot(dx, dy);
+
+            if (dist > maxRadius) {
+                dx = (dx / dist) * maxRadius;
+                dy = (dy / dist) * maxRadius;
+            }
+
+            dpadThumb.style.transform = `translate(${dx}px, ${dy}px)`;
+
+            if (dist < deadZone) {
+                updateWasdKeys(false, false, false, false);
+                return;
+            }
+
+            const angle = Math.atan2(dy, dx) * (180 / Math.PI); // -180 .. 180
+
+            let w = false, a = false, s = false, d = false;
+            // Секторы для 8-позиционного направления
+            if (angle >= -157.5 && angle <= -22.5) w = true;
+            if (angle >= 22.5 && angle <= 157.5) s = true;
+            if (angle <= -112.5 || angle >= 112.5) a = true;
+            if (angle >= -67.5 && angle <= 67.5) d = true;
+
+            updateWasdKeys(w, a, s, d);
+        }
+
+        /* ─── КНОПКИ ДЕЙСТВИЙ ИГРОВОГО HUD ─── */
+        const gameButtons = document.querySelectorAll('.game-btn');
+        gameButtons.forEach(btn => {
+            const code = btn.getAttribute('data-code');
+            const key = btn.getAttribute('data-key');
+            const mouseBtn = btn.getAttribute('data-mouse');
+
+            const pressBtn = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                btn.classList.add('pressed');
+                if (navigator.vibrate) {
+                    try { navigator.vibrate(15); } catch(err) {}
+                }
+
+                if (mouseBtn !== null) {
+                    const b = parseInt(mouseBtn, 10);
+                    sendInput({ t: "md", b: b, x: 0.5, y: 0.5 });
+                } else if (code) {
+                    sendInput({ t: "kd", code: code, key: key });
+                }
+            };
+
+            const releaseBtn = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                btn.classList.remove('pressed');
+
+                if (mouseBtn !== null) {
+                    const b = parseInt(mouseBtn, 10);
+                    sendInput({ t: "mu", b: b, x: 0.5, y: 0.5 });
+                } else if (code) {
+                    sendInput({ t: "ku", code: code, key: key });
+                }
+            };
+
+            btn.addEventListener('touchstart', pressBtn, { passive: false });
+            btn.addEventListener('touchend', releaseBtn, { passive: false });
+            btn.addEventListener('touchcancel', releaseBtn, { passive: false });
+            btn.addEventListener('mousedown', pressBtn);
+            btn.addEventListener('mouseup', releaseBtn);
+            btn.addEventListener('mouseleave', releaseBtn);
+        });
     </script>
 </body>
 </html>
