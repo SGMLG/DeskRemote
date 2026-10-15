@@ -1,4 +1,4 @@
 package main
 
 // AppVersion defines the current semantic release version of DeskRemote.
-const AppVersion = "2.15.1"
+const AppVersion = "2.15.2"

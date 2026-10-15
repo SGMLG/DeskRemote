@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.2] - 2026-10-15
+
+### Refactored
+- **Модульная декомпозиция монолита захвата экрана (`capture.go`)**:
+  - `capture.go` сокращен с 3 249 строк до ~2 050 строк за счет выделения специализированных модулей:
+    - [`encoder_detect.go`](file:///C:/DeskRemote/encoder_detect.go): поиск путей FFmpeg, определение аппаратных кодировщиков (AMD AMF, NVIDIA NVENC, Intel QSV, libx264, HEVC) и проверка видеозахвата.
+    - [`capture_presets.go`](file:///C:/DeskRemote/capture_presets.go): дискретные профили качества (eco, fast, balanced, high, quality, auto), расчет битрейта, минимизация VBV-буфера и телеметрия видеопотока.
+    - [`capture_audio.go`](file:///C:/DeskRemote/capture_audio.go): loopback-захват системного звука через WASAPI с fallback на DirectShow, широковещатель `AudioBroadcaster` и хуки воркера.
+    - [`capture.go`](file:///C:/DeskRemote/capture.go): концентрируется строго на захвате рабочего стола через Desktop Duplication API, разборе NALU/HEVC и трансляции кадров WebRTC.
+- **Модульная декомпозиция тестового набора (`backend_test.go`)**:
+  - `backend_test.go` сокращен с 6 513 строк до ~4 830 строк. Тесты распределены по изолированным тематическим файлам:
+    - [`files_api_test.go`](file:///C:/DeskRemote/files_api_test.go): передача файлов, чанкованная загрузка/скачивание, безопасность путей, удаление и конвертация буфера обмена CF_DIB.
+    - [`curtain_test.go`](file:///C:/DeskRemote/curtain_test.go): режим шторки (Curtain Mode), блокировка ввода, низкоуровневые хуки Win32, таймеры защиты (7s failsafe) и устойчивость к быстрым переподключениям.
+    - [`windows_mgr_test.go`](file:///C:/DeskRemote/windows_mgr_test.go): перечисление окон Win32, превью эскизов, защита от утечек колбэков в Go runtime (2100 итераций) и потокобезопасный IPC-протокол воркера.
+    - [`auth_test.go`](file:///C:/DeskRemote/auth_test.go): аутентификация по PIN, TTL токенов сессий, защита от перебора IP (Rate Limiter), CSP WebSocket и атомарное сохранение конфигурации.
+  - Добавлена функция `readCaptureBundle` для прозрачной валидации параметров энкодеров в тестах, читающих исходные коды модулей захвата.
+
+### Maintenance
+- **Гигиена Git и репозитория**:
+  - В [`.gitignore`](file:///C:/DeskRemote/.gitignore) добавлены правила исключения служебных каталогов (`.agents/`), временных дампов скриншотов (`*.png` в корне) и файлов документации (`*.docx`).
+  - Сохранен 100% прогон всех 140+ модульных и бенчмарк-тестов (`go test -v .`).
+
 ## [2.15.1] - 2026-09-28
 
 ### Fixed
