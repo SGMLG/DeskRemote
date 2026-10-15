@@ -233,5 +233,19 @@ func setupHTTPRoutes(cfg Config) http.Handler {
 	mux.HandleFunc("/api/windows/action", func(w http.ResponseWriter, r *http.Request) {
 		handleWindowActionAPI(w, r, routeConfig(cfg))
 	})
+	mux.HandleFunc("/cert.crt", handleTLSCertificateDownload)
+	mux.HandleFunc("/api/tls/cert", handleTLSCertificateDownload)
 	return securityHeadersMiddleware(mux)
+}
+
+func handleTLSCertificateDownload(w http.ResponseWriter, r *http.Request) {
+	certPEM, err := GetTLSCertificatePEM()
+	if err != nil {
+		http.Error(w, "TLS certificate not available", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"deskremote-ca.crt\"")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Write(certPEM)
 }

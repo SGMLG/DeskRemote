@@ -63,16 +63,17 @@ type KeyboardButton struct {
 
 // TelegramBot coordinates remote control of DeskRemote via Telegram Bot API.
 type TelegramBot struct {
-	token         string
-	allowedChatID int64
-	pin           string
-	startTime     time.Time
-	currentURL    string
-	currentLANURL string
-	urlMu         sync.RWMutex
-	client        *http.Client
-	ctx           context.Context
-	cancel        context.CancelFunc
+	token              string
+	allowedChatID      int64
+	pin                string
+	startTime          time.Time
+	currentURL         string
+	currentLANURL      string
+	currentLANHTTPSURL string
+	urlMu              sync.RWMutex
+	client             *http.Client
+	ctx                context.Context
+	cancel             context.CancelFunc
 }
 
 // NewTelegramBot constructs a new bot instance.
@@ -114,6 +115,9 @@ func (b *TelegramBot) SetURL(url string, lanURL ...string) {
 	if len(lanURL) > 0 && lanURL[0] != "" {
 		b.currentLANURL = lanURL[0]
 	}
+	if len(lanURL) > 1 && lanURL[1] != "" {
+		b.currentLANHTTPSURL = lanURL[1]
+	}
 	b.urlMu.Unlock()
 }
 
@@ -124,11 +128,18 @@ func (b *TelegramBot) GetURL() string {
 	return b.currentURL
 }
 
-// GetLANURL returns current active LAN URL.
+// GetLANURL returns current active LAN HTTP URL.
 func (b *TelegramBot) GetLANURL() string {
 	b.urlMu.RLock()
 	defer b.urlMu.RUnlock()
 	return b.currentLANURL
+}
+
+// GetLANHTTPSURL returns current active LAN HTTPS URL.
+func (b *TelegramBot) GetLANHTTPSURL() string {
+	b.urlMu.RLock()
+	defer b.urlMu.RUnlock()
+	return b.currentLANHTTPSURL
 }
 
 // getActivePIN returns the current active server PIN from globalCfg, falling back to b.pin.
@@ -145,8 +156,14 @@ func (b *TelegramBot) getActivePIN() string {
 }
 
 // NotifyTunnelReady sends automatic notification with fresh link and PIN to the owner.
-func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string) {
-	b.SetURL(url, lanURL)
+func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string, lanHTTPS ...string) {
+	var httpsURL string
+	if len(lanHTTPS) > 0 && lanHTTPS[0] != "" {
+		httpsURL = lanHTTPS[0]
+		b.SetURL(url, lanURL, httpsURL)
+	} else {
+		b.SetURL(url, lanURL)
+	}
 	b.urlMu.Lock()
 	b.pin = pin
 	b.urlMu.Unlock()
@@ -156,7 +173,10 @@ func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string) {
 
 	lanLine := ""
 	if lanURL != "" {
-		lanLine = fmt.Sprintf("\n🏠 <b>LAN (Wi-Fi 1-2 ms):</b> %s", html.EscapeString(lanURL))
+		lanLine += fmt.Sprintf("\n🏠 <b>LAN (HTTP):</b> %s", html.EscapeString(lanURL))
+	}
+	if httpsURL != "" {
+		lanLine += fmt.Sprintf("\n🔒 <b>LAN (HTTPS):</b> %s", html.EscapeString(httpsURL))
 	}
 
 	msg := fmt.Sprintf(
@@ -317,7 +337,8 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 	case cleanLower == "/link" || strings.Contains(cleanLower, "ссылк"):
 		url := b.GetURL()
 		lanURL := b.GetLANURL()
-		if url == "" && lanURL == "" {
+		lanHTTPS := b.GetLANHTTPSURL()
+		if url == "" && lanURL == "" && lanHTTPS == "" {
 			_ = b.sendMessage(chatID, "⏳ Туннель и сеть инициализируются, подождите пару секунд...", b.mainKeyboard())
 			return
 		}
@@ -326,7 +347,10 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 			reply += fmt.Sprintf("🌐 <b>Туннель:</b> %s\n", html.EscapeString(url))
 		}
 		if lanURL != "" {
-			reply += fmt.Sprintf("🏠 <b>LAN (Wi-Fi 1-2 ms):</b> %s\n", html.EscapeString(lanURL))
+			reply += fmt.Sprintf("🏠 <b>LAN (HTTP):</b> %s\n", html.EscapeString(lanURL))
+		}
+		if lanHTTPS != "" {
+			reply += fmt.Sprintf("🔒 <b>LAN (HTTPS):</b> %s\n", html.EscapeString(lanHTTPS))
 		}
 		reply += fmt.Sprintf("\n🔑 <b>PIN-код:</b> <code>%s</code>", html.EscapeString(b.getActivePIN()))
 		_ = b.sendMessage(chatID, reply, b.mainKeyboard())
@@ -382,7 +406,10 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 
 		lanLine := ""
 		if lan := b.GetLANURL(); lan != "" {
-			lanLine = fmt.Sprintf("\n🏠 <b>LAN:</b> %s", html.EscapeString(lan))
+			lanLine += fmt.Sprintf("\n🏠 <b>LAN (HTTP):</b> %s", html.EscapeString(lan))
+		}
+		if lanHTTPS := b.GetLANHTTPSURL(); lanHTTPS != "" {
+			lanLine += fmt.Sprintf("\n🔒 <b>LAN (HTTPS):</b> %s", html.EscapeString(lanHTTPS))
 		}
 
 		curtainStatus := "Включен (активен)"

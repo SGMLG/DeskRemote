@@ -67,12 +67,13 @@ const (
 	MF_SEPARATOR     = 0x0800
 	TPM_RIGHTBUTTON  = 2
 	IDI_APPLICATION  = 32512
-	CMD_COPY_URL     = 1001
-	CMD_OPEN_BROWSER = 1002
-	CMD_AUTOSTART    = 1003
-	CMD_EXIT         = 1004
-	CMD_COPY_LAN_URL = 1005
-	CMD_OPEN_LAN     = 1006
+	CMD_COPY_URL           = 1001
+	CMD_OPEN_BROWSER       = 1002
+	CMD_AUTOSTART          = 1003
+	CMD_EXIT               = 1004
+	CMD_COPY_LAN_URL       = 1005
+	CMD_OPEN_LAN           = 1006
+	CMD_COPY_LAN_HTTPS_URL = 1007
 
 	CF_UNICODETEXT = 13
 	GMEM_MOVEABLE  = 0x0002
@@ -126,12 +127,13 @@ type NOTIFYICONDATAW struct {
 }
 
 var (
-	trayMu            sync.Mutex
-	currentURL        string
-	currentLANURL     string
-	trayHWnd          uintptr
-	taskbarCreatedMsg uint32
-	onExitCallback    func()
+	trayMu             sync.Mutex
+	currentURL         string
+	currentLANURL      string
+	currentLANHTTPSURL string
+	trayHWnd           uintptr
+	taskbarCreatedMsg  uint32
+	onExitCallback     func()
 )
 
 func copyToClipboard(text string) {
@@ -202,7 +204,13 @@ func showTrayMenu(hwnd uintptr) {
 
 	trayMu.Lock()
 	lan := currentLANURL
+	lanHTTPS := currentLANHTTPSURL
 	trayMu.Unlock()
+	if lanHTTPS != "" {
+		lanHTTPSLabel := fmt.Sprintf("Скопировать LAN (Wi-Fi HTTPS 🔒): %s", lanHTTPS)
+		pLANHTTPS, _ := syscall.UTF16PtrFromString(lanHTTPSLabel)
+		procAppendMenuW.Call(hMenu, uintptr(MF_STRING), uintptr(CMD_COPY_LAN_HTTPS_URL), uintptr(unsafe.Pointer(pLANHTTPS)))
+	}
 	if lan != "" {
 		lanLabel := fmt.Sprintf("Скопировать LAN (Wi-Fi): %s", lan)
 		pLAN, _ := syscall.UTF16PtrFromString(lanLabel)
@@ -211,7 +219,9 @@ func showTrayMenu(hwnd uintptr) {
 
 	openLabel := "Открыть в браузере"
 	if url == "" {
-		if lan != "" {
+		if lanHTTPS != "" {
+			openLabel = "Открыть в браузере (LAN HTTPS)"
+		} else if lan != "" {
 			openLabel = "Открыть в браузере (LAN)"
 		} else {
 			openLabel = "Открыть в браузере (Localhost)"
@@ -255,7 +265,11 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			trayMu.Lock()
 			url := currentURL
 			if url == "" {
-				url = currentLANURL
+				if currentLANHTTPSURL != "" {
+					url = currentLANHTTPSURL
+				} else {
+					url = currentLANURL
+				}
 			}
 			trayMu.Unlock()
 			openBrowser(url)
@@ -280,11 +294,24 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			} else {
 				copyToClipboard("http://localhost:8080")
 			}
+		case CMD_COPY_LAN_HTTPS_URL:
+			trayMu.Lock()
+			lanHTTPS := currentLANHTTPSURL
+			trayMu.Unlock()
+			if lanHTTPS != "" {
+				copyToClipboard(lanHTTPS)
+			} else {
+				copyToClipboard("https://localhost:8443")
+			}
 		case CMD_OPEN_BROWSER:
 			trayMu.Lock()
 			url := currentURL
 			if url == "" {
-				url = currentLANURL
+				if currentLANHTTPSURL != "" {
+					url = currentLANHTTPSURL
+				} else {
+					url = currentLANURL
+				}
 			}
 			trayMu.Unlock()
 			openBrowser(url)
@@ -317,12 +344,15 @@ func addTrayIcon(hwnd uintptr) {
 	trayMu.Lock()
 	url := currentURL
 	lan := currentLANURL
+	lanHTTPS := currentLANHTTPSURL
 	trayMu.Unlock()
 
 	tipStr := "DeskRemote: Запуск..."
 	if url != "" {
 		tipStr = "DeskRemote: " + url
-		if lan != "" {
+		if lanHTTPS != "" {
+			tipStr = fmt.Sprintf("DeskRemote: %s | LAN: %s", url, lanHTTPS)
+		} else if lan != "" {
 			tipStr = fmt.Sprintf("DeskRemote: %s | LAN: %s", url, lan)
 		}
 	}
@@ -394,10 +424,14 @@ func notifyURLReady(url string, lanURL ...string) {
 	if len(lanURL) > 0 && lanURL[0] != "" {
 		currentLANURL = lanURL[0]
 	}
+	if len(lanURL) > 1 && lanURL[1] != "" {
+		currentLANHTTPSURL = lanURL[1]
+	}
 	lan := currentLANURL
+	lanHTTPS := currentLANHTTPSURL
 	trayMu.Unlock()
 
-	logToFile(fmt.Sprintf("[Tray] Ссылки готовы: WAN=%s, LAN=%s", url, lan))
+	logToFile(fmt.Sprintf("[Tray] Ссылки готовы: WAN=%s, LAN(HTTP)=%s, LAN(HTTPS)=%s", url, lan, lanHTTPS))
 	if trayHWnd == 0 {
 		return
 	}
@@ -409,7 +443,9 @@ func notifyURLReady(url string, lanURL ...string) {
 	nid.UFlags = NIF_TIP
 
 	tipStr := "DeskRemote: " + url
-	if lan != "" {
+	if lanHTTPS != "" {
+		tipStr = fmt.Sprintf("DeskRemote: %s | LAN: %s", url, lanHTTPS)
+	} else if lan != "" {
 		tipStr = fmt.Sprintf("DeskRemote: %s | LAN: %s", url, lan)
 	}
 	if len(tipStr) > 120 {

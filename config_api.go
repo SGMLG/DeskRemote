@@ -58,6 +58,10 @@ type configPublicResponse struct {
 	TURNUsername   string `json:"turn_username"`
 	TURNPassword   string `json:"turn_password"`
 	QualityPreset  string `json:"quality_preset"`
+	TLSEnabled     bool   `json:"tls_enabled"`
+	TLSPort        int    `json:"tls_port"`
+	HTTPPort       int    `json:"http_port"`
+	LANHTTPSURL    string `json:"lan_https_url,omitempty"`
 }
 
 // handleConfigGetAPI returns the current server configuration (sensitive values masked).
@@ -75,6 +79,18 @@ func handleConfigGetAPI(w http.ResponseWriter, r *http.Request) {
 		TunnelTokenSet: cfg.TunnelToken != "",
 		TURNServer:     cfg.TURNServer,
 		TURNUsername:   cfg.TURNUsername,
+		TLSEnabled:     !cfg.DisableTLS,
+		TLSPort:        cfg.GetTLSPort(),
+		HTTPPort:       cfg.GetHTTPPort(),
+		LANHTTPSURL: func() string {
+			if !cfg.DisableTLS {
+				primaryLAN := GetPrimaryLocalIP()
+				if primaryLAN != "" {
+					return fmt.Sprintf("https://%s:%d", primaryLAN, cfg.GetTLSPort())
+				}
+			}
+			return ""
+		}(),
 		// Return masked password placeholder if set
 		TURNPassword: func() string {
 			if cfg.TURNPassword != "" {

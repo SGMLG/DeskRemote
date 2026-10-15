@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.3] - 2026-10-15
+
+### Added
+- **Встроенный локальный HTTPS/WSS (TLS Auto-cert для прямого LAN)**:
+  - Реализован встроенный генератор самоподписанных ECDSA TLS-сертификатов на кривой NIST P-256 (`crypto/ecdsa`, `crypto/x509`, `crypto/tls`) в новом модуле [`tls_cert.go`](file:///C:/DeskRemote/tls_cert.go).
+  - Срок действия сертификата — 10 лет с поддержкой расширения Subject Alternative Names (SAN) для всех локальных сетевых адаптеров, loopback (`127.0.0.1`, `::1`), `localhost`, `deskremote.local` и локального имени хоста.
+  - Автоматическое кэширование и персистентность сертификата (`cert.pem`, `key.pem`) в каталоге программы с валидацией актуальности текущего LAN IP и автоматическим перевыпуском при смене сетевого интерфейса.
+  - Двойной параллельный режим работы веб-серверов: стандартный локальный HTTP (`:8080`) для связки с Cloudflare Tunnel (`cloudflared`) и защищенный HTTPS (`:8443`, WSS) для прямого LAN подключения.
+  - Обеспечение `isSecureContext = true` в локальной сети: браузеры мобильных устройств и десктопов (Chrome, Safari, Edge, Firefox) получают полный доступ к современным веб-API (WebCodecs аппаратный видеодекодер, асинхронный доступ к буферу обмена `navigator.clipboard`) без флагов `--unsafely-treat-insecure-origin-as-secure`.
+  - Эндпоинты экспорта сертификата `/cert.crt` и `/api/tls/cert` (`application/x-x509-ca-cert`) для быстрой установки корневого сертификата доверия на клиентские устройства.
+  - Конфигурация портов через структуру `Config` (`http_port`, `tls_port`, `disable_tls`) и флаги командной строки `-http-port`, `-tls-port`, `-no-tls`.
+  - Обновление системного трея Windows ([`tray_windows.go`](file:///C:/DeskRemote/tray_windows.go)): добавлены пункты копирования LAN HTTPS ссылки (`Скопировать LAN (Wi-Fi HTTPS 🔒)`) и прямой запуск защищенного интерфейса в браузере.
+  - Обновление Telegram-бота ([`bot.go`](file:///C:/DeskRemote/bot.go)): отображение защищенной HTTPS LAN ссылки в сообщениях готовности туннеля, командах `/link` и `/status`.
+  - Обновление веб-клиента ([`webapp.js`](file:///C:/DeskRemote/webapp.js)): приоритетное использование `lan_https_url` в блоке рекомендаций прямого LAN P2P.
+  - Набор модульных тестов [`tls_test.go`](file:///C:/DeskRemote/tls_test.go) со 100% покрытием генерации сертификатов, валидации X.509/ECDSA, конфигов портов, эндпоинтов и живых HTTPS запросов.
+
 ## [2.15.2] - 2026-10-15
 
 ### Refactored

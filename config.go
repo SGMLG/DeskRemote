@@ -23,6 +23,25 @@ type Config struct {
 	QualityPreset     string   `json:"quality_preset,omitempty"`
 	PINChangeRequired bool     `json:"pin_change_required,omitempty"`
 	FileAccessRoots   []string `json:"file_access_roots,omitempty"`
+	HTTPPort          int      `json:"http_port,omitempty"`
+	TLSPort           int      `json:"tls_port,omitempty"`
+	DisableTLS        bool     `json:"disable_tls,omitempty"`
+}
+
+// GetHTTPPort returns configured HTTP port or default 8080.
+func (c Config) GetHTTPPort() int {
+	if c.HTTPPort > 0 {
+		return c.HTTPPort
+	}
+	return 8080
+}
+
+// GetTLSPort returns configured HTTPS/TLS port or default 8443.
+func (c Config) GetTLSPort() int {
+	if c.TLSPort > 0 {
+		return c.TLSPort
+	}
+	return 8443
 }
 
 func routeConfig(fallback Config) Config {

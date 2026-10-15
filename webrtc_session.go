@@ -128,12 +128,17 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	}
 
 	primaryLAN := GetPrimaryLocalIP()
-	lanURL := fmt.Sprintf("http://%s:8080", primaryLAN)
+	lanURL := fmt.Sprintf("http://%s:%d", primaryLAN, cfg.GetHTTPPort())
+	var lanHTTPSURL string
+	if !cfg.DisableTLS {
+		lanHTTPSURL = fmt.Sprintf("https://%s:%d", primaryLAN, cfg.GetTLSPort())
+	}
 	sendWS(SignalMessage{
 		Type:              "auth_ok",
 		SessionToken:      sessionToken,
 		PINChangeRequired: cfg.PINChangeRequired,
 		LANURL:            lanURL,
+		LANHTTPSURL:       lanHTTPSURL,
 		QoS:               "AF41 (WMM Video)",
 		Codec:             activeCodecStr,
 		ICEServers:        clientICEServers,

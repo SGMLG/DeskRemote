@@ -3485,10 +3485,13 @@
                                 currentNegotiatedCodec = msg.codec;
                                 updateCodecBadge();
                             }
+                            if (msg.lan_https_url) {
+                                serverLanHTTPSURL = msg.lan_https_url;
+                            }
                             if (msg.lan_url) {
                                 serverLanURL = msg.lan_url;
-                                updateLanRecommendation();
                             }
+                            updateLanRecommendation();
                             if (msg.qos) {
                                 const qosEl = document.getElementById('statQoS');
                                 if (qosEl) qosEl.textContent = msg.qos;
@@ -4843,18 +4846,21 @@
         window.requestKeyframe = requestKeyframe;
 
         let serverLanURL = null;
+        let serverLanHTTPSURL = null;
 
         function updateLanRecommendation() {
             const row = document.getElementById('lanRecommendationRow');
             const link = document.getElementById('lanDirectLink');
-            if (!row || !link || !serverLanURL) return;
+            if (!row || !link) return;
+            const targetURL = serverLanHTTPSURL || serverLanURL;
+            if (!targetURL) return;
 
             const isTunnel = location.hostname.endsWith('trycloudflare.com');
-            const isLocalOrigin = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.origin === serverLanURL;
+            const isLocalOrigin = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.origin === targetURL || location.origin === serverLanURL;
 
             if (isTunnel || (!isLocalOrigin && (currentRtt === null || currentRtt > 15))) {
-                link.href = serverLanURL;
-                link.textContent = serverLanURL;
+                link.href = targetURL;
+                link.textContent = targetURL;
                 row.style.display = 'flex';
             } else {
                 row.style.display = 'none';
@@ -4863,9 +4869,10 @@
 
         function copyLanLink(e) {
             if (e) e.stopPropagation();
-            if (!serverLanURL) return;
+            const targetURL = serverLanHTTPSURL || serverLanURL;
+            if (!targetURL) return;
             if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(serverLanURL).then(() => {
+                navigator.clipboard.writeText(targetURL).then(() => {
                     setStatus('LAN адрес скопирован в буфер!');
                 }).catch(() => {});
             }

@@ -64,6 +64,7 @@ type SignalMessage struct {
 	Tier              string                   `json:"tier,omitempty"`
 	DrawMouse         *bool                    `json:"draw_mouse,omitempty"`
 	LANURL            string                   `json:"lan_url,omitempty"`
+	LANHTTPSURL       string                   `json:"lan_https_url,omitempty"`
 	QoS               string                   `json:"qos,omitempty"`
 	Codec             string                   `json:"codec,omitempty"`
 	ICEServers        []ICEServerInfo          `json:"ice_servers,omitempty"`
@@ -73,7 +74,7 @@ type SignalMessage struct {
 
 // runHotRestartableTunnel manages the Cloudflare tunnel lifecycle, supporting hot restarts
 // via tunnelRestartChan and safely waiting for the previous cloudflared process to terminate.
-func runHotRestartableTunnel(ctx context.Context, tgBot *TelegramBot, lanURL string) {
+func runHotRestartableTunnel(ctx context.Context, tgBot *TelegramBot, lanURL string, lanHTTPSURL ...string) {
 	var tunnelCancel context.CancelFunc
 	var tunnelDone chan struct{}
 
@@ -99,13 +100,17 @@ func runHotRestartableTunnel(ctx context.Context, tgBot *TelegramBot, lanURL str
 		thisCtx := tunnelCtx
 		go func() {
 			defer close(doneCh)
+			var httpsURL string
+			if len(lanHTTPSURL) > 0 {
+				httpsURL = lanHTTPSURL[0]
+			}
 			startCloudflareTunnel(thisCtx, token, func(url string) {
-				notifyURLReady(url, lanURL)
+				notifyURLReady(url, lanURL, httpsURL)
 				if tgBot != nil {
 					globalCfgMu.RLock()
 					pin := globalCfg.PIN
 					globalCfgMu.RUnlock()
-					tgBot.NotifyTunnelReady(url, lanURL, pin)
+					tgBot.NotifyTunnelReady(url, lanURL, pin, httpsURL)
 				}
 			})
 		}()
@@ -167,7 +172,8 @@ func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc
 	}
 
 	handler := setupHTTPRoutes(cfg)
-	server := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	httpAddr := fmt.Sprintf(":%d", cfg.GetHTTPPort())
+	server := &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -175,9 +181,36 @@ func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc
 		}
 	}()
 
+	var tlsServer *http.Server
+	var lanHTTPSURL string
+	if !cfg.DisableTLS {
+		tlsConfig, err := GetTLSConfig()
+		if err != nil {
+			logToFile(fmt.Sprintf("[TLS] Ошибка инициализации TLS сертификата службы: %v", err))
+		} else {
+			tlsAddr := fmt.Sprintf(":%d", cfg.GetTLSPort())
+			tlsServer = &http.Server{
+				Addr:              tlsAddr,
+				Handler:           handler,
+				TLSConfig:         tlsConfig,
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       60 * time.Second,
+				MaxHeaderBytes:    1 << 20,
+			}
+			go func() {
+				if err := tlsServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+					logToFile(fmt.Sprintf("[HTTPS] Ошибка ListenAndServeTLS службы: %v", err))
+				}
+			}()
+			if primaryLAN := GetPrimaryLocalIP(); primaryLAN != "" {
+				lanHTTPSURL = fmt.Sprintf("https://%s:%d", primaryLAN, cfg.GetTLSPort())
+			}
+		}
+	}
+
 	primaryLAN := GetPrimaryLocalIP()
-	lanURL := fmt.Sprintf("http://%s:8080", primaryLAN)
-	logToFile(fmt.Sprintf("[LAN] Служба активна. Локальный доступ в сети: %s", lanURL))
+	lanURL := fmt.Sprintf("http://%s:%d", primaryLAN, cfg.GetHTTPPort())
+	logToFile(fmt.Sprintf("[LAN] Служба активна. Локальный доступ: HTTP=%s, HTTPS=%s", lanURL, lanHTTPSURL))
 
 	var tgBot *TelegramBot
 	if cfg.TelegramBotToken != "" {
@@ -186,7 +219,7 @@ func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc
 	}
 
 	// Hot-restartable Cloudflare Tunnel: watches tunnelRestartChan for token changes.
-	go runHotRestartableTunnel(ctx, tgBot, lanURL)
+	go runHotRestartableTunnel(ctx, tgBot, lanURL, lanHTTPSURL)
 
 	var shutdownOnce sync.Once
 	serviceCancel := func() {
@@ -205,8 +238,14 @@ func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc
 			audioBroadcaster.Stop()
 			shutCtx, sCancel := context.WithTimeout(context.Background(), 1*time.Second)
 			_ = server.Shutdown(shutCtx)
+			if tlsServer != nil {
+				_ = tlsServer.Shutdown(shutCtx)
+			}
 			sCancel()
 			_ = server.Close()
+			if tlsServer != nil {
+				_ = tlsServer.Close()
+			}
 			timerCleanup()
 			closeLogger()
 		})
@@ -270,6 +309,9 @@ func main() {
 	ipcFlag := flag.String("ipc", "", "IPC адрес мастера (Session 0)")
 	workerTokenFlag := flag.String("worker-token", "", "Секретный токен для авторизации в IPC")
 	sessionFlag := flag.Uint("session-id", 1, "ID сессии Windows")
+	httpPortFlag := flag.Int("http-port", cfg.GetHTTPPort(), "Локальный HTTP порт сервера (по умолчанию 8080)")
+	tlsPortFlag := flag.Int("tls-port", cfg.GetTLSPort(), "Локальный HTTPS порт сервера (по умолчанию 8443)")
+	noTLSFlag := flag.Bool("no-tls", cfg.DisableTLS, "Отключить встроенный HTTPS/TLS сервер")
 	flag.Parse()
 	pinWasExplicit := false
 	flag.Visit(func(f *flag.Flag) {
@@ -277,6 +319,16 @@ func main() {
 			pinWasExplicit = true
 		}
 	})
+
+	if *httpPortFlag > 0 {
+		cfg.HTTPPort = *httpPortFlag
+	}
+	if *tlsPortFlag > 0 {
+		cfg.TLSPort = *tlsPortFlag
+	}
+	if *noTLSFlag {
+		cfg.DisableTLS = true
+	}
 
 	if *workerFlag {
 		token := *workerTokenFlag
@@ -360,7 +412,8 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	handler := setupHTTPRoutes(cfg)
-	server := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	httpAddr := fmt.Sprintf(":%d", cfg.GetHTTPPort())
+	server := &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -368,11 +421,43 @@ func main() {
 		}
 	}()
 
-	primaryLAN := GetPrimaryLocalIP()
-	lanURL := fmt.Sprintf("http://%s:8080", primaryLAN)
-	logToFile(fmt.Sprintf("[LAN] Локальный доступ в домашней сети: %s (все адаптеры: %s)", lanURL, strings.Join(GetLocalIPv4Addresses(), ", ")))
+	var tlsServer *http.Server
+	var lanHTTPSURL string
+	if !cfg.DisableTLS {
+		tlsConfig, err := GetTLSConfig()
+		if err != nil {
+			logToFile(fmt.Sprintf("[TLS] Ошибка инициализации TLS сертификата: %v", err))
+		} else {
+			tlsAddr := fmt.Sprintf(":%d", cfg.GetTLSPort())
+			tlsServer = &http.Server{
+				Addr:              tlsAddr,
+				Handler:           handler,
+				TLSConfig:         tlsConfig,
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       60 * time.Second,
+				MaxHeaderBytes:    1 << 20,
+			}
+			go func() {
+				if err := tlsServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+					logToFile(fmt.Sprintf("[HTTPS] Критическая ошибка ListenAndServeTLS: %v", err))
+				}
+			}()
+			if primaryLAN := GetPrimaryLocalIP(); primaryLAN != "" {
+				lanHTTPSURL = fmt.Sprintf("https://%s:%d", primaryLAN, cfg.GetTLSPort())
+			}
+		}
+	}
 
-	go runHotRestartableTunnel(ctx, tgBot, lanURL)
+	primaryLAN := GetPrimaryLocalIP()
+	lanURL := fmt.Sprintf("http://%s:%d", primaryLAN, cfg.GetHTTPPort())
+	logToFile(fmt.Sprintf("[LAN] Локальный доступ в домашней сети: HTTP=%s, HTTPS=%s (все адаптеры: %s)", lanURL, lanHTTPSURL, strings.Join(GetLocalIPv4Addresses(), ", ")))
+
+	notifyURLReady("", lanURL, lanHTTPSURL)
+	if tgBot != nil {
+		tgBot.SetURL("", lanURL, lanHTTPSURL)
+	}
+
+	go runHotRestartableTunnel(ctx, tgBot, lanURL, lanHTTPSURL)
 
 	var shutdownOnce sync.Once
 	shutdownApp := func() {
@@ -387,8 +472,14 @@ func main() {
 			audioBroadcaster.Stop()
 			shutCtx, sCancel := context.WithTimeout(context.Background(), 1*time.Second)
 			_ = server.Shutdown(shutCtx)
+			if tlsServer != nil {
+				_ = tlsServer.Shutdown(shutCtx)
+			}
 			sCancel()
 			_ = server.Close()
+			if tlsServer != nil {
+				_ = tlsServer.Close()
+			}
 			timerCleanup()
 			closeLogger()
 		})
@@ -403,7 +494,7 @@ func main() {
 		os.Exit(0)
 	}()
 
-	logToFile("[Main] Сервер запущен на :8080, инициализация системного трея...")
+	logToFile(fmt.Sprintf("[Main] Сервер запущен (HTTP :%d, HTTPS :%d), инициализация системного трея...", cfg.GetHTTPPort(), cfg.GetTLSPort()))
 	initTray(shutdownApp)
 	shutdownApp()
 }
