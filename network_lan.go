@@ -127,3 +127,64 @@ func GetPrimaryLocalIP() string {
 
 	return "127.0.0.1"
 }
+
+// AdapterInfo holds information about network adapter for Wake-on-LAN and LAN connection.
+type AdapterInfo struct {
+	Name       string
+	MACAddress string
+	IPAddress  string
+}
+
+// GetPrimaryAdapterInfo locates the active physical network adapter with MAC and IP for WoL.
+func GetPrimaryAdapterInfo() AdapterInfo {
+	primaryIP := GetPrimaryLocalIP()
+	info := AdapterInfo{
+		Name:       "Ethernet",
+		IPAddress:  primaryIP,
+		MACAddress: "00:00:00:00:00:00",
+	}
+
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return info
+	}
+
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isVirtualInterfaceName(iface.Name) {
+			continue
+		}
+		if len(iface.HardwareAddr) == 0 {
+			continue
+		}
+
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip != nil && ip.To4() != nil && ip.To4().String() == primaryIP {
+				info.Name = iface.Name
+				info.MACAddress = strings.ToUpper(iface.HardwareAddr.String())
+				return info
+			}
+		}
+
+		if info.MACAddress == "00:00:00:00:00:00" && len(iface.HardwareAddr) == 6 {
+			info.Name = iface.Name
+			info.MACAddress = strings.ToUpper(iface.HardwareAddr.String())
+		}
+	}
+
+	return info
+}

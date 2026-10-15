@@ -31,4 +31,13 @@ Thumbs.db
 *.swp
 all_*.txt
 config.json
+# Agent artifacts and binaries
+.agents/
+*.docx
+*.png
+# Codebase Memory MCP Knowledge Graph
+.codebase-memory/
+audit_screenshots/
+deskremote.log.old
+*.sdp
 

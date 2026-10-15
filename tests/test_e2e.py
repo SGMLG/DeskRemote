@@ -24,10 +24,20 @@ if sys.platform == "win32":
     except AttributeError:
         pass
 
+import json
 from playwright.sync_api import sync_playwright, expect
 
 TARGET_URL = "http://localhost:8080"
 TEST_PIN = "1234"
+_cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json")
+if os.path.exists(_cfg_path):
+    try:
+        with open(_cfg_path, "r", encoding="utf-8") as _f:
+            _data = json.load(_f)
+            if _data.get("pin"):
+                TEST_PIN = str(_data["pin"])
+    except Exception:
+        pass
 
 def run_e2e_tests():
     print("=" * 60)
@@ -198,6 +208,22 @@ def run_e2e_tests():
             expect(macros_card).to_be_hidden()
             print("  ✓ Macros Card closed into dock pill")
 
+            # 4b. Genie Effect Card: Files & Explorer
+            print("\n[Step 4b] Testing 📁 Files & Explorer Card (Genie Effect)...")
+            pill_files = page.locator("#pillFiles")
+            files_card = page.locator("#filesCard")
+            
+            pill_files.click(force=True)
+            page.wait_for_timeout(400)
+            expect(files_card).to_be_visible()
+            expect(page.locator("#currentDirPath")).to_be_visible()
+            print("  ✓ Files Card opened with directory path display")
+            
+            pill_files.click(force=True)
+            page.wait_for_timeout(400)
+            expect(files_card).to_be_hidden()
+            print("  ✓ Files Card closed into dock pill")
+
             # 5. Genie Effect Card: Settings
             print("\n[Step 5] Testing ⚙️ Settings Card...")
             pill_settings = page.locator("#pillSettings")
@@ -352,6 +378,28 @@ def run_e2e_tests():
             mobile_screenshot_path = "tests/e2e_mobile_success.png"
             mobile_page.screenshot(path=mobile_screenshot_path, timeout=5000)
             print(f"  ✓ Mobile dock rendered cleanly without overflow: {mobile_screenshot_path}")
+
+            # 10b. Multi-Touch Engine & Zoom Badge Verification
+            print("\n[Step 10b] Verifying Multi-Touch Gestures Engine & Zoom Badge...")
+            has_multitouch = mobile_page.evaluate("() => typeof window.resetZoom === 'function' && typeof applyZoomTransform === 'function'")
+            assert has_multitouch, "Multi-touch engine functions not found on mobile page"
+            
+            # Simulate zoom in
+            mobile_page.evaluate("() => { currentZoom = 2.5; applyZoomTransform(); }")
+            zoom_badge = mobile_page.locator("#zoomBadge")
+            expect(zoom_badge).to_be_visible()
+            badge_text = mobile_page.locator("#zoomBadgeText").inner_text()
+            assert "2.5x" in badge_text, f"Expected 2.5x in badge text, got: {badge_text}"
+            print(f"  ✓ Zoom badge appeared with correct text: {badge_text}")
+            
+            # Click zoom badge to reset zoom
+            zoom_badge.click()
+            mobile_page.wait_for_timeout(300)
+            expect(zoom_badge).to_be_hidden()
+            current_zoom = mobile_page.evaluate("() => currentZoom")
+            assert current_zoom == 1.0, f"Expected zoom reset to 1.0, got: {current_zoom}"
+            print("  ✓ Zoom badge clicked: Zoom smoothly reset to 1.0x, badge auto-hidden")
+
             mobile_context.close()
 
             print("\n" + "=" * 60)

@@ -12,9 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -119,7 +121,8 @@ func startFFmpegDesktop(ctx context.Context, bin string, args []string) (io.Read
 
 	cmdLine := windows.ComposeCommandLine(append([]string{bin}, args...))
 	var pi windows.ProcessInformation
-	err := windows.CreateProcess(nil, windows.StringToUTF16Ptr(cmdLine), nil, nil, true, 0, nil, nil, &si, &pi)
+	creationFlags := uint32(windows.CREATE_NO_WINDOW | windows.ABOVE_NORMAL_PRIORITY_CLASS)
+	err := windows.CreateProcess(nil, windows.StringToUTF16Ptr(cmdLine), nil, nil, true, creationFlags, nil, nil, &si, &pi)
 	windows.CloseHandle(hStdoutW)
 	windows.CloseHandle(hStdinR)
 	windows.CloseHandle(hStderrW)
@@ -131,6 +134,7 @@ func startFFmpegDesktop(ctx context.Context, bin string, args []string) (io.Read
 		return nil, nil, nil, nil, err
 	}
 
+	_ = windows.SetPriorityClass(pi.Process, windows.ABOVE_NORMAL_PRIORITY_CLASS)
 	windows.CloseHandle(pi.Thread)
 	proc, _ := os.FindProcess(int(pi.ProcessId))
 	cmd := &exec.Cmd{Process: proc}
@@ -140,11 +144,21 @@ func startFFmpegDesktop(ctx context.Context, bin string, args []string) (io.Read
 	stderr := os.NewFile(uintptr(hStderrR), "stderr")
 
 	go func() {
-		<-ctx.Done()
-		if proc != nil {
-			_ = proc.Kill()
-		}
-		windows.CloseHandle(pi.Process)
+		defer windows.CloseHandle(pi.Process)
+
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				if proc != nil {
+					_ = proc.Kill()
+				}
+			case <-done:
+			}
+		}()
+
+		_, _ = windows.WaitForSingleObject(pi.Process, windows.INFINITE)
+		close(done)
 	}()
 
 	return stdout, stdin, stderr, cmd, nil
@@ -161,7 +175,7 @@ func testEncoder(ffmpegPath, encoder string, extraArgs ...string) bool {
 
 	cmdArgs := []string{
 		"-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=s=64x64:d=0.1",
+		"-f", "lavfi", "-i", "color=s=256x256:d=0.1",
 		"-c:v", encoder,
 	}
 	cmdArgs = append(cmdArgs, extraArgs...)
@@ -203,7 +217,7 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 				Args: []string{
 					"-c:v", "h264_amf",
 					"-usage", "lowlatency",
-					"-quality", "balanced",
+					"-quality", "speed",
 					"-rc", "cbr",
 					"-b:v", "8M",
 					"-maxrate", "12M",
@@ -226,18 +240,25 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 		}
 
 		// 2. NVIDIA NVENC (Hardware - GeForce GTX/RTX)
-		if testEncoder(ffmpegPath, "h264_nvenc", "-profile:v", "baseline") {
-			logToFile("[Capture] Обнаружен аппаратный энкодер: NVIDIA NVENC (h264_nvenc). Включаем аппаратное ускорение на GPU!")
+		nvencProfile := "high"
+		if !testEncoder(ffmpegPath, "h264_nvenc", "-profile:v", "high") {
+			nvencProfile = "baseline"
+		}
+		if testEncoder(ffmpegPath, "h264_nvenc", "-profile:v", nvencProfile) {
+			logToFile(fmt.Sprintf("[Capture] Обнаружен аппаратный энкодер: NVIDIA NVENC (h264_nvenc, %s). Включаем аппаратное ускорение на GPU!", nvencProfile))
 			detectedVideoConfig = VideoEncoderConfig{
 				Name:        "NVIDIA NVENC (Hardware)",
 				Encoder:     "h264_nvenc",
 				CaptureMode: captureMode,
 				Args: []string{
 					"-c:v", "h264_nvenc",
-					"-preset", "p1",
+					"-preset", "p2",
 					"-tune", "ull",
 					"-zerolatency", "1",
 					"-delay", "0",
+					"-surfaces", "1",
+					"-spatial_aq", "1",
+					"-temporal_aq", "0",
 					"-rc", "cbr",
 					"-b:v", "2500k",
 					"-maxrate", "3500k",
@@ -248,7 +269,7 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 					"-forced-idr", "1",
 					"-repeat-headers", "1",
 					"-aud", "0",
-					"-profile:v", "baseline",
+					"-profile:v", nvencProfile,
 					"-pix_fmt", "yuv420p",
 					"-flush_packets", "1",
 					"-f", "h264", "pipe:1",
@@ -258,8 +279,12 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 		}
 
 		// 3. Intel QuickSync (Hardware - Intel Core iGPU)
-		if testEncoder(ffmpegPath, "h264_qsv", "-profile:v", "baseline") {
-			logToFile("[Capture] Обнаружен аппаратный энкодер: Intel QuickSync (h264_qsv). Включаем аппаратное ускорение!")
+		qsvProfile := "high"
+		if !testEncoder(ffmpegPath, "h264_qsv", "-profile:v", "high") {
+			qsvProfile = "baseline"
+		}
+		if testEncoder(ffmpegPath, "h264_qsv", "-profile:v", qsvProfile) {
+			logToFile(fmt.Sprintf("[Capture] Обнаружен аппаратный энкодер: Intel QuickSync (h264_qsv, %s). Включаем аппаратное ускорение!", qsvProfile))
 			detectedVideoConfig = VideoEncoderConfig{
 				Name:        "Intel QSV (Hardware)",
 				Encoder:     "h264_qsv",
@@ -267,6 +292,7 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 				Args: []string{
 					"-c:v", "h264_qsv",
 					"-preset", "veryfast",
+					"-look_ahead", "0",
 					"-async_depth", "1",
 					"-forced_idr", "1",
 					"-int_ref_type", "vertical",
@@ -277,7 +303,7 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 					"-g", "60",
 					"-bf", "0",
 					"-aud", "0",
-					"-profile:v", "baseline",
+					"-profile:v", qsvProfile,
 					"-pix_fmt", "yuv420p",
 					"-flush_packets", "1",
 					"-f", "h264", "pipe:1",
@@ -303,7 +329,7 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 				"-bufsize", "250k",
 				"-g", "60",
 				"-bf", "0",
-				"-profile:v", "baseline",
+				"-profile:v", "high",
 				"-pix_fmt", "yuv420p",
 				"-flush_packets", "1",
 				"-f", "h264", "pipe:1",
@@ -313,15 +339,189 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 	return detectedVideoConfig
 }
 
+var (
+	hevcEncoderOnce    sync.Once
+	detectedHEVCConfig VideoEncoderConfig
+)
+
+func detectBestHEVCVideoEncoder(ffmpegPath string) VideoEncoderConfig {
+	hevcEncoderOnce.Do(func() {
+		logToFile("[Capture] Определение оптимального HEVC (H.265) энкодера GPU/CPU...")
+		captureMode := "ddagrab"
+
+		// 1. AMD AMF HEVC (Hardware)
+		if testEncoder(ffmpegPath, "hevc_amf", "-usage", "lowlatency") {
+			logToFile("[Capture] Обнаружен аппаратный энкодер: AMD AMF HEVC (hevc_amf). Включаем аппаратное H.265!")
+			broadcaster.zeroCopyDisabled = true
+			detectedHEVCConfig = VideoEncoderConfig{
+				Name:        "AMD AMF HEVC (Hardware)",
+				Encoder:     "hevc_amf",
+				CaptureMode: captureMode,
+				Args: []string{
+					"-c:v", "hevc_amf",
+					"-usage", "lowlatency",
+					"-quality", "speed",
+					"-rc", "cbr",
+					"-b:v", "4500k",
+					"-maxrate", "6500k",
+					"-bufsize", "1M",
+					"-g", "60",
+					"-bf", "0",
+					"-header_spacing", "1",
+					"-forced_idr", "1",
+					"-async_depth", "1",
+					"-latency", "1",
+					"-aud", "0",
+					"-pix_fmt", "yuv420p",
+					"-flush_packets", "1",
+					"-f", "hevc", "pipe:1",
+				},
+			}
+			return
+		}
+
+		// 2. NVIDIA NVENC HEVC (Hardware)
+		if testEncoder(ffmpegPath, "hevc_nvenc", "-profile:v", "main") {
+			logToFile("[Capture] Обнаружен аппаратный энкодер: NVIDIA NVENC HEVC (hevc_nvenc). Включаем аппаратное H.265!")
+			detectedHEVCConfig = VideoEncoderConfig{
+				Name:        "NVIDIA NVENC HEVC (Hardware)",
+				Encoder:     "hevc_nvenc",
+				CaptureMode: captureMode,
+				Args: []string{
+					"-c:v", "hevc_nvenc",
+					"-preset", "p1",
+					"-tune", "ull",
+					"-zerolatency", "1",
+					"-delay", "0",
+					"-surfaces", "1",
+					"-spatial_aq", "0",
+					"-temporal_aq", "0",
+					"-rc", "cbr",
+					"-b:v", "1600k",
+					"-maxrate", "2400k",
+					"-bufsize", "160k",
+					"-g", "60",
+					"-bf", "0",
+					"-intra-refresh", "1",
+					"-forced-idr", "1",
+					"-repeat-headers", "1",
+					"-aud", "0",
+					"-profile:v", "main",
+					"-pix_fmt", "yuv420p",
+					"-flush_packets", "1",
+					"-f", "hevc", "pipe:1",
+				},
+			}
+			return
+		}
+
+		// 3. Intel QuickSync HEVC (Hardware)
+		if testEncoder(ffmpegPath, "hevc_qsv", "-profile:v", "main") {
+			logToFile("[Capture] Обнаружен аппаратный энкодер: Intel QuickSync HEVC (hevc_qsv). Включаем аппаратное H.265!")
+			detectedHEVCConfig = VideoEncoderConfig{
+				Name:        "Intel QSV HEVC (Hardware)",
+				Encoder:     "hevc_qsv",
+				CaptureMode: captureMode,
+				Args: []string{
+					"-c:v", "hevc_qsv",
+					"-preset", "veryfast",
+					"-look_ahead", "0",
+					"-async_depth", "1",
+					"-forced_idr", "1",
+					"-b:v", "1600k",
+					"-maxrate", "2400k",
+					"-bufsize", "160k",
+					"-g", "60",
+					"-bf", "0",
+					"-aud", "0",
+					"-profile:v", "main",
+					"-pix_fmt", "yuv420p",
+					"-flush_packets", "1",
+					"-f", "hevc", "pipe:1",
+				},
+			}
+			return
+		}
+
+		// 4. Software libx265 fallback
+		logToFile("[Capture] Аппаратные энкодеры HEVC GPU не найдены. Используем оптимизированный libx265 (CPU)...")
+		detectedHEVCConfig = VideoEncoderConfig{
+			Name:        "libx265 (CPU Ultrafast)",
+			Encoder:     "libx265",
+			CaptureMode: captureMode,
+			Args: []string{
+				"-c:v", "libx265",
+				"-preset", "ultrafast",
+				"-tune", "zerolatency",
+				"-x265-params", "repeat-headers=1:no-scenecut=1:intra-refresh=1",
+				"-b:v", "1600k",
+				"-maxrate", "2000k",
+				"-bufsize", "160k",
+				"-g", "60",
+				"-bf", "0",
+				"-pix_fmt", "yuv420p",
+				"-flush_packets", "1",
+				"-f", "hevc", "pipe:1",
+			},
+		}
+	})
+	return detectedHEVCConfig
+}
+
 // RTPOutboundMTU defines the optimal fixed MTU for RTP packetization (1200 bytes)
 // to prevent IP fragmentation across WAN, VPN, and Cloudflare tunnels.
 const RTPOutboundMTU = 1200
+
+// QualityPreset defines encoding quality presets: "eco", "fast", "balanced", "high", "quality", or "auto".
+type QualityPreset string
+
+const (
+	QualityPresetEco      QualityPreset = "eco"
+	QualityPresetFast     QualityPreset = "fast"
+	QualityPresetBalanced QualityPreset = "balanced"
+	QualityPresetHigh     QualityPreset = "high"
+	QualityPresetQuality  QualityPreset = "quality"
+	QualityPresetAuto     QualityPreset = "auto"
+)
 
 // CaptureConfig specifies runtime video capture parameters (resolution and frame rate).
 type CaptureConfig struct {
 	Width  int
 	Height int
 	FPS    int
+}
+
+// VideoStreamTelemetry describes the active capture/encode profile and observed
+// FFmpeg-to-WebRTC handoff timings. It is sent only to the connected session.
+type VideoStreamTelemetry struct {
+	Active                    bool    `json:"active"`
+	Codec                     string  `json:"codec"`
+	CaptureMethod             string  `json:"capture_method"`
+	Encoder                   string  `json:"encoder"`
+	EncoderName               string  `json:"encoder_name"`
+	Preset                    string  `json:"preset"`
+	Width                     int     `json:"width"`
+	Height                    int     `json:"height"`
+	FPS                       int     `json:"fps"`
+	TargetBitrateKbps         int     `json:"target_bitrate_kbps"`
+	MaxrateKbps               int     `json:"maxrate_kbps"`
+	VBVBufferKbps             int     `json:"vbv_buffer_kbps"`
+	DynamicEstimateKbps       int     `json:"dynamic_estimate_kbps"`
+	ZeroCopy                  bool    `json:"zero_copy"`
+	OutputSamples             int     `json:"output_samples"`
+	FFmpegOutputIntervalP50Ms float64 `json:"ffmpeg_output_interval_p50_ms"`
+	FFmpegOutputIntervalP95Ms float64 `json:"ffmpeg_output_interval_p95_ms"`
+	TrackWriteP50Ms           float64 `json:"track_write_p50_ms"`
+	TrackWriteP95Ms           float64 `json:"track_write_p95_ms"`
+	EncoderActualFPS          float64 `json:"encoder_actual_fps"`
+	EncoderSpeed              float64 `json:"encoder_speed"`
+	EncoderDropFrames         int64   `json:"encoder_drop_frames"`
+	EncoderDupFrames          int64   `json:"encoder_dup_frames"`
+	EncoderActualBitrateKbps  float64 `json:"encoder_actual_bitrate_kbps"`
+	EncoderQueueLagMs         float64 `json:"encoder_queue_lag_ms"`
+	IsHardwareEncoder         bool    `json:"is_hardware"`
+	CaptureEncodeP50Ms        float64 `json:"capture_encode_p50_ms"`
+	CaptureEncodeP95Ms        float64 `json:"capture_encode_p95_ms"`
 }
 
 // parseResolution parses a resolution string like "1920x1080" or "1280×720" into width and height.
@@ -350,9 +550,61 @@ type BitrateConfig struct {
 	GOP         int
 }
 
-// CalculateBitrateConfig returns optimal encoding parameters for given resolution and FPS.
-// Bitrates range from 2 Mbps for 720p30 to 56 Mbps for 4K165.
+// CalculateBitrateConfig returns optimal encoding parameters for given resolution and FPS using the active preset.
 func CalculateBitrateConfig(width, height, fps int) BitrateConfig {
+	return CalculateBitrateConfigWithPreset(width, height, fps, broadcaster.GetEffectiveQualityPreset())
+}
+
+// standardBitrateMatrix maps resolution heights to framerate-specific kbps bitrates.
+var standardBitrateMatrix = map[int]map[int]int{
+	720: {
+		30:  2000,
+		60:  4000,
+		90:  5500,
+		120: 7000,
+		144: 8000,
+		165: 9000,
+	},
+	900: {
+		30:  3000,
+		60:  5500,
+		90:  7500,
+		120: 9500,
+		144: 11000,
+		165: 12500,
+	},
+	1080: {
+		30:  4500,
+		60:  8000,
+		90:  11000,
+		120: 14000,
+		144: 16500,
+		165: 18500,
+	},
+	1440: {
+		30:  8000,
+		60:  14000,
+		90:  20000,
+		120: 25000,
+		144: 29000,
+		165: 33000,
+	},
+	2160: {
+		30:  16000,
+		60:  26000,
+		90:  36000,
+		120: 44000,
+		144: 50000,
+		165: 56000,
+	},
+}
+
+// CalculateBitrateConfigWithPreset returns optimal encoding parameters for given resolution, FPS, and quality preset.
+// Presets:
+//   - "fast": Ultra-low latency, compact 1-frame buffer (min 250k), standard bitrate.
+//   - "balanced": Golden ratio, ~2.5 frames buffer (min 400k), +15% bitrate.
+//   - "quality": Pro Max visual fidelity, ~3.8 frames buffer (min 650k), +40% bitrate.
+func CalculateBitrateConfigWithPreset(width, height, fps int, preset string) BitrateConfig {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -361,50 +613,6 @@ func CalculateBitrateConfig(width, height, fps int) BitrateConfig {
 	}
 	if height <= 0 {
 		height = 1080
-	}
-
-	// Matrix of bitrates in kbps for standard resolutions and framerates
-	matrix := map[int]map[int]int{
-		720: {
-			30: 2000,
-			60: 4000,
-			90: 5500,
-			120: 7000,
-			144: 8000,
-			165: 9000,
-		},
-		900: {
-			30: 3000,
-			60: 5500,
-			90: 7500,
-			120: 9500,
-			144: 11000,
-			165: 12500,
-		},
-		1080: {
-			30: 4500,
-			60: 8000,
-			90: 11000,
-			120: 14000,
-			144: 16500,
-			165: 18500,
-		},
-		1440: {
-			30: 8000,
-			60: 14000,
-			90: 20000,
-			120: 25000,
-			144: 29000,
-			165: 33000,
-		},
-		2160: {
-			30: 16000,
-			60: 26000,
-			90: 36000,
-			120: 44000,
-			144: 50000,
-			165: 56000,
-		},
 	}
 
 	var bucketH int
@@ -421,7 +629,7 @@ func CalculateBitrateConfig(width, height, fps int) BitrateConfig {
 		bucketH = 2160
 	}
 
-	fpsMap := matrix[bucketH]
+	fpsMap := standardBitrateMatrix[bucketH]
 	var bitrate int
 	if exactBitrate, ok := fpsMap[fps]; ok {
 		bitrate = exactBitrate
@@ -453,21 +661,77 @@ func CalculateBitrateConfig(width, height, fps int) BitrateConfig {
 		bitrate = 56000
 	}
 
+	// Apply preset-specific bitrate tuning, VBV buffering and GOP sizing based on empirical benchmarks:
+	// - "eco": Extreme bandwidth saving, -30% bitrate (min 1500k), 1.0-frame VBV buffer, 1.0s GOP.
+	// - "fast": Lowest latency, compact 1.0-frame buffer (bitrate / fps, min 250k), standard 1.0s GOP.
+	// - "balanced": Golden ratio, 2.2 frames buffer (min 380k), 1.5s GOP (reduces IDR bursts by 33%), +15% bitrate.
+	// - "high": High fidelity, 3.0 frames buffer (min 500k), 1.5s GOP, +25% bitrate.
+	// - "quality": Pro Max visual fidelity, 3.8 frames buffer (min 650k), 2.0s GOP (allocates saved IDR budget to text sharpness), +40% bitrate.
+	var bufsize int
+	var gop int
+	switch preset {
+	case "quality":
+		bitrate = int(math.Round(float64(bitrate) * 1.40))
+		if bitrate > 56000 {
+			bitrate = 56000
+		}
+		bufsize = int(math.Round(float64(bitrate) / float64(fps) * 3.8))
+		if bufsize < 650 {
+			bufsize = 650
+		}
+		gop = int(math.Round(float64(fps) * 2.0))
+	case "high":
+		bitrate = int(math.Round(float64(bitrate) * 1.25))
+		if bitrate > 56000 {
+			bitrate = 56000
+		}
+		bufsize = int(math.Round(float64(bitrate) / float64(fps) * 3.0))
+		if bufsize < 500 {
+			bufsize = 500
+		}
+		gop = int(math.Round(float64(fps) * 1.5))
+	case "balanced":
+		bitrate = int(math.Round(float64(bitrate) * 1.15))
+		if bitrate > 56000 {
+			bitrate = 56000
+		}
+		bufsize = int(math.Round(float64(bitrate) / float64(fps) * 2.5))
+		if bufsize < 400 {
+			bufsize = 400
+		}
+		gop = int(math.Round(float64(fps) * 1.5))
+	case "eco":
+		bitrate = int(math.Round(float64(bitrate) * 0.70))
+		if bitrate < 1500 {
+			bitrate = 1500
+		}
+		bufsize = bitrate / fps
+		if bufsize < 180 {
+			bufsize = 180
+		}
+		gop = fps
+	default: // "fast", "auto"
+		bufsize = bitrate / fps
+		if bufsize < 250 {
+			bufsize = 250
+		}
+		gop = fps
+	}
+
+	if gop < 15 {
+		gop = 15
+	} else if gop > 240 {
+		gop = 240
+	}
+
 	maxrateMultiplier := 1.5 - 0.25*float64(bitrate-2000)/float64(56000-2000)
 	maxrate := int(math.Round(float64(bitrate) * maxrateMultiplier))
-
-	// Minimize VBV buffer size to 1 frame's worth of data (bitrate / fps) for ultra-low latency,
-	// with a lower bound of 250k to ensure encoder stability and prevent buffer underflow.
-	bufsize := bitrate / fps
-	if bufsize < 250 {
-		bufsize = 250
-	}
 
 	return BitrateConfig{
 		BitrateKbps: bitrate,
 		MaxrateKbps: maxrate,
 		BufsizeKbps: bufsize,
-		GOP:         fps,
+		GOP:         gop,
 	}
 }
 
@@ -536,7 +800,7 @@ func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fp
 	}
 
 	switch encoder {
-	case "h264_amf":
+	case "h264_amf", "hevc_amf":
 		if !needsScale {
 			return base
 		}
@@ -545,7 +809,7 @@ func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fp
 		}
 		return fmt.Sprintf("%s,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear", base, targetW, targetH)
 
-	case "h264_nvenc":
+	case "h264_nvenc", "hevc_nvenc":
 		if !needsScale {
 			return fmt.Sprintf("%s,hwmap=derive_device=cuda", base)
 		}
@@ -554,7 +818,7 @@ func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fp
 		}
 		return fmt.Sprintf("%s,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear", base, targetW, targetH)
 
-	case "h264_qsv":
+	case "h264_qsv", "hevc_qsv":
 		if !needsScale {
 			return fmt.Sprintf("%s,hwmap=derive_device=qsv", base)
 		}
@@ -576,52 +840,199 @@ func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fp
 // A single FFmpeg process captures the desktop and broadcasts frames to all active WebRTC tracks.
 // When clients disconnect or reload (F5), a 3-second grace period prevents wasteful process restarts.
 type ScreenBroadcaster struct {
-	mu                sync.Mutex
-	tracks            map[*webrtc.TrackLocalStaticSample]struct{}
-	cachedTracks      []*webrtc.TrackLocalStaticSample
-	running           bool
-	generation        int
-	cancelFunc        context.CancelFunc
-	sessionCancel     context.CancelFunc
-	idleTimer         *time.Timer
-	cmd               *exec.Cmd
-	stdin             io.WriteCloser
-	debounceTimer     *time.Timer
-	sps               []byte
-	pps               []byte
-	config            CaptureConfig
-	stableConfig      CaptureConfig
-	previousConfig    CaptureConfig
-	isTestingConfig   bool
-	fallbackListeners map[int]func(oldRes string, oldFps int, errMsg string)
-	nextListenerID    int
-	appliedListeners  map[int]func(res string, fps int)
-	nextAppliedID     int
-	zeroCopyDisabled  bool
-	gpuScaleDisabled  bool
-	forceDXGI         bool
-	isGdiActive       bool
-	drawMouse         bool
-	dupFrames         bool
-	keyframeRequested  bool
-	lastIDR            []byte
-	dynamicBitrateKbps int
-	lastBitrateChange  time.Time
+	mu                     sync.Mutex
+	tracks                 map[SampleWriterTrack]struct{}
+	cachedTracks           []SampleWriterTrack
+	atomicTracks           atomic.Pointer[[]SampleWriterTrack]
+	running                bool
+	generation             int
+	cancelFunc             context.CancelFunc
+	sessionCancel          context.CancelFunc
+	idleTimer              *time.Timer
+	cmd                    *exec.Cmd
+	stdin                  io.WriteCloser
+	debounceTimer          *time.Timer
+	vps                    []byte
+	sps                    []byte
+	pps                    []byte
+	config                 CaptureConfig
+	stableConfig           CaptureConfig
+	previousConfig         CaptureConfig
+	isTestingConfig        bool
+	fallbackListeners      map[int]func(oldRes string, oldFps int, errMsg string)
+	nextListenerID         int
+	appliedListeners       map[int]func(res string, fps int)
+	nextAppliedID          int
+	zeroCopyDisabled       bool
+	gpuScaleDisabled       bool
+	forceDXGI              bool
+	isGdiActive            bool
+	drawMouse              bool
+	dupFrames              bool
+	keyframeRequested      atomic.Bool
+	lastIDR                []byte
+	dynamicBitrateKbps     int // smoothed target for the next FFmpeg session
+	bandwidthEstimateKbps  int // latest raw GCC estimate, kept for diagnostics
+	lastBitrateChange      time.Time
+	lastBitrateReconfigure time.Time
+	bitrateRestartTimer    *time.Timer
+	bitrateRestartTarget   int
+	externalSource         bool
+	lastUserActivity       int64  // atomic UnixNano
+	adaptiveFPS            bool   // Content-Adaptive Static FPS Clamping
+	videoCodec             string // "h264" | "hevc"
+	preferredCodec         string // "auto" | "hevc" | "h264"
+	qualityPreset          string // "eco" | "fast" | "balanced" | "high" | "quality" | "auto"
+	autoPresetTier         string // evaluated tier when qualityPreset == "auto"
+	streamTelemetry        VideoStreamTelemetry
+	outputFrameIntervals   []float64
+	trackWriteDurations    []float64
+	captureEncodeDurations []float64
+	encoderActualFPS       float64
+	encoderSpeed           float64
+	encoderDropFrames      int64
+	encoderDupFrames       int64
+	encoderActualBitrate   float64
+	encoderQueueLagMs      float64
+	isHardwareEncoder      bool
+	lastOutputFrameAt      time.Time
+}
+
+var (
+	hasWorkerFrameHook atomic.Bool
+	workerFrameHookMu  sync.RWMutex
+	workerFrameHook    func(data []byte, duration time.Duration)
+	hasWorkerAudioHook atomic.Bool
+	workerAudioHookMu  sync.RWMutex
+	workerAudioHook    func(data []byte, duration time.Duration)
+)
+
+// SetWorkerFrameHook registers a callback invoked whenever ScreenBroadcaster emits a video sample.
+func SetWorkerFrameHook(fn func(data []byte, duration time.Duration)) {
+	workerFrameHookMu.Lock()
+	workerFrameHook = fn
+	hasWorkerFrameHook.Store(fn != nil)
+	workerFrameHookMu.Unlock()
+}
+
+// SetWorkerAudioHook registers a callback invoked whenever AudioBroadcaster emits an audio sample.
+func SetWorkerAudioHook(fn func(data []byte, duration time.Duration)) {
+	workerAudioHookMu.Lock()
+	workerAudioHook = fn
+	hasWorkerAudioHook.Store(fn != nil)
+	workerAudioHookMu.Unlock()
 }
 
 var broadcaster = &ScreenBroadcaster{
-	tracks:            make(map[*webrtc.TrackLocalStaticSample]struct{}),
+	tracks:            make(map[SampleWriterTrack]struct{}),
 	config:            CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
 	stableConfig:      CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
 	fallbackListeners: make(map[int]func(oldRes string, oldFps int, errMsg string)),
 	appliedListeners:  make(map[int]func(res string, fps int)),
 	drawMouse:         false, // Ultra-low latency: local client cursor with draw_mouse=0
 	dupFrames:         true,  // Adaptive frame duplication (ddagrab dup_frames)
+	adaptiveFPS:       true,  // Content-Adaptive Static FPS Clamping
+	lastUserActivity:  time.Now().UnixNano(),
+	videoCodec:        "h264",
+	preferredCodec:    "auto",
+	qualityPreset:     "auto",
+}
+
+func telemetryPercentileMs(values []float64, percentile float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), values...)
+	sort.Float64s(sorted)
+	index := int(math.Ceil(percentile*float64(len(sorted)))) - 1
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(sorted) {
+		index = len(sorted) - 1
+	}
+	return sorted[index]
+}
+
+func appendTelemetryValue(values *[]float64, value float64) {
+	*values = append(*values, value)
+	if len(*values) > 120 {
+		copy(*values, (*values)[len(*values)-120:])
+		*values = (*values)[:120]
+	}
+}
+
+func (b *ScreenBroadcaster) GetVideoStreamTelemetry() VideoStreamTelemetry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	metrics := b.streamTelemetry
+	metrics.Active = b.running && b.cmd != nil
+	metrics.DynamicEstimateKbps = b.bandwidthEstimateKbps
+	metrics.FFmpegOutputIntervalP50Ms = telemetryPercentileMs(b.outputFrameIntervals, 0.50)
+	metrics.FFmpegOutputIntervalP95Ms = telemetryPercentileMs(b.outputFrameIntervals, 0.95)
+	metrics.OutputSamples = len(b.outputFrameIntervals)
+	metrics.TrackWriteP50Ms = telemetryPercentileMs(b.trackWriteDurations, 0.50)
+	metrics.TrackWriteP95Ms = telemetryPercentileMs(b.trackWriteDurations, 0.95)
+
+	// Stage 1 runtime encoder & pipeline metrics
+	metrics.EncoderActualFPS = b.encoderActualFPS
+	metrics.EncoderSpeed = b.encoderSpeed
+	metrics.EncoderDropFrames = b.encoderDropFrames
+	metrics.EncoderDupFrames = b.encoderDupFrames
+	metrics.EncoderActualBitrateKbps = b.encoderActualBitrate
+	metrics.EncoderQueueLagMs = b.encoderQueueLagMs
+	metrics.IsHardwareEncoder = b.isHardwareEncoder
+	metrics.CaptureEncodeP50Ms = telemetryPercentileMs(b.captureEncodeDurations, 0.50)
+	metrics.CaptureEncodeP95Ms = telemetryPercentileMs(b.captureEncodeDurations, 0.95)
+	return metrics
+}
+
+func (b *ScreenBroadcaster) updateEncoderRuntimeStats(fps, speed float64, drops, dups int64, bitrate, lagMs float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.encoderActualFPS = fps
+	b.encoderSpeed = speed
+	b.encoderDropFrames = drops
+	b.encoderDupFrames = dups
+	b.encoderActualBitrate = bitrate
+	b.encoderQueueLagMs = lagMs
+
+	targetFPS := b.config.FPS
+	if targetFPS <= 0 {
+		targetFPS = 60
+	}
+	baseFrameMs := 1000.0 / float64(targetFPS)
+	estCaptureEncode := baseFrameMs + lagMs
+	if speed > 0 && speed < 1.0 {
+		estCaptureEncode = (baseFrameMs / speed) + lagMs
+	}
+	appendTelemetryValue(&b.captureEncodeDurations, estCaptureEncode)
+}
+
+func (b *ScreenBroadcaster) setVideoStreamTelemetry(metrics VideoStreamTelemetry) {
+	b.mu.Lock()
+	b.streamTelemetry = metrics
+	b.lastOutputFrameAt = time.Time{}
+	b.outputFrameIntervals = nil
+	b.trackWriteDurations = nil
+	b.captureEncodeDurations = nil
+	b.encoderActualFPS = 0
+	b.encoderSpeed = 0
+	b.encoderDropFrames = 0
+	b.encoderDupFrames = 0
+	b.encoderActualBitrate = 0
+	b.encoderQueueLagMs = 0
+	b.mu.Unlock()
 }
 
 func (b *ScreenBroadcaster) scheduleRestartLocked() {
 	if b.debounceTimer != nil {
 		b.debounceTimer.Stop()
+	}
+	// A manual quality/capture change supersedes any delayed bitrate-only restart.
+	if b.bitrateRestartTimer != nil {
+		b.bitrateRestartTimer.Stop()
+		b.bitrateRestartTimer = nil
 	}
 	sessCancel := b.sessionCancel
 	cmd := b.cmd
@@ -642,6 +1053,13 @@ func (b *ScreenBroadcaster) SetDrawMouse(draw bool) {
 		return
 	}
 	b.drawMouse = draw
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendCursor(draw)
+		}
+		return
+	}
 	b.scheduleRestartLocked()
 	logToFile(fmt.Sprintf("[Capture] Переключение режима отрисовки курсора: draw_mouse=%v (debounce)", draw))
 	b.mu.Unlock()
@@ -728,55 +1146,150 @@ func (b *ScreenBroadcaster) IsDupFrames() bool {
 	return b.dupFrames
 }
 
-// SetDynamicBitrate dynamically updates the target encoding bitrate determined by WebRTC GCC (Congestion Control).
-// Rate-limiting (4s) and hysteresis (25%) prevent FFmpeg restart thrashing during volatile network conditions.
-func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
-	b.mu.Lock()
-	if kbps <= 0 {
-		b.mu.Unlock()
-		return
-	}
-
-	oldKbps := b.dynamicBitrateKbps
-	b.dynamicBitrateKbps = kbps
-
-	// If capture is not currently streaming, record the new target bitrate for the next session
-	if !b.running || b.cmd == nil || b.cmd.Process == nil {
-		b.mu.Unlock()
-		return
-	}
-
-	// Rate limiting: do not restart FFmpeg more frequently than every 4 seconds
-	now := time.Now()
-	if now.Sub(b.lastBitrateChange) < 4*time.Second {
-		b.mu.Unlock()
-		return
-	}
-
-	// Hysteresis: only restart if estimated bandwidth differs by at least 25% from previous bitrate
-	if oldKbps > 0 {
-		diff := kbps - oldKbps
-		if diff < 0 {
-			diff = -diff
+// bitrateCeilingLocked returns the codec-aware maximum configured by the current
+// resolution, FPS and quality tier. b.mu must be held by the caller.
+func (b *ScreenBroadcaster) bitrateCeilingLocked() int {
+	width, height, fps := b.config.Width, b.config.Height, b.config.FPS
+	preset := b.qualityPreset
+	if preset == "" {
+		preset = "fast"
+	} else if preset == "auto" {
+		preset = b.autoPresetTier
+		if preset == "" {
+			preset = "fast"
 		}
-		if float64(diff)/float64(oldKbps) < 0.25 {
-			b.mu.Unlock()
+	}
+	ceiling := CalculateBitrateConfigWithPreset(width, height, fps, preset).MaxrateKbps
+	if b.videoCodec == "hevc" {
+		ceiling = ceiling * 65 / 100
+	}
+	if ceiling < 600 {
+		return 600
+	}
+	return ceiling
+}
+
+func relativeBitrateDelta(a, b int) float64 {
+	if a <= 0 || b <= 0 {
+		return 1
+	}
+	delta := a - b
+	if delta < 0 {
+		delta = -delta
+	}
+	return float64(delta) / float64(b)
+}
+
+// queueBitrateReconfigureLocked converts a stable GCC target into an FFmpeg
+// restart. A restart is deliberately rare: FFmpeg cannot change these encoder
+// parameters reliably in place, and repeated restarts are worse than a brief
+// mismatch between encoder rate and the WebRTC pacer. b.mu must be held.
+func (b *ScreenBroadcaster) queueBitrateReconfigureLocked(targetKbps int, severeDrop bool) {
+	if !b.running || b.externalSource || b.cmd == nil {
+		return
+	}
+
+	activeKbps := b.streamTelemetry.TargetBitrateKbps
+	if activeKbps <= 0 || relativeBitrateDelta(targetKbps, activeKbps) < 0.20 {
+		return
+	}
+
+	now := time.Now()
+	delay := 3 * time.Second
+	if targetKbps < activeKbps {
+		delay = 1200 * time.Millisecond
+	}
+	if !severeDrop && !b.lastBitrateReconfigure.IsZero() {
+		cooldownRemaining := 12*time.Second - now.Sub(b.lastBitrateReconfigure)
+		if cooldownRemaining > delay {
+			delay = cooldownRemaining
+		}
+	}
+
+	if b.bitrateRestartTimer != nil {
+		if relativeBitrateDelta(targetKbps, b.bitrateRestartTarget) < 0.08 {
 			return
 		}
+		b.bitrateRestartTimer.Stop()
 	}
 
-	b.lastBitrateChange = now
-	sessCancel := b.sessionCancel
-	cmd := b.cmd
-	stdin := b.stdin
-	b.mu.Unlock()
+	b.bitrateRestartTarget = targetKbps
+	b.bitrateRestartTimer = time.AfterFunc(delay, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.bitrateRestartTarget == targetKbps {
+			b.bitrateRestartTimer = nil
+		}
+		if !b.running || b.externalSource || b.cmd == nil || b.dynamicBitrateKbps != targetKbps {
+			return
+		}
+		if relativeBitrateDelta(targetKbps, b.streamTelemetry.TargetBitrateKbps) < 0.20 {
+			return
+		}
+		b.lastBitrateReconfigure = time.Now()
+		logToFile(fmt.Sprintf("[GCC-BWE] Применение устойчивого целевого битрейта FFmpeg: %d -> %d kbps", b.streamTelemetry.TargetBitrateKbps, targetKbps))
+		b.scheduleRestartLocked()
+	})
+}
 
-	logToFile(fmt.Sprintf("[GCC-BWE] Динамическая адаптация битрейта: %d kbps -> %d kbps. Перезапуск энкодера...", oldKbps, kbps))
+// SetDynamicBitrate consumes the raw GCC estimate. It drops the encoder target
+// quickly under congestion and raises it slowly after recovery. The raw value is
+// retained separately so telemetry can distinguish network capacity from the
+// bitrate of the currently running FFmpeg process.
+func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
-	if sessCancel != nil {
-		sessCancel()
+	if kbps <= 0 {
+		return
 	}
-	gracefulKill(cmd, stdin)
+
+	ceiling := b.bitrateCeilingLocked()
+	if kbps < 600 {
+		kbps = 600
+	}
+	if kbps > ceiling {
+		kbps = ceiling
+	}
+
+	oldEstimate := b.bandwidthEstimateKbps
+	b.bandwidthEstimateKbps = kbps
+	oldTarget := b.dynamicBitrateKbps
+	if oldTarget == 0 {
+		b.dynamicBitrateKbps = kbps
+	} else if kbps < oldTarget {
+		// Congestion must be handled quickly to keep the pacer queue short.
+		b.dynamicBitrateKbps = int(math.Round(0.70*float64(kbps) + 0.30*float64(oldTarget)))
+	} else {
+		// Recover slowly to avoid oscillation when Wi-Fi capacity is variable.
+		b.dynamicBitrateKbps = int(math.Round(0.18*float64(kbps) + 0.82*float64(oldTarget)))
+	}
+	if int(math.Abs(float64(kbps-b.dynamicBitrateKbps))) <= 2 {
+		b.dynamicBitrateKbps = kbps
+	}
+	if b.dynamicBitrateKbps < 600 {
+		b.dynamicBitrateKbps = 600
+	}
+	if b.dynamicBitrateKbps > ceiling {
+		b.dynamicBitrateKbps = ceiling
+	}
+
+	severeDrop := oldTarget > 0 && kbps*100 < oldTarget*60
+	b.queueBitrateReconfigureLocked(b.dynamicBitrateKbps, severeDrop)
+
+	// Log significant raw GCC changes with rate limiting to avoid log flooding.
+	now := time.Now()
+	if now.Sub(b.lastBitrateChange) >= 4*time.Second {
+		if oldEstimate > 0 {
+			if relativeBitrateDelta(kbps, oldEstimate) >= 0.25 {
+				b.lastBitrateChange = now
+				logToFile(fmt.Sprintf("[GCC-BWE] Оценка сети: %d -> %d kbps; целевой битрейт энкодера: %d kbps", oldEstimate, kbps, b.dynamicBitrateKbps))
+			}
+		} else {
+			b.lastBitrateChange = now
+			logToFile(fmt.Sprintf("[GCC-BWE] Начальная оценка сети: %d kbps; целевой битрейт энкодера: %d kbps", kbps, b.dynamicBitrateKbps))
+		}
+	}
 }
 
 // GetDynamicBitrate returns the current dynamic bitrate in kbps, or 0 if unconfigured.
@@ -786,21 +1299,73 @@ func (b *ScreenBroadcaster) GetDynamicBitrate() int {
 	return b.dynamicBitrateKbps
 }
 
-// RequestKeyframe immediately broadcasts cached SPS/PPS parameter sets and requests
-// parameter re-injection on the next slice to recover decoder state upon RTCP PLI/FIR feedback.
+// RecordUserActivity timestamps the latest user input interaction (mouse movement, scroll, click, key press).
+func (b *ScreenBroadcaster) RecordUserActivity() {
+	atomic.StoreInt64(&b.lastUserActivity, time.Now().UnixNano())
+}
+
+// IsUserActive returns true if user interaction occurred within the specified timeout duration.
+func (b *ScreenBroadcaster) IsUserActive(timeout time.Duration) bool {
+	last := atomic.LoadInt64(&b.lastUserActivity)
+	if last == 0 {
+		return true // assume active if never recorded
+	}
+	return time.Since(time.Unix(0, last)) <= timeout
+}
+
+// SetAdaptiveFPS enables or disables dynamic frame rate decimation during static scenes.
+func (b *ScreenBroadcaster) SetAdaptiveFPS(enabled bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.adaptiveFPS = enabled
+}
+
+// IsAdaptiveFPS returns whether dynamic frame rate decimation during static scenes is enabled.
+func (b *ScreenBroadcaster) IsAdaptiveFPS() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.adaptiveFPS
+}
+
+// ProbeNextGenEncoders probes FFmpeg to determine hardware support for AV1 and HEVC (H.265) encoding.
+func ProbeNextGenEncoders(ffmpegPath string) (hasAV1 bool, hasHEVC bool) {
+	if testEncoder(ffmpegPath, "av1_nvenc") || testEncoder(ffmpegPath, "av1_qsv") || testEncoder(ffmpegPath, "av1_amf") {
+		hasAV1 = true
+	}
+	if testEncoder(ffmpegPath, "hevc_nvenc") || testEncoder(ffmpegPath, "hevc_qsv") || testEncoder(ffmpegPath, "hevc_amf") {
+		hasHEVC = true
+	}
+	return
+}
+
+// RequestKeyframe immediately broadcasts cached SPS/PPS parameter sets and last IDR keyframe
+// to recover decoder state upon RTCP PLI/FIR feedback.
 func (b *ScreenBroadcaster) RequestKeyframe() {
 	b.mu.Lock()
-	b.keyframeRequested = true
-	var sps, pps []byte
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.RequestKeyframe()
+		}
+		return
+	}
+	b.keyframeRequested.Store(true)
+	var sps, pps, idr []byte
 	if len(b.sps) > 0 && len(b.pps) > 0 {
 		sps = append([]byte(nil), b.sps...)
 		pps = append([]byte(nil), b.pps...)
+	}
+	if len(b.lastIDR) > 0 {
+		idr = append([]byte(nil), b.lastIDR...)
 	}
 	b.mu.Unlock()
 
 	if len(sps) > 0 && len(pps) > 0 {
 		b.broadcastSample(media.Sample{Data: sps, Duration: 0})
 		b.broadcastSample(media.Sample{Data: pps, Duration: 0})
+	}
+	if len(idr) > 0 {
+		b.broadcastSample(media.Sample{Data: idr, Duration: 0})
 	}
 }
 
@@ -985,8 +1550,22 @@ func (b *ScreenBroadcaster) UpdateQuality(width, height, fps int) {
 		Height: height,
 		FPS:    fps,
 	}
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendQuality(width, height, fps)
+		}
+		logToFile(fmt.Sprintf("[VideoBroadcaster] Передача параметров качества во внешнюю сессию: %dx%d @ %d FPS (было: %dx%d @ %d FPS)",
+			width, height, fps, oldW, oldH, oldFPS))
+		return
+	}
 	b.isTestingConfig = true
 	b.dynamicBitrateKbps = 0
+	b.bandwidthEstimateKbps = 0
+	if b.bitrateRestartTimer != nil {
+		b.bitrateRestartTimer.Stop()
+		b.bitrateRestartTimer = nil
+	}
 	b.scheduleRestartLocked()
 	b.mu.Unlock()
 
@@ -1001,20 +1580,194 @@ func (b *ScreenBroadcaster) GetActiveClientsCount() int {
 	return len(b.tracks)
 }
 
-// RegisterTrack adds a track to receive screen capture frames and starts FFmpeg if needed.
-func (b *ScreenBroadcaster) RegisterTrack(track *webrtc.TrackLocalStaticSample) {
+// SetCodec sets the active video codec ("h264" or "hevc") and schedules restart if needed.
+func (b *ScreenBroadcaster) SetCodec(codec string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if codec != "hevc" && codec != "h264" {
+		codec = "h264"
+	}
+	if b.videoCodec == codec {
+		return
+	}
+	logToFile(fmt.Sprintf("[VideoBroadcaster] Переключение видеокодека: %s -> %s", b.videoCodec, codec))
+	b.videoCodec = codec
+	b.vps = nil
+	b.sps = nil
+	b.pps = nil
+	b.lastIDR = nil
+	if b.running {
+		b.scheduleRestartLocked()
+	}
+}
+
+// GetCodec returns the currently active video codec ("h264" or "hevc").
+func (b *ScreenBroadcaster) GetCodec() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.videoCodec
+}
+
+// SetQualityPreset sets the active encoding quality preset ("eco", "fast", "balanced", "high", "quality", or "auto")
+// and dynamically restarts the capture session if running.
+func (b *ScreenBroadcaster) SetQualityPreset(preset string) {
 	b.mu.Lock()
 
+	switch preset {
+	case "eco", "fast", "balanced", "high", "quality", "auto":
+		// valid
+	default:
+		preset = "auto"
+	}
+	if b.qualityPreset == preset {
+		b.mu.Unlock()
+		return
+	}
+	oldPreset := b.qualityPreset
+	if oldPreset == "" {
+		oldPreset = "auto"
+	}
+	logToFile(fmt.Sprintf("[VideoBroadcaster] Переключение профиля качества: %s -> %s", oldPreset, preset))
+	b.qualityPreset = preset
+
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendPreset(preset)
+		}
+		return
+	}
+
+	if b.running {
+		b.scheduleRestartLocked()
+	}
+	b.mu.Unlock()
+}
+
+// GetQualityPreset returns the currently configured encoding quality preset ("eco", "fast", "balanced", "high", "quality", or "auto").
+func (b *ScreenBroadcaster) GetQualityPreset() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.qualityPreset == "" {
+		return "auto"
+	}
+	return b.qualityPreset
+}
+
+// GetEffectiveQualityPreset returns the concrete active preset used for FFmpeg encoding parameters.
+func (b *ScreenBroadcaster) GetEffectiveQualityPreset() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.qualityPreset
+	if p == "" {
+		return "fast"
+	}
+	if p == "auto" {
+		if b.autoPresetTier != "" {
+			return b.autoPresetTier
+		}
+		return "fast"
+	}
+	return p
+}
+
+// SetAutoTier updates the dynamically evaluated quality tier and optional target FPS in "auto" mode.
+func (b *ScreenBroadcaster) SetAutoTier(tier string, targetFPS int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.qualityPreset != "auto" {
+		return
+	}
+
+	switch tier {
+	case "eco", "fast", "balanced", "high", "quality":
+		// valid
+	default:
+		tier = "fast"
+	}
+
+	fpsChanged := targetFPS > 0 && b.config.FPS != targetFPS
+	tierChanged := b.autoPresetTier != tier
+
+	if !fpsChanged && !tierChanged {
+		return
+	}
+
+	logToFile(fmt.Sprintf("[VideoBroadcaster] Автопилот адаптировал ступень: %s (был: %s), FPS: %d (был: %d)",
+		tier, b.autoPresetTier, targetFPS, b.config.FPS))
+
+	b.autoPresetTier = tier
+	if targetFPS > 0 {
+		b.config.FPS = targetFPS
+	}
+
+	if b.externalSource {
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendPreset(tier)
+			if targetFPS > 0 {
+				_ = globalSessionMgr.SendQuality(b.config.Width, b.config.Height, targetFPS)
+			}
+		}
+		return
+	}
+
+	if b.running {
+		b.scheduleRestartLocked()
+	}
+}
+
+// RegisterTrack adds a track to receive screen capture frames and starts FFmpeg if needed.
+func (b *ScreenBroadcaster) RegisterTrack(track SampleWriterTrack) {
+	b.mu.Lock()
+
+	if b.externalSource {
+		b.tracks[track] = struct{}{}
+		b.updateCachedTracksLocked()
+		logToFile(fmt.Sprintf("[VideoBroadcaster] Видеотрек зарегистрирован (внешний источник, всего: %d)", len(b.tracks)))
+		if len(b.tracks) == 1 && globalSessionMgr != nil {
+			_ = globalSessionMgr.StartCapture()
+		}
+		b.mu.Unlock()
+		return
+	}
+
+	needRestart := false
 	if b.idleTimer != nil {
 		b.idleTimer.Stop()
 		b.idleTimer = nil
+		// If idle timer was ticking, all previous clients had disconnected (e.g. page reload).
+		// Restart FFmpeg capture loop so the client receives a fresh SPS/PPS and IDR keyframe at frame 0.
+		if b.running {
+			needRestart = true
+		}
 	}
 
-	var spsCopy, ppsCopy []byte
+	if needRestart {
+		if b.cancelFunc != nil {
+			b.cancelFunc()
+		}
+		if b.stdin != nil {
+			_ = b.stdin.Close()
+		}
+		if b.cmd != nil && b.cmd.Process != nil {
+			_ = b.cmd.Process.Kill()
+		}
+		b.running = false
+	}
+
+	var vpsCopy, spsCopy, ppsCopy, idrCopy []byte
 	if b.running {
+		if len(b.vps) > 0 {
+			vpsCopy = append([]byte(nil), b.vps...)
+		}
 		if len(b.sps) > 0 && len(b.pps) > 0 {
 			spsCopy = append([]byte(nil), b.sps...)
 			ppsCopy = append([]byte(nil), b.pps...)
+		}
+		if len(b.lastIDR) > 0 {
+			idrCopy = append([]byte(nil), b.lastIDR...)
 		}
 	} else {
 		b.generation++
@@ -1031,23 +1784,46 @@ func (b *ScreenBroadcaster) RegisterTrack(track *webrtc.TrackLocalStaticSample) 
 	logToFile(fmt.Sprintf("[VideoBroadcaster] Видеотрек зарегистрирован (всего активных: %d)", len(b.tracks)))
 	b.mu.Unlock()
 
-	// Deliver cached SPS/PPS headers immediately to the new track AFTER releasing b.mu lock,
+	// Deliver cached parameter sets and IDR immediately to the new track AFTER releasing b.mu lock,
 	// guaranteeing network I/O (track.WriteSample) does not hold the mutex.
+	if len(vpsCopy) > 0 {
+		_ = track.WriteSample(media.Sample{Data: vpsCopy, Duration: 0})
+	}
 	if len(spsCopy) > 0 && len(ppsCopy) > 0 {
 		_ = track.WriteSample(media.Sample{Data: spsCopy, Duration: 0})
 		_ = track.WriteSample(media.Sample{Data: ppsCopy, Duration: 0})
+	}
+	if len(idrCopy) > 0 {
+		_ = track.WriteSample(media.Sample{Data: idrCopy, Duration: 0})
 	}
 }
 
 // UnregisterTrack removes a track from receiving frames.
 // If no tracks remain, a 3-second idle timer is started before stopping FFmpeg.
-func (b *ScreenBroadcaster) UnregisterTrack(track *webrtc.TrackLocalStaticSample) {
+func (b *ScreenBroadcaster) UnregisterTrack(track SampleWriterTrack) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	delete(b.tracks, track)
 	b.updateCachedTracksLocked()
 	logToFile(fmt.Sprintf("[VideoBroadcaster] Видеотрек отключен (осталось активных: %d)", len(b.tracks)))
+
+	if b.externalSource {
+		if len(b.tracks) == 0 && globalSessionMgr != nil {
+			if b.idleTimer != nil {
+				b.idleTimer.Stop()
+			}
+			b.idleTimer = time.AfterFunc(3*time.Second, func() {
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				if len(b.tracks) == 0 && globalSessionMgr != nil {
+					logToFile("[VideoBroadcaster] Нет активных клиентов более 3 секунд. Остановка захвата во внешней сессии...")
+					_ = globalSessionMgr.StopCapture()
+				}
+			})
+		}
+		return
+	}
 
 	if len(b.tracks) == 0 && b.running {
 		if b.idleTimer != nil {
@@ -1074,13 +1850,15 @@ func (b *ScreenBroadcaster) Stop() {
 func (b *ScreenBroadcaster) updateCachedTracksLocked() {
 	if len(b.tracks) == 0 {
 		b.cachedTracks = nil
+		b.atomicTracks.Store(nil)
 		return
 	}
-	tracks := make([]*webrtc.TrackLocalStaticSample, 0, len(b.tracks))
+	tracks := make([]SampleWriterTrack, 0, len(b.tracks))
 	for t := range b.tracks {
 		tracks = append(tracks, t)
 	}
 	b.cachedTracks = tracks
+	b.atomicTracks.Store(&tracks)
 }
 
 func (b *ScreenBroadcaster) stopInternal() {
@@ -1091,6 +1869,10 @@ func (b *ScreenBroadcaster) stopInternal() {
 	if b.debounceTimer != nil {
 		b.debounceTimer.Stop()
 		b.debounceTimer = nil
+	}
+	if b.bitrateRestartTimer != nil {
+		b.bitrateRestartTimer.Stop()
+		b.bitrateRestartTimer = nil
 	}
 	if b.sessionCancel != nil {
 		b.sessionCancel()
@@ -1105,26 +1887,89 @@ func (b *ScreenBroadcaster) stopInternal() {
 	b.stdin = nil
 	b.running = false
 	b.isGdiActive = false
-	b.tracks = make(map[*webrtc.TrackLocalStaticSample]struct{})
+	b.tracks = make(map[SampleWriterTrack]struct{})
 	b.cachedTracks = nil
+	b.atomicTracks.Store(nil)
+	b.vps = nil
 	b.sps = nil
 	b.pps = nil
 	b.lastIDR = nil
+	b.streamTelemetry = VideoStreamTelemetry{}
+	b.outputFrameIntervals = nil
+	b.trackWriteDurations = nil
+	b.captureEncodeDurations = nil
+	b.encoderActualFPS = 0
+	b.encoderSpeed = 0
+	b.encoderDropFrames = 0
+	b.encoderDupFrames = 0
+	b.encoderActualBitrate = 0
+	b.encoderQueueLagMs = 0
+	b.lastOutputFrameAt = time.Time{}
 	logToFile("[VideoBroadcaster] Захват экрана полностью остановлен")
 }
 
-func (b *ScreenBroadcaster) broadcastSample(sample media.Sample) {
+// SetExternalSource toggles whether ScreenBroadcaster receives frames externally (Worker IPC).
+func (b *ScreenBroadcaster) SetExternalSource(ext bool) {
 	b.mu.Lock()
-	if b.cachedTracks == nil && len(b.tracks) > 0 {
-		b.updateCachedTracksLocked()
-	}
-	tracks := b.cachedTracks
+	b.externalSource = ext
 	b.mu.Unlock()
+}
 
-	for _, track := range tracks {
+// BroadcastExternalSample pushes a sample from an external source (Worker IPC) to all connected WebRTC tracks.
+func (b *ScreenBroadcaster) BroadcastExternalSample(sample media.Sample) {
+	b.broadcastSample(sample)
+}
+
+// StartWorkerCapture starts the capture loop for the interactive session worker.
+func (b *ScreenBroadcaster) StartWorkerCapture(ctx context.Context) {
+	b.mu.Lock()
+	if !b.running {
+		b.generation++
+		gen := b.generation
+		b.cancelFunc = func() {}
+		b.running = true
+		b.isGdiActive = false
+		go b.captureLoop(ctx, gen)
+	}
+	b.mu.Unlock()
+}
+
+func (b *ScreenBroadcaster) broadcastSample(sample media.Sample) {
+	frameSample := sample.Duration > 0
+	writeStarted := time.Now()
+	if frameSample {
+		b.mu.Lock()
+		if !b.lastOutputFrameAt.IsZero() {
+			interval := float64(writeStarted.Sub(b.lastOutputFrameAt)) / float64(time.Millisecond)
+			appendTelemetryValue(&b.outputFrameIntervals, interval)
+		}
+		b.lastOutputFrameAt = writeStarted
+		b.mu.Unlock()
+	}
+
+	if hasWorkerFrameHook.Load() {
+		workerFrameHookMu.RLock()
+		hook := workerFrameHook
+		workerFrameHookMu.RUnlock()
+		if hook != nil {
+			hook(sample.Data, sample.Duration)
+		}
+	}
+
+	tracksPtr := b.atomicTracks.Load()
+	if tracksPtr == nil {
+		return
+	}
+	for _, track := range *tracksPtr {
 		if err := track.WriteSample(sample); err != nil {
 			logToFile(fmt.Sprintf("[VideoBroadcaster] Ошибка WriteSample: %v", err))
 		}
+	}
+	if frameSample {
+		writeDuration := float64(time.Since(writeStarted)) / float64(time.Millisecond)
+		b.mu.Lock()
+		appendTelemetryValue(&b.trackWriteDurations, writeDuration)
+		b.mu.Unlock()
 	}
 }
 
@@ -1156,7 +2001,9 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 		activeCount := len(b.tracks)
 		b.mu.Unlock()
 
-		if activeCount == 0 {
+		hasHook := hasWorkerFrameHook.Load()
+
+		if activeCount == 0 && !hasHook {
 			return
 		}
 
@@ -1225,7 +2072,13 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 
 func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	ffmpegPath := getFFmpegPath()
-	encoderConfig := detectBestVideoEncoder(ffmpegPath)
+	activeCodec := b.GetCodec()
+	var encoderConfig VideoEncoderConfig
+	if activeCodec == "hevc" {
+		encoderConfig = detectBestHEVCVideoEncoder(ffmpegPath)
+	} else {
+		encoderConfig = detectBestVideoEncoder(ffmpegPath)
+	}
 
 	b.mu.Lock()
 	cfg := b.config
@@ -1255,29 +2108,47 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	}
 	needsScale := cfg.Width > 0 && cfg.Height > 0 && (cfg.Width != pw || cfg.Height != ph)
 
-	bCfg := CalculateBitrateConfig(effectiveW, effectiveH, targetFPS)
+	currentPreset := b.GetEffectiveQualityPreset()
+	bCfg := CalculateBitrateConfigWithPreset(effectiveW, effectiveH, targetFPS, currentPreset)
+	if activeCodec == "hevc" {
+		// HEVC delivers ~35-40% higher compression efficiency at equivalent visual quality
+		bCfg.BitrateKbps = bCfg.BitrateKbps * 65 / 100
+		bCfg.MaxrateKbps = bCfg.MaxrateKbps * 65 / 100
+		bCfg.BufsizeKbps = bCfg.BufsizeKbps * 65 / 100
+	}
 
 	b.mu.Lock()
 	dynKbps := b.dynamicBitrateKbps
 	b.mu.Unlock()
 
 	if dynKbps > 0 {
-		if dynKbps < 1500 {
-			dynKbps = 1500
+		if dynKbps < 600 {
+			dynKbps = 600
 		}
 		if dynKbps > bCfg.MaxrateKbps {
 			dynKbps = bCfg.MaxrateKbps
 		}
 		bCfg.BitrateKbps = dynKbps
-		bCfg.MaxrateKbps = int(math.Round(float64(dynKbps) * 1.3))
-		bufsize := dynKbps / targetFPS
+		bCfg.MaxrateKbps = int(math.Round(float64(dynKbps) * 1.25))
+
+		var bufMul float64
+		switch currentPreset {
+		case "quality":
+			bufMul = 3.8
+		case "balanced":
+			bufMul = 2.5
+		default:
+			bufMul = 1.5
+		}
+		bufsize := int(math.Round(float64(dynKbps) / float64(targetFPS) * bufMul))
 		if bufsize < 250 {
 			bufsize = 250
 		}
 		bCfg.BufsizeKbps = bufsize
 	}
 
-	isHW := encoderConfig.Encoder == "h264_amf" || encoderConfig.Encoder == "h264_nvenc" || encoderConfig.Encoder == "h264_qsv"
+	isHW := encoderConfig.Encoder == "h264_amf" || encoderConfig.Encoder == "h264_nvenc" || encoderConfig.Encoder == "h264_qsv" ||
+		encoderConfig.Encoder == "hevc_amf" || encoderConfig.Encoder == "hevc_nvenc" || encoderConfig.Encoder == "hevc_qsv"
 	useZeroCopy := isHW && !zeroCopyDisabled
 	useGPUScale := needsScale && !gpuScaleDisabled
 
@@ -1302,8 +2173,8 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		captureMethod = "GDI gdigrab"
 	}
 
-	logToFile(fmt.Sprintf("[Capture] Запуск захвата экрана (%d FPS, %s, %s, курсор: %s, %dx%d, битрейт: %dk, энкодер: %s, %s)...",
-		targetFPS, captureMethod, modeDesc, mouseModeStr, effectiveW, effectiveH, bCfg.BitrateKbps, encoderConfig.Name, ffmpegPath))
+	logToFile(fmt.Sprintf("[Capture] Запуск захвата экрана (%d FPS, %s, %s, кодек: %s, пресет: %s, курсор: %s, %dx%d, битрейт: %dk, энкодер: %s, %s)...",
+		targetFPS, captureMethod, modeDesc, activeCodec, currentPreset, mouseModeStr, effectiveW, effectiveH, bCfg.BitrateKbps, encoderConfig.Name, ffmpegPath))
 
 	var cmdArgs []string
 	if isGDI {
@@ -1314,6 +2185,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		cmdArgs = []string{
 			"-hide_banner",
 			"-loglevel", "warning",
+			"-progress", "pipe:2",
 			"-fflags", "nobuffer",
 			"-flags", "low_delay",
 			"-max_delay", "0",
@@ -1331,6 +2203,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		cmdArgs = []string{
 			"-hide_banner",
 			"-loglevel", "warning",
+			"-progress", "pipe:2",
 			"-fflags", "nobuffer",
 			"-flags", "low_delay",
 			"-max_delay", "0",
@@ -1356,6 +2229,61 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	}
 	for i := 0; i < len(encoderArgs)-1; i++ {
 		switch encoderArgs[i] {
+		case "-preset":
+			if encoderConfig.Encoder == "h264_nvenc" || encoderConfig.Encoder == "hevc_nvenc" {
+				switch currentPreset {
+				case "quality":
+					encoderArgs[i+1] = "p3"
+				case "high", "balanced":
+					encoderArgs[i+1] = "p2"
+				default:
+					encoderArgs[i+1] = "p1"
+				}
+			} else if encoderConfig.Encoder == "libx264" {
+				switch currentPreset {
+				case "quality":
+					encoderArgs[i+1] = "fast"
+				case "high":
+					encoderArgs[i+1] = "faster"
+				case "balanced":
+					encoderArgs[i+1] = "veryfast"
+				default:
+					encoderArgs[i+1] = "ultrafast"
+				}
+			}
+		case "-quality":
+			if encoderConfig.Encoder == "h264_amf" || encoderConfig.Encoder == "hevc_amf" {
+				switch currentPreset {
+				case "quality":
+					encoderArgs[i+1] = "quality"
+				case "high", "balanced":
+					encoderArgs[i+1] = "balanced"
+				default:
+					encoderArgs[i+1] = "speed"
+				}
+			}
+		case "-spatial_aq":
+			if currentPreset == "fast" || currentPreset == "eco" {
+				encoderArgs[i+1] = "0"
+			} else {
+				encoderArgs[i+1] = "1"
+			}
+		case "-profile:v":
+			if activeCodec == "hevc" {
+				encoderArgs[i+1] = "main"
+			} else if currentPreset == "fast" || currentPreset == "eco" {
+				if encoderConfig.Encoder == "h264_amf" {
+					encoderArgs[i+1] = "constrained_baseline"
+				} else {
+					encoderArgs[i+1] = "baseline"
+				}
+			} else {
+				if encoderConfig.Encoder == "h264_amf" {
+					encoderArgs[i+1] = "main"
+				} else {
+					encoderArgs[i+1] = "high"
+				}
+			}
 		case "-b:v":
 			encoderArgs[i+1] = fmt.Sprintf("%dk", bCfg.BitrateKbps)
 		case "-maxrate":
@@ -1419,9 +2347,67 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	if stderr != nil {
 		go func() {
 			scanner := bufio.NewScanner(stderr)
+			var currentFps float64
+			var currentSpeed float64
+			var currentDrop int64
+			var currentDup int64
+			var currentBitrate float64
+			var currentOutTimeUs int64
+			firstProgressTime := time.Time{}
+			firstOutTimeUs := int64(0)
+
 			for scanner.Scan() {
 				line := decodeConsoleOutput(scanner.Bytes())
-				if len(line) > 0 {
+				trimmed := strings.TrimSpace(line)
+				if len(trimmed) == 0 {
+					continue
+				}
+
+				if strings.HasPrefix(trimmed, "fps=") {
+					if v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(trimmed, "fps=")), 64); err == nil {
+						currentFps = v
+					}
+				} else if strings.HasPrefix(trimmed, "speed=") {
+					sStr := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(trimmed, "speed=")), "x")
+					if v, err := strconv.ParseFloat(sStr, 64); err == nil {
+						currentSpeed = v
+					}
+				} else if strings.HasPrefix(trimmed, "drop_frames=") {
+					if v, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(trimmed, "drop_frames=")), 10, 64); err == nil {
+						currentDrop = v
+					}
+				} else if strings.HasPrefix(trimmed, "dup_frames=") {
+					if v, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(trimmed, "dup_frames=")), 10, 64); err == nil {
+						currentDup = v
+					}
+				} else if strings.HasPrefix(trimmed, "bitrate=") {
+					bStr := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(trimmed, "bitrate=")), "kbits/s")
+					if v, err := strconv.ParseFloat(bStr, 64); err == nil {
+						currentBitrate = v
+					}
+				} else if strings.HasPrefix(trimmed, "out_time_us=") {
+					if v, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(trimmed, "out_time_us=")), 10, 64); err == nil {
+						currentOutTimeUs = v
+						if firstProgressTime.IsZero() && v > 0 {
+							firstProgressTime = time.Now()
+							firstOutTimeUs = v
+						}
+					}
+				} else if strings.HasPrefix(trimmed, "progress=") {
+					var lagMs float64
+					if !firstProgressTime.IsZero() && currentOutTimeUs > firstOutTimeUs {
+						elapsedWallMs := float64(time.Since(firstProgressTime).Milliseconds())
+						elapsedStreamMs := float64(currentOutTimeUs-firstOutTimeUs) / 1000.0
+						lagMs = elapsedWallMs - elapsedStreamMs
+						if lagMs < 0 {
+							lagMs = 0
+						}
+					}
+					b.updateEncoderRuntimeStats(currentFps, currentSpeed, currentDrop, currentDup, currentBitrate, lagMs)
+				} else if strings.HasPrefix(trimmed, "frame=") || strings.HasPrefix(trimmed, "total_size=") || strings.HasPrefix(trimmed, "out_time=") || strings.HasPrefix(trimmed, "out_time_ms=") || strings.HasPrefix(trimmed, "stream_") {
+					// Known progress protocol keys, do not log to file
+					continue
+				} else {
 					logToFile("[ffmpeg-video] " + line)
 					stderrMu.Lock()
 					lastStderr = line
@@ -1443,9 +2429,32 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	}
 	b.cmd = cmd
 	b.stdin = stdin
+	b.isHardwareEncoder = isHW
 	b.mu.Unlock()
+	b.setVideoStreamTelemetry(VideoStreamTelemetry{
+		Active:            true,
+		Codec:             activeCodec,
+		CaptureMethod:     captureMethod,
+		Encoder:           encoderConfig.Encoder,
+		EncoderName:       encoderConfig.Name,
+		Preset:            currentPreset,
+		Width:             effectiveW,
+		Height:            effectiveH,
+		FPS:               targetFPS,
+		TargetBitrateKbps: bCfg.BitrateKbps,
+		MaxrateKbps:       bCfg.MaxrateKbps,
+		VBVBufferKbps:     bCfg.BufsizeKbps,
+		ZeroCopy:          isZeroCopyVRAM,
+		IsHardwareEncoder: isHW,
+	})
 
 	defer func() {
+		if stdout != nil {
+			_ = stdout.Close()
+		}
+		if stderr != nil {
+			_ = stderr.Close()
+		}
 		if cmd != nil && cmd.Process != nil {
 			b.mu.Lock()
 			currentStdin := b.stdin
@@ -1476,6 +2485,11 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		b.mu.Unlock()
 	}()
 
+	if activeCodec == "hevc" {
+		b.runHEVCReaderLoop(ctx, stdout, targetFPS, effectiveW, effectiveH, captureMethod, isTesting, gen, cfg, stableCfg, prevCfg, &stderrMu, &lastStderr, fallbackToNextLevel)
+		return
+	}
+
 	h264, err := h264reader.NewReader(stdout)
 	if err != nil {
 		logToFile(fmt.Sprintf("[Capture] Ошибка H264 парсера: %v", err))
@@ -1489,6 +2503,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 
 	framesCount := 0
 	markedStable := false
+	var lastDeliveredFrame time.Time
 
 	for {
 		if ctx.Err() != nil {
@@ -1550,23 +2565,46 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 			b.mu.Unlock()
 		}
 
-		duration := time.Duration(0)
-		if nal.UnitType == h264reader.NalUnitTypeCodedSliceIdr || nal.UnitType == h264reader.NalUnitTypeCodedSliceNonIdr {
-			b.mu.Lock()
-			kfReq := b.keyframeRequested
-			var sps, pps []byte
-			if kfReq {
-				b.keyframeRequested = false
-				if len(b.sps) > 0 && len(b.pps) > 0 {
-					sps = append([]byte(nil), b.sps...)
-					pps = append([]byte(nil), b.pps...)
+		// Content-Adaptive Static FPS Clamping:
+		// If user is idle (> 350ms) and frame is a small static P-frame (< 800 bytes, no video playback),
+		// decimate static frames down to ~10 FPS (1 frame every 100ms) to save 85-90% bandwidth.
+		if nal.UnitType == h264reader.NalUnitTypeCodedSliceNonIdr && b.IsAdaptiveFPS() {
+			if !b.IsUserActive(350*time.Millisecond) && len(nal.Data) < 800 {
+				if time.Since(lastDeliveredFrame) < 100*time.Millisecond {
+					continue // Drop redundant intermediate static frame
 				}
 			}
-			b.mu.Unlock()
+		}
 
-			if kfReq && len(sps) > 0 && len(pps) > 0 {
+		duration := time.Duration(0)
+		if nal.UnitType == h264reader.NalUnitTypeCodedSliceIdr || nal.UnitType == h264reader.NalUnitTypeCodedSliceNonIdr {
+			lastDeliveredFrame = time.Now()
+			var sps, pps, idr []byte
+			if b.keyframeRequested.Load() {
+				b.mu.Lock()
+				if b.keyframeRequested.CompareAndSwap(true, false) {
+					if len(b.sps) > 0 && len(b.pps) > 0 {
+						totalLen := len(b.sps) + len(b.pps) + len(b.lastIDR)
+						buf := make([]byte, totalLen)
+						n1 := copy(buf, b.sps)
+						n2 := copy(buf[n1:], b.pps)
+						sps = buf[:n1]
+						pps = buf[n1 : n1+n2]
+						if len(b.lastIDR) > 0 {
+							copy(buf[n1+n2:], b.lastIDR)
+							idr = buf[n1+n2:]
+						}
+					}
+				}
+				b.mu.Unlock()
+			}
+
+			if len(sps) > 0 && len(pps) > 0 {
 				b.broadcastSample(media.Sample{Data: sps, Duration: 0})
 				b.broadcastSample(media.Sample{Data: pps, Duration: 0})
+				if len(idr) > 0 {
+					b.broadcastSample(media.Sample{Data: idr, Duration: 0})
+				}
 			}
 
 			framesCount++
@@ -1599,18 +2637,188 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	}
 }
 
+func (b *ScreenBroadcaster) runHEVCReaderLoop(
+	ctx context.Context,
+	stdout io.Reader,
+	targetFPS int,
+	effectiveW, effectiveH int,
+	captureMethod string,
+	isTesting bool,
+	gen int,
+	cfg, stableCfg, prevCfg CaptureConfig,
+	stderrMu *sync.Mutex,
+	lastStderr *string,
+	fallbackToNextLevel func(string) bool,
+) {
+	hevcReader, err := NewHEVCReader(stdout)
+	if err != nil {
+		logToFile(fmt.Sprintf("[Capture] Ошибка HEVC парсера: %v", err))
+		if fallbackToNextLevel(fmt.Sprintf("hevc parser error: %v", err)) {
+			return
+		}
+		b.handleSessionFailure(ctx, isTesting, stableCfg, prevCfg, cfg, fmt.Sprintf("hevc parser error: %v", err))
+		return
+	}
+	logToFile(fmt.Sprintf("[Capture] HEVC поток успешно запущен (%d FPS, захват: %s)", targetFPS, captureMethod))
+
+	framesCount := 0
+	markedStable := false
+	var lastDeliveredFrame time.Time
+
+	for {
+		if ctx.Err() != nil {
+			logToFile("[Capture] Захват завершен по контексту")
+			return
+		}
+
+		nal, err := hevcReader.NextNAL()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				logToFile("[Capture] HEVC поток завершен (EOF)")
+			} else if ctx.Err() == nil {
+				logToFile(fmt.Sprintf("[Capture] Ошибка чтения HEVC кадра: %v", err))
+			}
+			if ctx.Err() == nil && framesCount == 0 {
+				stderrMu.Lock()
+				errDetail := *lastStderr
+				stderrMu.Unlock()
+				if errDetail == "" {
+					errDetail = fmt.Sprintf("%v", err)
+				}
+				if fallbackToNextLevel(errDetail) {
+					return
+				}
+			}
+			if ctx.Err() == nil && (!markedStable || framesCount < 30) {
+				stderrMu.Lock()
+				errDetail := *lastStderr
+				stderrMu.Unlock()
+				if errDetail == "" {
+					errDetail = fmt.Sprintf("%v", err)
+				}
+				b.handleSessionFailure(ctx, isTesting, stableCfg, prevCfg, cfg, errDetail)
+			}
+			return
+		}
+
+		if nal.UnitType == HEVC_NAL_AUD {
+			// RFC 7798: Drop Access Unit Delimiter (NAL type 35)
+			continue
+		}
+
+		if nal.UnitType == HEVC_NAL_VPS {
+			b.mu.Lock()
+			if !bytes.Equal(b.vps, nal.Data) {
+				b.vps = append(b.vps[:0], nal.Data...)
+			}
+			b.mu.Unlock()
+		} else if nal.UnitType == HEVC_NAL_SPS {
+			b.mu.Lock()
+			if !bytes.Equal(b.sps, nal.Data) {
+				b.sps = append(b.sps[:0], nal.Data...)
+			}
+			b.mu.Unlock()
+		} else if nal.UnitType == HEVC_NAL_PPS {
+			b.mu.Lock()
+			if !bytes.Equal(b.pps, nal.Data) {
+				b.pps = append(b.pps[:0], nal.Data...)
+			}
+			b.mu.Unlock()
+		} else if nal.UnitType == HEVC_NAL_IDR_W_RADL || nal.UnitType == HEVC_NAL_IDR_N_LP || nal.UnitType == HEVC_NAL_CRA_NUT {
+			b.mu.Lock()
+			b.lastIDR = append(b.lastIDR[:0], nal.Data...)
+			b.mu.Unlock()
+		}
+
+		// Content-Adaptive Static FPS Clamping:
+		// Non-IRAP slices (NAL types 0..9)
+		if nal.UnitType <= 9 && b.IsAdaptiveFPS() {
+			if !b.IsUserActive(350*time.Millisecond) && len(nal.Data) < 600 {
+				if time.Since(lastDeliveredFrame) < 100*time.Millisecond {
+					continue // Drop redundant intermediate static frame
+				}
+			}
+		}
+
+		duration := time.Duration(0)
+		isSlice := nal.UnitType <= 21 // VCL NAL units in HEVC: 0 to 31 (0..21 are video slices)
+		if isSlice {
+			lastDeliveredFrame = time.Now()
+			var vps, sps, pps, idr []byte
+			if b.keyframeRequested.Load() {
+				b.mu.Lock()
+				if b.keyframeRequested.CompareAndSwap(true, false) {
+					if len(b.vps) > 0 && len(b.sps) > 0 && len(b.pps) > 0 {
+						totalLen := len(b.vps) + len(b.sps) + len(b.pps) + len(b.lastIDR)
+						buf := make([]byte, totalLen)
+						n1 := copy(buf, b.vps)
+						n2 := copy(buf[n1:], b.sps)
+						n3 := copy(buf[n1+n2:], b.pps)
+						vps = buf[:n1]
+						sps = buf[n1 : n1+n2]
+						pps = buf[n1+n2 : n1+n2+n3]
+						if len(b.lastIDR) > 0 {
+							copy(buf[n1+n2+n3:], b.lastIDR)
+							idr = buf[n1+n2+n3:]
+						}
+					}
+				}
+				b.mu.Unlock()
+			}
+
+			if len(vps) > 0 && len(sps) > 0 && len(pps) > 0 {
+				b.broadcastSample(media.Sample{Data: vps, Duration: 0})
+				b.broadcastSample(media.Sample{Data: sps, Duration: 0})
+				b.broadcastSample(media.Sample{Data: pps, Duration: 0})
+				if len(idr) > 0 {
+					b.broadcastSample(media.Sample{Data: idr, Duration: 0})
+				}
+			}
+
+			framesCount++
+			if framesCount == 1 {
+				resStr := fmt.Sprintf("%dx%d", effectiveW, effectiveH)
+				logToFile(fmt.Sprintf("[Capture] Первый HEVC кадр успешно получен и передан клиенту (%s @ %d FPS)", resStr, targetFPS))
+				b.notifyQualityApplied(resStr, targetFPS)
+			}
+			if framesCount%120 == 0 {
+				logToFile(fmt.Sprintf("[Capture] HEVC поток активен: передано %d кадров (%d FPS)", framesCount, targetFPS))
+			}
+			if isTesting && !markedStable && framesCount >= 30 {
+				b.mu.Lock()
+				if b.generation == gen && b.isTestingConfig {
+					b.stableConfig = cfg
+					b.isTestingConfig = false
+					markedStable = true
+					logToFile(fmt.Sprintf("[Capture] Конфигурация %dx%d @ %d FPS (HEVC) успешно подтверждена как стабильная",
+						cfg.Width, cfg.Height, cfg.FPS))
+				}
+				b.mu.Unlock()
+			}
+			duration = calculateSampleDuration(targetFPS)
+		}
+
+		b.broadcastSample(media.Sample{
+			Data:     nal.Data,
+			Duration: duration,
+		})
+	}
+}
+
 // AudioBroadcaster implements a thread-safe singleton audio capture and distribution service.
 // It captures Windows system audio via DirectShow, encodes with Opus, and broadcasts to clients.
 type AudioBroadcaster struct {
-	mu           sync.Mutex
-	tracks       map[*webrtc.TrackLocalStaticSample]struct{}
-	cachedTracks []*webrtc.TrackLocalStaticSample
-	running      bool
-	generation   int
-	cancelFunc   context.CancelFunc
-	idleTimer    *time.Timer
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
+	mu             sync.Mutex
+	tracks         map[*webrtc.TrackLocalStaticSample]struct{}
+	cachedTracks   []*webrtc.TrackLocalStaticSample
+	atomicTracks   atomic.Pointer[[]*webrtc.TrackLocalStaticSample]
+	running        bool
+	generation     int
+	cancelFunc     context.CancelFunc
+	idleTimer      *time.Timer
+	cmd            *exec.Cmd
+	stdin          io.WriteCloser
+	externalSource bool
 }
 
 var audioBroadcaster = &AudioBroadcaster{
@@ -1625,6 +2833,13 @@ func (b *AudioBroadcaster) RegisterTrack(track *webrtc.TrackLocalStaticSample) {
 	if b.idleTimer != nil {
 		b.idleTimer.Stop()
 		b.idleTimer = nil
+	}
+
+	if b.externalSource {
+		b.tracks[track] = struct{}{}
+		b.updateCachedTracksLocked()
+		logToFile(fmt.Sprintf("[AudioBroadcaster] Аудиотрек зарегистрирован (внешний источник, всего: %d)", len(b.tracks)))
+		return
 	}
 
 	b.tracks[track] = struct{}{}
@@ -1649,6 +2864,10 @@ func (b *AudioBroadcaster) UnregisterTrack(track *webrtc.TrackLocalStaticSample)
 	delete(b.tracks, track)
 	b.updateCachedTracksLocked()
 	logToFile(fmt.Sprintf("[AudioBroadcaster] Аудиотрек отключен (осталось активных: %d)", len(b.tracks)))
+
+	if b.externalSource {
+		return
+	}
 
 	if len(b.tracks) == 0 && b.running {
 		if b.idleTimer != nil {
@@ -1675,6 +2894,7 @@ func (b *AudioBroadcaster) Stop() {
 func (b *AudioBroadcaster) updateCachedTracksLocked() {
 	if len(b.tracks) == 0 {
 		b.cachedTracks = nil
+		b.atomicTracks.Store(nil)
 		return
 	}
 	tracks := make([]*webrtc.TrackLocalStaticSample, 0, len(b.tracks))
@@ -1682,6 +2902,7 @@ func (b *AudioBroadcaster) updateCachedTracksLocked() {
 		tracks = append(tracks, t)
 	}
 	b.cachedTracks = tracks
+	b.atomicTracks.Store(&tracks)
 }
 
 func (b *AudioBroadcaster) stopInternal() {
@@ -1699,18 +2920,50 @@ func (b *AudioBroadcaster) stopInternal() {
 	b.stdin = nil
 	b.tracks = make(map[*webrtc.TrackLocalStaticSample]struct{})
 	b.cachedTracks = nil
+	b.atomicTracks.Store(nil)
 	logToFile("[AudioBroadcaster] Захват аудио полностью остановлен")
 }
 
-func (b *AudioBroadcaster) broadcastSample(sample media.Sample) {
+// SetExternalSource toggles whether AudioBroadcaster receives frames externally (Worker IPC).
+func (b *AudioBroadcaster) SetExternalSource(ext bool) {
 	b.mu.Lock()
-	if b.cachedTracks == nil && len(b.tracks) > 0 {
-		b.updateCachedTracksLocked()
-	}
-	tracks := b.cachedTracks
+	b.externalSource = ext
 	b.mu.Unlock()
+}
 
-	for _, track := range tracks {
+// BroadcastExternalSample pushes an audio sample from an external source (Worker IPC) to all connected WebRTC tracks.
+func (b *AudioBroadcaster) BroadcastExternalSample(sample media.Sample) {
+	b.broadcastSample(sample)
+}
+
+// StartWorkerCapture starts the audio capture loop for the interactive session worker.
+func (b *AudioBroadcaster) StartWorkerCapture(ctx context.Context) {
+	b.mu.Lock()
+	if !b.running {
+		b.generation++
+		gen := b.generation
+		b.cancelFunc = func() {}
+		b.running = true
+		go b.captureLoop(ctx, gen)
+	}
+	b.mu.Unlock()
+}
+
+func (b *AudioBroadcaster) broadcastSample(sample media.Sample) {
+	if hasWorkerAudioHook.Load() {
+		workerAudioHookMu.RLock()
+		aHook := workerAudioHook
+		workerAudioHookMu.RUnlock()
+		if aHook != nil {
+			aHook(sample.Data, sample.Duration)
+		}
+	}
+
+	tracksPtr := b.atomicTracks.Load()
+	if tracksPtr == nil {
+		return
+	}
+	for _, track := range *tracksPtr {
 		_ = track.WriteSample(sample)
 	}
 }
@@ -1772,8 +3025,12 @@ func (b *AudioBroadcaster) captureLoop(ctx context.Context, gen int) {
 			return
 		}
 
+		workerAudioHookMu.RLock()
+		hasHook := workerAudioHook != nil
+		workerAudioHookMu.RUnlock()
+
 		b.mu.Lock()
-		if len(b.tracks) == 0 || b.generation != gen {
+		if (len(b.tracks) == 0 && !hasHook) || b.generation != gen {
 			b.mu.Unlock()
 			return
 		}
@@ -1785,7 +3042,7 @@ func (b *AudioBroadcaster) captureLoop(ctx context.Context, gen int) {
 		}
 
 		b.mu.Lock()
-		if len(b.tracks) == 0 || b.generation != gen {
+		if (len(b.tracks) == 0 && !hasHook) || b.generation != gen {
 			b.mu.Unlock()
 			return
 		}
@@ -1802,34 +3059,73 @@ func (b *AudioBroadcaster) captureLoop(ctx context.Context, gen int) {
 
 func (b *AudioBroadcaster) runAudioSession(ctx context.Context, gen int) error {
 	ffmpegPath := getFFmpegPath()
-	audioDevice := detectAudioDevice(ffmpegPath)
+	var cmd *exec.Cmd
+	var wasapiCancel context.CancelFunc
+	var wasapiWG sync.WaitGroup
 
-	if audioDevice == "" {
-		logToFile("[Audio] Аудиозахват пропущен: аудиоустройство не найдено")
-		return fmt.Errorf("аудиоустройство не найдено")
+	wasapiFormat, wasapiErr := GetWASAPIDefaultFormat()
+	if wasapiErr == nil && wasapiFormat != nil && wasapiFormat.SampleRate > 0 && wasapiFormat.Channels > 0 {
+		logToFile(fmt.Sprintf("[Audio] Инициализация нативного WASAPI Loopback захвата (%d Hz, %d ch, %d-bit)...",
+			wasapiFormat.SampleRate, wasapiFormat.Channels, wasapiFormat.BitsPerSample))
+		cmd = exec.CommandContext(ctx, ffmpegPath,
+			"-hide_banner",
+			"-f", "f32le",
+			"-ar", fmt.Sprintf("%d", wasapiFormat.SampleRate),
+			"-ac", fmt.Sprintf("%d", wasapiFormat.Channels),
+			"-i", "pipe:0",
+			"-vn",
+			"-c:a", "libopus",
+			"-b:a", "64k",
+			"-vbr", "on",
+			"-application", "lowdelay",
+			"-frame_duration", "20",
+			"-page_duration", "20000",
+			"-f", "ogg", "pipe:1",
+		)
+	} else {
+		// Fallback to DirectShow
+		audioDevice := detectAudioDevice(ffmpegPath)
+		if audioDevice == "" {
+			logToFile("[Audio] Аудиозахват пропущен: ни WASAPI, ни DirectShow аудиоустройства не найдены")
+			return fmt.Errorf("аудиоустройство не найдено")
+		}
+		logToFile(fmt.Sprintf("[Audio] Запуск DirectShow захвата звука (%s -> Opus 64k)...", audioDevice))
+		cmd = exec.CommandContext(ctx, ffmpegPath,
+			"-hide_banner",
+			"-f", "dshow",
+			"-i", "audio="+audioDevice,
+			"-vn",
+			"-c:a", "libopus",
+			"-b:a", "64k",
+			"-vbr", "on",
+			"-application", "lowdelay",
+			"-frame_duration", "20",
+			"-page_duration", "20000",
+			"-f", "ogg", "pipe:1",
+		)
 	}
 
-	logToFile(fmt.Sprintf("[Audio] Запуск захвата звука (%s -> Opus 64k)...", audioDevice))
-
-	cmd := exec.CommandContext(ctx, ffmpegPath,
-		"-hide_banner",
-		"-f", "dshow",
-		"-i", "audio="+audioDevice,
-		"-vn",
-		"-c:a", "libopus",
-		"-b:a", "64k",
-		"-vbr", "on",
-		"-application", "lowdelay",
-		"-frame_duration", "20",
-		"-page_duration", "20000",
-		"-f", "ogg", "pipe:1",
-	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW | windows.ABOVE_NORMAL_PRIORITY_CLASS,
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		logToFile(fmt.Sprintf("[Audio] Ошибка создания stdin пайпа: %v", err))
 		return err
+	}
+
+	if wasapiFormat != nil {
+		wasapiCtx, cancel := context.WithCancel(ctx)
+		wasapiCancel = cancel
+		defer func() {
+			wasapiCancel()
+			wasapiWG.Wait()
+		}()
+		if err := StartWASAPILoopbackCapturer(wasapiCtx, stdin, &wasapiWG); err != nil {
+			logToFile(fmt.Sprintf("[Audio] Сбой старта WASAPI capturer: %v", err))
+		}
 	}
 
 	b.mu.Lock()
@@ -1863,6 +3159,12 @@ func (b *AudioBroadcaster) runAudioSession(ctx context.Context, gen int) error {
 	_ = assignProcessToJob(cmd.Process)
 
 	defer func() {
+		if stdout != nil {
+			_ = stdout.Close()
+		}
+		if stderr != nil {
+			_ = stderr.Close()
+		}
 		if cmd != nil && cmd.Process != nil {
 			b.mu.Lock()
 			currentStdin := b.stdin

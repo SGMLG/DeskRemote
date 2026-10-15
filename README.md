@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/WebRTC-Pion%20v4-FF6B6B?logo=webrtc&logoColor=white" alt="WebRTC" />
   <img src="https://img.shields.io/badge/Tunnel-Cloudflare-F38020?logo=cloudflare&logoColor=white" alt="Cloudflare" />
-  <img src="https://img.shields.io/badge/Language-Go%201.22-00ADD8?logo=go&logoColor=white" alt="Go" />
+  <img src="https://img.shields.io/badge/Language-Go%201.25-00ADD8?logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License" />
 </p>
 
@@ -36,26 +36,29 @@
 2. Распакуйте архив в удобное место (например, `C:\DeskRemote`).
 3. Запустите **`DeskRemote.exe`**.
 4. В системном трее (возле часов) появится иконка. Через 5–7 секунд ссылка на подключение автоматически скопируется в ваш буфер обмена.
-5. Откройте эту ссылку на телефоне или удаленном ПК, введите PIN (`1234` по умолчанию) и управляйте рабочим столом!
+5. При первой настройке откройте `http://localhost:8080` на самом компьютере. Введите начальный PIN из `config.json`; приложение попросит задать новый PIN. После этого подключайтесь по ссылке туннеля.
 
 ---
 
 ## 🛠️ Сборка из исходников
 
 ### Требования:
-- [Go 1.22+](https://go.dev/dl/)
+- [Go 1.25+](https://go.dev/dl/) (версия toolchain зафиксирована в `go.mod`)
 - Внешние бинарники `cloudflared.exe` и `ffmpeg.exe` (скачиваются автоматически скриптом сборки).
 
 ### Автоматическая сборка (1 клик):
-Запустите в PowerShell:
+Запустите в PowerShell из каталога проекта:
 ```powershell
 .\build.ps1
 ```
 
+Рекомендуемый локальный режим — `.\build.ps1 -NoUpx`. Подробности о сборке, зависимостях и составе архива описаны в [BUILDING.md](BUILDING.md).
+
 ### Ручная сборка:
 ```powershell
-# 1. Загрузить зависимости
-go mod tidy
+# 1. Загрузить и проверить зависимости
+go mod download
+go mod verify
 
 # 2. Скомпилировать GUI бинарник
 go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe .
@@ -65,15 +68,21 @@ go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe .
 
 ## 🔒 Безопасность
 
-- Все веб-соединения и передача сигналов защищены сквозным шифрованием TLS/HTTPS через Cloudflare.
+- При подключении через Cloudflare браузер использует HTTPS/WSS; медиаданные и WebRTC-сигналинг защищаются средствами DTLS/SRTP и канала WebRTC. Прямое подключение по LAN сейчас работает по HTTP.
 - Видеопоток и события ввода шифруются по протоколу DTLS/SRTP (WebRTC).
-- Для изменения стандартного PIN-кода запустите с флагом:
+- Для смены PIN-кода из командной строки используйте флаг (6–16 цифр):
   ```powershell
-  .\DeskRemote.exe -pin 9876
+  .\DeskRemote.exe -pin 987654
   ```
+- Начальный PIN генерируется случайно и хранится в `config.json` рядом с программой. Пока PIN не сменён, веб-интерфейс доступен локально, но API и WebRTC заблокированы для туннеля и LAN.
+- Файловый проводник по умолчанию ограничен папками `Downloads`, `Desktop` и `Documents`. Чтобы изменить список, укажите абсолютные пути в массиве `file_access_roots` в `config.json`.
+- Удаление требует подтверждения в интерфейсе. Загрузка не перезаписывает существующий файл: для совпадающего имени создаётся уникальное имя.
+- Сессии браузера используют случайные токены со сроком действия 12 часов; выход отзывает текущий токен.
 
 ---
 
 ## 📄 Лицензия
 
 Проект распространяется под открытой лицензией [MIT](LICENSE).
+
+Сведения о текущей структуре и настройках безопасности находятся в [PROJECT_STATUS.md](PROJECT_STATUS.md). Старые отчёты аудита описывают снимки кода от 9 и 13 сентября 2026 года и не являются подтверждением текущего состояния.

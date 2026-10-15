@@ -221,7 +221,9 @@ func closeLogger() {
 
 func getCloudflaredPath() string {
 	if p := filepath.Join(getExecutableDir(), "cloudflared.exe"); fileExists(p) {
-		if abs, err := filepath.Abs(p); err == nil { return abs }
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
 		return p
 	}
 	if p := `C:\DeskRemote\cloudflared.exe`; fileExists(p) {

@@ -1,5 +1,7 @@
 # Комплексный отчет по аудиту DeskRemote (Audit Report Matrix)
 
+> Исторический снимок от 9 сентября 2026 года. Версия и результаты проверок в этом файле относятся к тому состоянию исходников; сверяйте выводы с актуальным кодом.
+
 **Дата проведения аудита**: 09.09.2026  
 **Целевая система**: DeskRemote (Windows x64, Go 1.22, Pion WebRTC v4, FFmpeg, Cloudflare Tunnel, Vanilla JS/HTML5)  
 **Репозиторий/Директории**: `c:\DeskRemote` и `<scratch>\deskremote_build`  

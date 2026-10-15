@@ -1,4 +1,5 @@
 //go:build windows
+
 package main
 
 import (
@@ -32,45 +33,46 @@ var (
 	procLoadIconW           = user32.NewProc("LoadIconW")
 	procShell_NotifyIconW   = shell32.NewProc("Shell_NotifyIconW")
 
-	procOpenClipboard    = user32.NewProc("OpenClipboard")
-	procCloseClipboard   = user32.NewProc("CloseClipboard")
-	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
-	procSetClipboardData = user32.NewProc("SetClipboardData")
+	procOpenClipboard               = user32.NewProc("OpenClipboard")
+	procCloseClipboard              = user32.NewProc("CloseClipboard")
+	procEmptyClipboard              = user32.NewProc("EmptyClipboard")
+	procSetClipboardData            = user32.NewProc("SetClipboardData")
 	procChangeWindowMessageFilter   = user32.NewProc("ChangeWindowMessageFilter")
 	procChangeWindowMessageFilterEx = user32.NewProc("ChangeWindowMessageFilterEx")
-	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
-	procGlobalLock       = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
-	procGlobalFree       = kernel32.NewProc("GlobalFree")
-	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
+	procRegisterWindowMessageW      = user32.NewProc("RegisterWindowMessageW")
+	procGlobalAlloc                 = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock                  = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock                = kernel32.NewProc("GlobalUnlock")
+	procGlobalFree                  = kernel32.NewProc("GlobalFree")
+	procRtlMoveMemory               = kernel32.NewProc("RtlMoveMemory")
 )
 
 const (
-	WM_USER            = 0x0400
-	WM_TRAYICON        = WM_USER + 1
-	WM_COMMAND         = 0x0111
-	WM_RBUTTONUP       = 0x0205
-	WM_LBUTTONDBLCLK   = 0x0203
-	NIM_ADD            = 0
-	NIM_MODIFY         = 1
-	NIM_DELETE         = 2
-	NIF_MESSAGE        = 1
-	NIF_ICON           = 2
-	NIF_TIP            = 4
-	NIF_INFO           = 0x10
-	NIIF_INFO          = 1
-	MF_STRING          = 0
-	MF_CHECKED         = 8
-	MF_UNCHECKED       = 0
-	MF_SEPARATOR       = 0x0800
-	TPM_RIGHTBUTTON    = 2
-	IDI_APPLICATION    = 32512
-	CMD_COPY_URL       = 1001
-	CMD_OPEN_BROWSER   = 1002
-	CMD_AUTOSTART      = 1003
-	CMD_EXIT           = 1004
-	CMD_COPY_LAN_URL   = 1005
-	CMD_OPEN_LAN       = 1006
+	WM_USER          = 0x0400
+	WM_TRAYICON      = WM_USER + 1
+	WM_COMMAND       = 0x0111
+	WM_RBUTTONUP     = 0x0205
+	WM_LBUTTONDBLCLK = 0x0203
+	NIM_ADD          = 0
+	NIM_MODIFY       = 1
+	NIM_DELETE       = 2
+	NIF_MESSAGE      = 1
+	NIF_ICON         = 2
+	NIF_TIP          = 4
+	NIF_INFO         = 0x10
+	NIIF_INFO        = 1
+	MF_STRING        = 0
+	MF_CHECKED       = 8
+	MF_UNCHECKED     = 0
+	MF_SEPARATOR     = 0x0800
+	TPM_RIGHTBUTTON  = 2
+	IDI_APPLICATION  = 32512
+	CMD_COPY_URL     = 1001
+	CMD_OPEN_BROWSER = 1002
+	CMD_AUTOSTART    = 1003
+	CMD_EXIT         = 1004
+	CMD_COPY_LAN_URL = 1005
+	CMD_OPEN_LAN     = 1006
 
 	CF_UNICODETEXT = 13
 	GMEM_MOVEABLE  = 0x0002
@@ -124,11 +126,12 @@ type NOTIFYICONDATAW struct {
 }
 
 var (
-	trayMu         sync.Mutex
-	currentURL     string
-	currentLANURL  string
-	trayHWnd       uintptr
-	onExitCallback func()
+	trayMu            sync.Mutex
+	currentURL        string
+	currentLANURL     string
+	trayHWnd          uintptr
+	taskbarCreatedMsg uint32
+	onExitCallback    func()
 )
 
 func copyToClipboard(text string) {
@@ -235,9 +238,15 @@ func showTrayMenu(hwnd uintptr) {
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForegroundWindow.Call(hwnd)
 	procTrackPopupMenu.Call(hMenu, uintptr(TPM_RIGHTBUTTON), uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
+	procPostMessageW.Call(hwnd, 0, 0, 0)
 }
 
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if taskbarCreatedMsg != 0 && msg == taskbarCreatedMsg {
+		logToFile("[Tray] Восстановление иконки в трее после перезапуска Explorer")
+		addTrayIcon(hwnd)
+		return 0
+	}
 	switch msg {
 	case WM_TRAYICON:
 		if lParam == WM_RBUTTONUP {
@@ -295,6 +304,37 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return 0
 }
 
+func addTrayIcon(hwnd uintptr) {
+	hIcon, _, _ := procLoadIconW.Call(0, uintptr(IDI_APPLICATION))
+	var nid NOTIFYICONDATAW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.HWnd = hwnd
+	nid.UID = 1
+	nid.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+	nid.UCallbackMessage = WM_TRAYICON
+	nid.HIcon = hIcon
+
+	trayMu.Lock()
+	url := currentURL
+	lan := currentLANURL
+	trayMu.Unlock()
+
+	tipStr := "DeskRemote: Запуск..."
+	if url != "" {
+		tipStr = "DeskRemote: " + url
+		if lan != "" {
+			tipStr = fmt.Sprintf("DeskRemote: %s | LAN: %s", url, lan)
+		}
+	}
+	if len(tipStr) > 120 {
+		tipStr = tipStr[:120]
+	}
+	tip, _ := syscall.UTF16FromString(tipStr)
+	copy(nid.SzTip[:], tip)
+
+	procShell_NotifyIconW.Call(uintptr(NIM_ADD), uintptr(unsafe.Pointer(&nid)))
+}
+
 func initTray(onExit func()) {
 	runtime.LockOSThread()
 	logToFile("[Tray] initTray старт")
@@ -313,28 +353,28 @@ func initTray(onExit func()) {
 	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	trayHWnd = hwnd
 
+	msgName, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+	rMsg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(msgName)))
+	taskbarCreatedMsg = uint32(rMsg)
+
 	if procChangeWindowMessageFilter.Find() == nil {
 		// MSGFLT_ADD = 1: Allow Explorer (medium integrity) to send WM_TRAYICON and WM_COMMAND to elevated tray window
 		procChangeWindowMessageFilter.Call(uintptr(WM_TRAYICON), 1)
 		procChangeWindowMessageFilter.Call(uintptr(WM_COMMAND), 1)
+		if taskbarCreatedMsg != 0 {
+			procChangeWindowMessageFilter.Call(uintptr(taskbarCreatedMsg), 1)
+		}
 	}
 	if procChangeWindowMessageFilterEx.Find() == nil && hwnd != 0 {
 		// MSGFLT_ALLOW = 1
 		procChangeWindowMessageFilterEx.Call(hwnd, uintptr(WM_TRAYICON), 1, 0)
 		procChangeWindowMessageFilterEx.Call(hwnd, uintptr(WM_COMMAND), 1, 0)
+		if taskbarCreatedMsg != 0 {
+			procChangeWindowMessageFilterEx.Call(hwnd, uintptr(taskbarCreatedMsg), 1, 0)
+		}
 	}
 
-	var nid NOTIFYICONDATAW
-	nid.CbSize = uint32(unsafe.Sizeof(nid))
-	nid.HWnd = hwnd
-	nid.UID = 1
-	nid.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
-	nid.UCallbackMessage = WM_TRAYICON
-	nid.HIcon = hIcon
-	tip, _ := syscall.UTF16FromString("DeskRemote: Запуск...")
-	copy(nid.SzTip[:], tip)
-
-	procShell_NotifyIconW.Call(uintptr(NIM_ADD), uintptr(unsafe.Pointer(&nid)))
+	addTrayIcon(hwnd)
 
 	var msg MSG
 	for {

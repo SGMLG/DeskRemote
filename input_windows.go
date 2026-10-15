@@ -1,13 +1,16 @@
 //go:build windows
+
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -17,15 +20,15 @@ import (
 )
 
 var (
-	user32                 = syscall.NewLazyDLL("user32.dll")
-	procSetCursorPos       = user32.NewProc("SetCursorPos")
-	procMouseEvent         = user32.NewProc("mouse_event")
-	procKeybdEvent         = user32.NewProc("keybd_event")
-	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
-	procLockWorkStation    = user32.NewProc("LockWorkStation")
-	procSendInput          = user32.NewProc("SendInput")
-	procSetProcessDPIAware = user32.NewProc("SetProcessDPIAware")
-	procMapVirtualKeyW     = user32.NewProc("MapVirtualKeyW")
+	user32                       = syscall.NewLazyDLL("user32.dll")
+	procSetCursorPos             = user32.NewProc("SetCursorPos")
+	procMouseEvent               = user32.NewProc("mouse_event")
+	procKeybdEvent               = user32.NewProc("keybd_event")
+	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
+	procLockWorkStation          = user32.NewProc("LockWorkStation")
+	procSendInput                = user32.NewProc("SendInput")
+	procSetProcessDPIAware       = user32.NewProc("SetProcessDPIAware")
+	procMapVirtualKeyW           = user32.NewProc("MapVirtualKeyW")
 	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
 	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
 	procGetKeyboardLayout        = user32.NewProc("GetKeyboardLayout")
@@ -44,6 +47,8 @@ const (
 	SM_YVIRTUALSCREEN  = 77
 	SM_CXVIRTUALSCREEN = 78
 	SM_CYVIRTUALSCREEN = 79
+
+	deskRemoteExtraInfo = uintptr(0x4445534B) // 'DESK' signature to bypass low-level curtain input hooks
 
 	MOUSEEVENTF_MOVE        = 0x0001
 	MOUSEEVENTF_LEFTDOWN    = 0x0002
@@ -69,7 +74,7 @@ const (
 	KLF_ACTIVATE              = 0x00000001
 	KLF_REORDER               = 0x00000008
 
-	MAPVK_VK_TO_VSC = 0
+	MAPVK_VK_TO_VSC         = 0
 	SEE_MASK_NOCLOSEPROCESS = 0x00000040
 )
 
@@ -125,37 +130,48 @@ type INPUT struct {
 }
 
 type InputMessage struct {
-	Type   string  `json:"t"`
-	X      float64 `json:"x,omitempty"`
-	Y      float64 `json:"y,omitempty"`
-	DX     float64 `json:"dx,omitempty"`
-	DY     float64 `json:"dy,omitempty"`
-	Button int     `json:"b,omitempty"`
-	Wheel  int     `json:"wheel,omitempty"` // Renamed from "dy" to avoid JSON unmarshal conflict!
-	Key    string  `json:"key,omitempty"`
-	Code   string  `json:"code,omitempty"`
-	Str    string  `json:"str,omitempty"`
-	Lang   string  `json:"lang,omitempty"`
-	Res    string  `json:"res,omitempty"`
-	FPS    int     `json:"fps,omitempty"`
-	Width  int     `json:"w_px,omitempty"`
-	Height int     `json:"h_px,omitempty"`
-	DrawMouse *bool `json:"draw_mouse,omitempty"`
+	Type      string  `json:"t"`
+	X         float64 `json:"x,omitempty"`
+	Y         float64 `json:"y,omitempty"`
+	DX        float64 `json:"dx,omitempty"`
+	DY        float64 `json:"dy,omitempty"`
+	Button    int     `json:"b,omitempty"`
+	Wheel     int     `json:"wheel,omitempty"` // Renamed from "dy" to avoid JSON unmarshal conflict!
+	Key       string  `json:"key,omitempty"`
+	Code      string  `json:"code,omitempty"`
+	Str       string  `json:"str,omitempty"`
+	Lang      string  `json:"lang,omitempty"`
+	Res       string  `json:"res,omitempty"`
+	FPS       int     `json:"fps,omitempty"`
+	Width     int     `json:"w_px,omitempty"`
+	Height    int     `json:"h_px,omitempty"`
+	Preset    string  `json:"preset,omitempty"`
+	Tier      string  `json:"tier,omitempty"`
+	DrawMouse *bool   `json:"draw_mouse,omitempty"`
+	Curtain   *bool   `json:"curtain,omitempty"`
+	Enabled   *bool   `json:"enabled,omitempty"`
+	Screen    *bool   `json:"screen,omitempty"`
+	Input     *bool   `json:"input,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	HasCoords bool    `json:"has_coords,omitempty"`
+	IsBinary  bool    `json:"is_binary,omitempty"`
 }
 
 func (m *InputMessage) UnmarshalJSON(data []byte) error {
 	type Alias InputMessage
 	aux := struct {
 		*Alias
-		RawX *float64 `json:"x"`
-		RawY *float64 `json:"y"`
+		AltType *string  `json:"type"`
+		RawX    *float64 `json:"x"`
+		RawY    *float64 `json:"y"`
 	}{
 		Alias: (*Alias)(m),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
+	}
+	if m.Type == "" && aux.AltType != nil {
+		m.Type = *aux.AltType
 	}
 	if aux.RawX != nil || aux.RawY != nil {
 		m.HasCoords = true
@@ -173,65 +189,65 @@ var keyMap = map[string]uintptr{
 	// Row 1
 	"Escape":    0x1B,
 	"Backquote": 0xC0, "`": 0xC0, "~": 0xC0,
-	"Digit1":    0x31, "1": 0x31,
-	"Digit2":    0x32, "2": 0x32,
-	"Digit3":    0x33, "3": 0x33,
-	"Digit4":    0x34, "4": 0x34,
-	"Digit5":    0x35, "5": 0x35,
-	"Digit6":    0x36, "6": 0x36,
-	"Digit7":    0x37, "7": 0x37,
-	"Digit8":    0x38, "8": 0x38,
-	"Digit9":    0x39, "9": 0x39,
-	"Digit0":    0x30, "0": 0x30,
-	"Minus":     0xBD, "-": 0xBD,
-	"Equal":     0xBB, "=": 0xBB,
+	"Digit1": 0x31, "1": 0x31,
+	"Digit2": 0x32, "2": 0x32,
+	"Digit3": 0x33, "3": 0x33,
+	"Digit4": 0x34, "4": 0x34,
+	"Digit5": 0x35, "5": 0x35,
+	"Digit6": 0x36, "6": 0x36,
+	"Digit7": 0x37, "7": 0x37,
+	"Digit8": 0x38, "8": 0x38,
+	"Digit9": 0x39, "9": 0x39,
+	"Digit0": 0x30, "0": 0x30,
+	"Minus": 0xBD, "-": 0xBD,
+	"Equal": 0xBB, "=": 0xBB,
 	"Backspace": 0x08,
 
 	// Row 2
-	"Tab":          0x09,
-	"KeyQ":         0x51, "q": 0x51, "Q": 0x51,
-	"KeyW":         0x57, "w": 0x57, "W": 0x57,
-	"KeyE":         0x45, "e": 0x45, "E": 0x45,
-	"KeyR":         0x52, "r": 0x52, "R": 0x52,
-	"KeyT":         0x54, "t": 0x54, "T": 0x54,
-	"KeyY":         0x59, "y": 0x59, "Y": 0x59,
-	"KeyU":         0x55, "u": 0x55, "U": 0x55,
-	"KeyI":         0x49, "i": 0x49, "I": 0x49,
-	"KeyO":         0x4F, "o": 0x4F, "O": 0x4F,
-	"KeyP":         0x50, "p": 0x50, "P": 0x50,
-	"BracketLeft":  0xDB, "[": 0xDB,
+	"Tab":  0x09,
+	"KeyQ": 0x51, "q": 0x51, "Q": 0x51,
+	"KeyW": 0x57, "w": 0x57, "W": 0x57,
+	"KeyE": 0x45, "e": 0x45, "E": 0x45,
+	"KeyR": 0x52, "r": 0x52, "R": 0x52,
+	"KeyT": 0x54, "t": 0x54, "T": 0x54,
+	"KeyY": 0x59, "y": 0x59, "Y": 0x59,
+	"KeyU": 0x55, "u": 0x55, "U": 0x55,
+	"KeyI": 0x49, "i": 0x49, "I": 0x49,
+	"KeyO": 0x4F, "o": 0x4F, "O": 0x4F,
+	"KeyP": 0x50, "p": 0x50, "P": 0x50,
+	"BracketLeft": 0xDB, "[": 0xDB,
 	"BracketRight": 0xDD, "]": 0xDD,
-	"Backslash":    0xDC, "\\": 0xDC,
+	"Backslash": 0xDC, "\\": 0xDC,
 
 	// Row 3
-	"CapsLock":  0x14,
-	"KeyA":      0x41, "a": 0x41, "A": 0x41,
-	"KeyS":      0x53, "s": 0x53, "S": 0x53,
-	"KeyD":      0x44, "d": 0x44, "D": 0x44,
-	"KeyF":      0x46, "f": 0x46, "F": 0x46,
-	"KeyG":      0x47, "g": 0x47, "G": 0x47,
-	"KeyH":      0x48, "h": 0x48, "H": 0x48,
-	"KeyJ":      0x4A, "j": 0x4A, "J": 0x4A,
-	"KeyK":      0x4B, "k": 0x4B, "K": 0x4B,
-	"KeyL":      0x4C, "l": 0x4C, "L": 0x4C,
+	"CapsLock": 0x14,
+	"KeyA":     0x41, "a": 0x41, "A": 0x41,
+	"KeyS": 0x53, "s": 0x53, "S": 0x53,
+	"KeyD": 0x44, "d": 0x44, "D": 0x44,
+	"KeyF": 0x46, "f": 0x46, "F": 0x46,
+	"KeyG": 0x47, "g": 0x47, "G": 0x47,
+	"KeyH": 0x48, "h": 0x48, "H": 0x48,
+	"KeyJ": 0x4A, "j": 0x4A, "J": 0x4A,
+	"KeyK": 0x4B, "k": 0x4B, "K": 0x4B,
+	"KeyL": 0x4C, "l": 0x4C, "L": 0x4C,
 	"Semicolon": 0xBA, ";": 0xBA,
-	"Quote":     0xDE, "'": 0xDE,
-	"Enter":     0x0D,
+	"Quote": 0xDE, "'": 0xDE,
+	"Enter": 0x0D,
 
 	// Row 4
-	"ShiftLeft":   0x10,
-	"ShiftRight":  0x10,
-	"Shift":       0x10,
-	"KeyZ":        0x5A, "z": 0x5A, "Z": 0x5A,
-	"KeyX":        0x58, "x": 0x58, "X": 0x58,
-	"KeyC":        0x43, "c": 0x43, "C": 0x43,
-	"KeyV":        0x56, "v": 0x56, "V": 0x56,
-	"KeyB":        0x42, "b": 0x42, "B": 0x42,
-	"KeyN":        0x4E, "n": 0x4E, "N": 0x4E,
-	"KeyM":        0x4D, "m": 0x4D, "M": 0x4D,
-	"Comma":       0xBC, ",": 0xBC,
-	"Period":      0xBE, ".": 0xBE,
-	"Slash":       0xBF, "/": 0xBF,
+	"ShiftLeft":  0x10,
+	"ShiftRight": 0x10,
+	"Shift":      0x10,
+	"KeyZ":       0x5A, "z": 0x5A, "Z": 0x5A,
+	"KeyX": 0x58, "x": 0x58, "X": 0x58,
+	"KeyC": 0x43, "c": 0x43, "C": 0x43,
+	"KeyV": 0x56, "v": 0x56, "V": 0x56,
+	"KeyB": 0x42, "b": 0x42, "B": 0x42,
+	"KeyN": 0x4E, "n": 0x4E, "N": 0x4E,
+	"KeyM": 0x4D, "m": 0x4D, "M": 0x4D,
+	"Comma": 0xBC, ",": 0xBC,
+	"Period": 0xBE, ".": 0xBE,
+	"Slash": 0xBF, "/": 0xBF,
 
 	// Bottom row & Nav
 	"ControlLeft":  0x11,
@@ -244,20 +260,20 @@ var keyMap = map[string]uintptr{
 	"MetaRight":    0x5C,
 	"Meta":         0x5B,
 	"Space":        0x20, " ": 0x20,
-	"ContextMenu":  0x5D,
-	"ArrowLeft":    0x25,
-	"ArrowUp":      0x26,
-	"ArrowRight":   0x27,
-	"ArrowDown":    0x28,
-	"Delete":       0x2E,
-	"Insert":       0x2D,
-	"Home":         0x24,
-	"End":          0x23,
-	"PageUp":       0x21,
-	"PageDown":     0x22,
-	"PrintScreen":  0x2C,
-	"ScrollLock":   0x91,
-	"Pause":        0x13,
+	"ContextMenu": 0x5D,
+	"ArrowLeft":   0x25,
+	"ArrowUp":     0x26,
+	"ArrowRight":  0x27,
+	"ArrowDown":   0x28,
+	"Delete":      0x2E,
+	"Insert":      0x2D,
+	"Home":        0x24,
+	"End":         0x23,
+	"PageUp":      0x21,
+	"PageDown":    0x22,
+	"PrintScreen": 0x2C,
+	"ScrollLock":  0x91,
+	"Pause":       0x13,
 
 	// Function Keys
 	"F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73,
@@ -358,11 +374,13 @@ func sendUnicodeString(text string) {
 		inputs[0].Type = INPUT_KEYBOARD
 		inputs[0].Ki.WScan = ch
 		inputs[0].Ki.DwFlags = KEYEVENTF_UNICODE
+		inputs[0].Ki.DwExtraInfo = deskRemoteExtraInfo
 
 		// Key up
 		inputs[1].Type = INPUT_KEYBOARD
 		inputs[1].Ki.WScan = ch
 		inputs[1].Ki.DwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+		inputs[1].Ki.DwExtraInfo = deskRemoteExtraInfo
 
 		ret, _, _ := procSendInput.Call(2, uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(inputs[0])))
 		if ret == 0 {
@@ -383,28 +401,66 @@ func ReleaseAllKeys() {
 	})
 }
 
-func getVirtualScreenBounds() (x, y, w, h int) {
+type screenBoundsData struct {
+	vx, vy, vw, vh int
+	pw, ph         int
+	expiresAt      int64 // UnixNano
+}
+
+var currentScreenBounds atomic.Pointer[screenBoundsData]
+
+func refreshScreenBounds() *screenBoundsData {
 	vx, _, _ := procGetSystemMetrics.Call(uintptr(SM_XVIRTUALSCREEN))
 	vy, _, _ := procGetSystemMetrics.Call(uintptr(SM_YVIRTUALSCREEN))
 	vw, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXVIRTUALSCREEN))
 	vh, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYVIRTUALSCREEN))
+	w1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXSCREEN))
+	h1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYSCREEN))
 
-	if vw == 0 || vh == 0 {
-		// Fallback to primary display if virtual metrics unavailable
-		w1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXSCREEN))
-		h1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYSCREEN))
-		return 0, 0, int(w1), int(h1)
+	pw := int(w1)
+	ph := int(h1)
+	if pw <= 0 || ph <= 0 {
+		pw, ph = 1920, 1080
 	}
-	return int(vx), int(vy), int(vw), int(vh)
+
+	ivx := int(vx)
+	ivy := int(vy)
+	ivw := int(vw)
+	ivh := int(vh)
+	if ivw <= 0 || ivh <= 0 {
+		ivx, ivy = 0, 0
+		ivw, ivh = pw, ph
+	}
+
+	data := &screenBoundsData{
+		vx:        ivx,
+		vy:        ivy,
+		vw:        ivw,
+		vh:        ivh,
+		pw:        pw,
+		ph:        ph,
+		expiresAt: time.Now().Add(1 * time.Second).UnixNano(),
+	}
+	currentScreenBounds.Store(data)
+	return data
+}
+
+func getScreenBounds() *screenBoundsData {
+	b := currentScreenBounds.Load()
+	if b == nil || time.Now().UnixNano() > b.expiresAt {
+		return refreshScreenBounds()
+	}
+	return b
+}
+
+func getVirtualScreenBounds() (x, y, w, h int) {
+	b := getScreenBounds()
+	return b.vx, b.vy, b.vw, b.vh
 }
 
 func getPrimaryScreenBounds() (w, h int) {
-	w1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXSCREEN))
-	h1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYSCREEN))
-	if w1 == 0 || h1 == 0 {
-		return 1920, 1080
-	}
-	return int(w1), int(h1)
+	b := getScreenBounds()
+	return b.pw, b.ph
 }
 
 func isExtendedKey(vk uintptr) bool {
@@ -412,8 +468,8 @@ func isExtendedKey(vk uintptr) bool {
 	case 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, // PageUp, PageDown, End, Home, Left, Up, Right, Down
 		0x2C, 0x2D, 0x2E, // PrintScreen, Insert, Delete
 		0x5B, 0x5C, 0x5D, // LWin, RWin, Apps/ContextMenu
-		0x6F, 0x90,       // NumpadDivide, NumLock
-		0xA3, 0xA5:       // RControl, RMenu/RAlt
+		0x6F, 0x90, // NumpadDivide, NumLock
+		0xA3, 0xA5: // RControl, RMenu/RAlt
 		return true
 	default:
 		return false
@@ -458,6 +514,7 @@ func sendKeyEvent(vk uintptr, isKeyUp bool) {
 		flags |= KEYEVENTF_EXTENDEDKEY
 	}
 	inp.Ki.DwFlags = flags
+	inp.Ki.DwExtraInfo = deskRemoteExtraInfo
 
 	ret, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), uintptr(unsafe.Sizeof(inp)))
 	if ret == 0 {
@@ -485,6 +542,7 @@ func simulateKeyCombo(vks []uint16) {
 		downInputs[i].Type = INPUT_KEYBOARD
 		downInputs[i].Ki.WVk = vk
 		downInputs[i].Ki.WScan = uint16(scanCode)
+		downInputs[i].Ki.DwExtraInfo = deskRemoteExtraInfo
 		if isExtendedKey(uintptr(vk)) {
 			downInputs[i].Ki.DwFlags |= KEYEVENTF_EXTENDEDKEY
 		}
@@ -502,6 +560,7 @@ func simulateKeyCombo(vks []uint16) {
 		upInputs[i].Ki.WVk = vk
 		upInputs[i].Ki.WScan = uint16(scanCode)
 		upInputs[i].Ki.DwFlags = KEYEVENTF_KEYUP
+		upInputs[i].Ki.DwExtraInfo = deskRemoteExtraInfo
 		if isExtendedKey(uintptr(vk)) {
 			upInputs[i].Ki.DwFlags |= KEYEVENTF_EXTENDEDKEY
 		}
@@ -615,6 +674,7 @@ func sendMouseInput(flags uint32, data uint32, dx, dy int32) {
 	inp.Mi.MouseData = data
 	inp.Mi.Dx = dx
 	inp.Mi.Dy = dy
+	inp.Mi.DwExtraInfo = deskRemoteExtraInfo
 
 	ret, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), uintptr(unsafe.Sizeof(inp)))
 	if ret == 0 {
@@ -680,7 +740,7 @@ func flushMouseBatch() {
 		tx, ty := mouseBatchX, mouseBatchY
 		mouseBatchPending = false
 		mouseBatchMu.Unlock()
-		
+
 		vx, vy, vw, vh := getVirtualScreenBounds()
 		moveCursor(tx, ty, vx, vy, vw, vh)
 	} else {
@@ -689,12 +749,13 @@ func flushMouseBatch() {
 }
 
 func mapCoordsToPrimaryScreen(msgX, msgY float64) (targetX, targetY, vx, vy, vw, vh int) {
-	pw, ph := getPrimaryScreenBounds()
-	vx, vy, vw, vh = getVirtualScreenBounds()
-	
+	b := getScreenBounds()
+	pw, ph := b.pw, b.ph
+	vx, vy, vw, vh = b.vx, b.vy, b.vw, b.vh
+
 	targetX = int(msgX * float64(pw))
 	targetY = int(msgY * float64(ph))
-	
+
 	// Clamp to virtual desktop bounds for multi-monitor support
 	if targetX < vx {
 		targetX = vx
@@ -706,14 +767,20 @@ func mapCoordsToPrimaryScreen(msgX, msgY float64) (targetX, targetY, vx, vy, vw,
 	} else if targetY >= vy+vh {
 		targetY = vy + vh - 1
 	}
-	
+
 	return
 }
 
 func handleInputEvent(msg InputMessage) {
+	normX, normY := msg.X, msg.Y
+	if msg.IsBinary && (msg.HasCoords || msg.X > 0 || msg.Y > 0) {
+		normX = msg.X / 65535.0
+		normY = msg.Y / 65535.0
+	}
+
 	switch msg.Type {
 	case "mm":
-		targetX, targetY, _, _, _, _ := mapCoordsToPrimaryScreen(msg.X, msg.Y)
+		targetX, targetY, _, _, _, _ := mapCoordsToPrimaryScreen(normX, normY)
 		mouseBatcher.Do(startMouseBatcher)
 		mouseBatchMu.Lock()
 		mouseBatchX = targetX
@@ -728,7 +795,7 @@ func handleInputEvent(msg InputMessage) {
 	case "md":
 		flushMouseBatch()
 		if msg.HasCoords || msg.X > 0 || msg.Y > 0 {
-			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(msg.X, msg.Y)
+			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(normX, normY)
 			moveCursor(targetX, targetY, vx, vy, vw, vh)
 		}
 		var flag uint32
@@ -747,7 +814,7 @@ func handleInputEvent(msg InputMessage) {
 	case "mu":
 		flushMouseBatch()
 		if msg.HasCoords || msg.X > 0 || msg.Y > 0 {
-			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(msg.X, msg.Y)
+			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(normX, normY)
 			moveCursor(targetX, targetY, vx, vy, vw, vh)
 		}
 		var flag uint32
@@ -796,7 +863,7 @@ func handleInputEvent(msg InputMessage) {
 		switchHostLayout(msg.Lang)
 
 	case "quality":
-		applyQualityUpdate(msg.Res, msg.Width, msg.Height, msg.FPS)
+		applyQualityUpdate(msg.Res, msg.Width, msg.Height, msg.FPS, msg.Preset, msg.Tier)
 
 	case "lock":
 		// Lock workstation via official Windows API
@@ -867,4 +934,66 @@ func relaunchElevated() error {
 		_ = windows.CloseHandle(windows.Handle(sei.HProcess))
 	}
 	return nil
+}
+
+// parseBinaryInput decodes high-frequency compact binary mouse events directly without JSON allocations.
+// Opcodes:
+// 0x01: mm   - [0x01, x_hi, x_lo, y_hi, y_lo] (5 bytes)
+// 0x02: md   - [0x02, btn, x_hi, x_lo, y_hi, y_lo] (6 bytes)
+// 0x03: mu   - [0x03, btn, x_hi, x_lo, y_hi, y_lo] (6 bytes)
+// 0x04: mw   - [0x04, wheel_int8] (2 bytes)
+// 0x05: mrel - [0x05, dx_hi, dx_lo, dy_hi, dy_lo] (5 bytes)
+func parseBinaryInput(data []byte) (InputMessage, bool) {
+	if len(data) == 0 {
+		return InputMessage{}, false
+	}
+	switch data[0] {
+	case 0x01: // Mouse Move (mm)
+		if len(data) < 5 {
+			return InputMessage{}, false
+		}
+		x := float64(binary.BigEndian.Uint16(data[1:3]))
+		y := float64(binary.BigEndian.Uint16(data[3:5]))
+		return InputMessage{Type: "mm", X: x, Y: y, HasCoords: true, IsBinary: true}, true
+
+	case 0x02: // Mouse Down (md)
+		if len(data) < 2 {
+			return InputMessage{}, false
+		}
+		btn := int(data[1])
+		if len(data) >= 6 {
+			x := float64(binary.BigEndian.Uint16(data[2:4]))
+			y := float64(binary.BigEndian.Uint16(data[4:6]))
+			return InputMessage{Type: "md", Button: btn, X: x, Y: y, HasCoords: true, IsBinary: true}, true
+		}
+		return InputMessage{Type: "md", Button: btn, IsBinary: true}, true
+
+	case 0x03: // Mouse Up (mu)
+		if len(data) < 2 {
+			return InputMessage{}, false
+		}
+		btn := int(data[1])
+		if len(data) >= 6 {
+			x := float64(binary.BigEndian.Uint16(data[2:4]))
+			y := float64(binary.BigEndian.Uint16(data[4:6]))
+			return InputMessage{Type: "mu", Button: btn, X: x, Y: y, HasCoords: true, IsBinary: true}, true
+		}
+		return InputMessage{Type: "mu", Button: btn, IsBinary: true}, true
+
+	case 0x04: // Mouse Wheel (mw)
+		if len(data) < 2 {
+			return InputMessage{}, false
+		}
+		wheel := int(int8(data[1]))
+		return InputMessage{Type: "mw", Wheel: wheel, IsBinary: true}, true
+
+	case 0x05: // Mouse Move Relative (mrel)
+		if len(data) < 5 {
+			return InputMessage{}, false
+		}
+		dx := float64(int16(binary.BigEndian.Uint16(data[1:3])))
+		dy := float64(int16(binary.BigEndian.Uint16(data[3:5])))
+		return InputMessage{Type: "mrel", DX: dx, DY: dy, IsBinary: true}, true
+	}
+	return InputMessage{}, false
 }

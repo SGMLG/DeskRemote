@@ -1,0 +1,110 @@
+{
+  "desktop": {
+    "telemetry": {
+      "topVisible": true,
+      "statusDotClass": "status-dot",
+      "statusText": "Качество применено (1920x1080 60 FPS)",
+      "latencyText": "0 ms",
+      "latencyVisible": true,
+      "bitrateText": "8.1 Mbps",
+      "bitrateVisible": true,
+      "lanText": "[LAN]",
+      "lanVisible": true,
+      "fpsText": "-- FPS",
+      "fpsVisible": true,
+      "resText": "FHD",
+      "resVisible": true,
+      "decoderText": "[WC-GL2]",
+      "decoderVisible": true
+    },
+    "dock": {
+      "dockVisible": true,
+      "liveVisible": true,
+      "timerText": "00:00:04",
+      "macrosVisible": true,
+      "keyboardVisible": true,
+      "trackpadVisible": true,
+      "gameHUDVisible": true,
+      "audioVisible": true,
+      "audioIconText": "🔇",
+      "settingsVisible": true,
+      "fsVisible": true,
+      "logoutVisible": true
+    },
+    "audio_toggle": {
+      "on": {
+        "icon": "🔊"
+      },
+      "off": {
+        "icon": "🔇"
+      }
+    },
+    "stats_card": {
+      "cardVisible": true,
+      "statRtt": null,
+      "statFps": "-- FPS",
+      "statBitrate": "8.0 Mbps",
+      "statLoss": null,
+      "statJitter": "Джиттер: 6 ms",
+      "statTotalData": null,
+      "statDecoder": "WebCodecs (WebGL 2.0 Worker)",
+      "statResolution": "1920×1080",
+      "statNetworkType": "Direct LAN (P2P)",
+      "statSessionTime": "00:00:12"
+    },
+    "game_mode": {
+      "on": {
+        "isGameMode": true,
+        "statusText": "Мышь зафиксирована (Pointer Lock)"
+      },
+      "off": {
+        "isGameMode": false,
+        "statusText": "Игровой режим выключен"
+      }
+    }
+  },
+  "mobile": {
+    "stream": {
+      "backend": null,
+      "videoReadyState": 4,
+      "videoWidth": 1920,
+      "videoHeight": 1080,
+      "resBadge": "FHD",
+      "decBadge": "[V]"
+    },
+    "gaming_hud": {
+      "hudVisible": true,
+      "hasDpad": true,
+      "actionButtonsCount": 10
+    }
+  },
+  "quality_switch": {
+    "to_720p_30fps": {
+      "resBadge": "HD",
+      "statusText": "Качество применено (1280x720 30 FPS)",
+      "fpsBadge": "17 FPS",
+      "currentSettingRes": null,
+      "currentSettingFps": null,
+      "canvasWidth": null,
+      "canvasHeight": null,
+      "inbound": {
+        "framesReceived": 0,
+        "framesDecoded": 0,
+        "bytesReceived": 21230322
+      }
+    },
+    "restored_1080p_60fps": {
+      "resBadge": "HD",
+      "statusText": "Качество применено (1920x1080 60 FPS)",
+      "currentSettingRes": null,
+      "currentSettingFps": null,
+      "canvasWidth": null,
+      "canvasHeight": null
+    },
+    "custom_fps_45": {
+      "currentSettingFps": null,
+      "statusText": "Качество применено (1920x1080 45 FPS)"
+    }
+  },
+  "errors": []
+}

@@ -1,6 +1,7 @@
 # DeskRemote 1-Click Local Build Script
 param(
-    [switch]$NoUpx
+    [switch]$NoUpx,
+    [switch]$MakeZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,13 +53,19 @@ if (-not (Test-Path $rsrcExe)) {
     $rsrcCmd = Get-Command rsrc.exe -ErrorAction SilentlyContinue
     if ($rsrcCmd) { $rsrcExe = $rsrcCmd.Source }
 }
-if ((Test-Path $rsrcExe) -and (Test-Path $manifestSource)) {
-    Write-Host ">>> Embedding manifest into rsrc.syso..." -ForegroundColor Cyan
-    & $rsrcExe -manifest $manifestSource -arch amd64 -o (Join-Path $PSScriptRoot "rsrc.syso")
+$resourceFile = Join-Path $PSScriptRoot "rsrc.syso"
+try {
+    if ((Test-Path $rsrcExe) -and (Test-Path $manifestSource)) {
+        Write-Host ">>> Embedding manifest into rsrc.syso..." -ForegroundColor Cyan
+        & $rsrcExe -manifest $manifestSource -arch amd64 -o $resourceFile
+        if ($LASTEXITCODE -ne 0) { throw "rsrc failed with exit code $LASTEXITCODE" }
+    }
+    go build -ldflags "-H=windowsgui -s -w" -o "$DistDir\DeskRemote.exe" .
+    if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
+} finally {
+    # Keep generated resources out of the source tree and test builds.
+    Remove-Item $resourceFile -Force -ErrorAction SilentlyContinue
 }
-go build -ldflags "-H=windowsgui -s -w" -o "$DistDir\DeskRemote.exe" .
-# Clean up rsrc.syso so that unit tests can run without elevation prompt
-Remove-Item (Join-Path $PSScriptRoot "rsrc.syso") -Force -ErrorAction SilentlyContinue
 # Clean up loose manifest in dist to avoid ERROR_NOT_SUPPORTED (50)
 $distManifest = Join-Path $DistDir "DeskRemote.exe.manifest"
 if (Test-Path $distManifest) {
@@ -93,6 +100,7 @@ if (-not $NoUpx) {
             if (Test-Path $binPath) {
                 Write-Host ">>> Packing $bin with UPX..." -ForegroundColor Cyan
                 & $upxExe -9 $binPath
+                if ($LASTEXITCODE -ne 0) { throw "UPX failed for $bin with exit code $LASTEXITCODE" }
             }
         }
     } else {
@@ -100,14 +108,44 @@ if (-not $NoUpx) {
     }
 }
 
-# 5. Release ZIP
-Write-Host ">>> [5/5] Creating Release ZIP..." -ForegroundColor Cyan
-$version = Get-Content (Join-Path $PSScriptRoot "VERSION") -ErrorAction SilentlyContinue
-if (-not $version) { $version = "1.4.0" }
-$zipName = "DeskRemote-v$version-Windows-x64.zip"
-$zipPath = Join-Path $PSScriptRoot $zipName
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path "$DistDir\*" -DestinationPath $zipPath -Force
+# Record the exact toolchain and output hashes alongside the generated files.
+$manifest = [System.Collections.Generic.List[string]]::new()
+$manifest.Add("DeskRemote build manifest")
+$manifest.Add("Version: $((Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim())")
+$manifest.Add("Go: $(& go version)")
+$manifest.Add("Built: $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))")
+foreach ($name in @("DeskRemote.exe", "cloudflared.exe", "ffmpeg.exe")) {
+    $path = Join-Path $DistDir $name
+    if (Test-Path $path) { $manifest.Add("$name SHA256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash)") }
+}
+[System.IO.File]::WriteAllLines((Join-Path $DistDir "BUILD-MANIFEST.txt"), $manifest, [System.Text.UTF8Encoding]::new($false))
 
-Write-Host ">>> Build successful! Created $zipName" -ForegroundColor Green
+# 5. Release ZIP (Optional, strictly upon explicit request)
+if ($MakeZip) {
+    Write-Host ">>> [5/5] Creating Release ZIP..." -ForegroundColor Cyan
+    $required = @("DeskRemote.exe", "cloudflared.exe", "ffmpeg.exe")
+    foreach ($name in $required) {
+        if (-not (Test-Path (Join-Path $DistDir $name))) { throw "Required release file is missing: $name" }
+    }
+    $versionPath = Join-Path $PSScriptRoot "VERSION"
+    if (-not (Test-Path $versionPath)) { throw "VERSION file is missing" }
+    $version = (Get-Content $versionPath -Raw).Trim()
+    if (-not $version) { throw "VERSION file is empty" }
+    $zipName = "DeskRemote-v$version-Windows-x64.zip"
+    $zipPath = Join-Path $PSScriptRoot $zipName
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    $packageFiles = @(
+        (Join-Path $DistDir "DeskRemote.exe"),
+        (Join-Path $DistDir "cloudflared.exe"),
+        (Join-Path $DistDir "ffmpeg.exe"),
+        (Join-Path $DistDir "BUILD-MANIFEST.txt"),
+        (Join-Path $PSScriptRoot "README.md"),
+        (Join-Path $PSScriptRoot "LICENSE")
+    )
+    Compress-Archive -Path $packageFiles -DestinationPath $zipPath -Force
+    Write-Host ">>> Release ZIP created: $zipName" -ForegroundColor Green
+} else {
+    Write-Host ">>> [5/5] Skipping Release ZIP packaging (use -MakeZip to package)." -ForegroundColor Yellow
+}
 
+Write-Host ">>> Build completed successfully in $DistDir" -ForegroundColor Green

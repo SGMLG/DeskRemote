@@ -2,14 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	_ "embed"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,12 +16,10 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/cc"
-	"github.com/pion/interceptor/pkg/gcc"
-	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/sys/windows/svc"
 )
 
 //go:embed index.html
@@ -37,178 +31,212 @@ var upgrader = websocket.Upgrader{
 		if origin == "" {
 			return true
 		}
-		u, err := url.Parse(origin)
-		if err != nil {
-			return false
-		}
-		originHost := u.Hostname()
-		if originHost == "" {
-			return false
-		}
-
-		reqHost, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
-			reqHost = r.Host
-		}
-
-		if strings.EqualFold(originHost, reqHost) {
-			return true
-		}
-
-		ip := net.ParseIP(originHost)
-		reqIP := net.ParseIP(reqHost)
-
-		isOriginLoopback := (ip != nil && ip.IsLoopback()) || originHost == "localhost"
-		isReqLoopback := (reqIP != nil && reqIP.IsLoopback()) || reqHost == "localhost"
-		if isOriginLoopback && isReqLoopback {
-			return true
-		}
-
-		if ip != nil && IsPrivateIPv4(ip) {
-			if reqIP != nil && IsPrivateIPv4(reqIP) {
-				return true
-			}
-		}
-
-		return false
+		return sameRequestOrigin(origin, r.Host)
 	},
 }
 
+type ICEServerInfo struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+// globalCfg holds the live configuration; access via globalCfgMu.
+var (
+	globalCfgMu       sync.RWMutex
+	globalCfg         Config
+	tunnelRestartChan = make(chan struct{}, 1) // signals tunnel goroutine to restart
+)
+
 type SignalMessage struct {
-	Type      string                   `json:"type"`
-	T         string                   `json:"t,omitempty"`
-	Pin       string                   `json:"pin,omitempty"`
-	SDP       string                   `json:"sdp,omitempty"`
-	Candidate *webrtc.ICECandidateInit `json:"candidate,omitempty"`
-	Res       string                   `json:"res,omitempty"`
-	FPS       int                      `json:"fps,omitempty"`
-	Width     int                      `json:"w_px,omitempty"`
-	Height    int                      `json:"h_px,omitempty"`
-	DrawMouse *bool                    `json:"draw_mouse,omitempty"`
-	Message   string                   `json:"message,omitempty"`
-	Error     string                   `json:"error,omitempty"`
+	Type              string                   `json:"type"`
+	T                 string                   `json:"t,omitempty"`
+	Pin               string                   `json:"pin,omitempty"`
+	SessionToken      string                   `json:"session_token,omitempty"`
+	PINChangeRequired bool                     `json:"pin_change_required,omitempty"`
+	SDP               string                   `json:"sdp,omitempty"`
+	Candidate         *webrtc.ICECandidateInit `json:"candidate,omitempty"`
+	Res               string                   `json:"res,omitempty"`
+	FPS               int                      `json:"fps,omitempty"`
+	Width             int                      `json:"w_px,omitempty"`
+	Height            int                      `json:"h_px,omitempty"`
+	Preset            string                   `json:"preset,omitempty"`
+	Tier              string                   `json:"tier,omitempty"`
+	DrawMouse         *bool                    `json:"draw_mouse,omitempty"`
+	LANURL            string                   `json:"lan_url,omitempty"`
+	QoS               string                   `json:"qos,omitempty"`
+	Codec             string                   `json:"codec,omitempty"`
+	ICEServers        []ICEServerInfo          `json:"ice_servers,omitempty"`
+	Message           string                   `json:"message,omitempty"`
+	Error             string                   `json:"error,omitempty"`
 }
 
-type PinRateLimiter struct {
-	mu           sync.Mutex
-	attempts     map[string]int
-	attemptTimes map[string]time.Time
-	lockouts     map[string]time.Time
+// runHotRestartableTunnel manages the Cloudflare tunnel lifecycle, supporting hot restarts
+// via tunnelRestartChan and safely waiting for the previous cloudflared process to terminate.
+func runHotRestartableTunnel(ctx context.Context, tgBot *TelegramBot, lanURL string) {
+	var tunnelCancel context.CancelFunc
+	var tunnelDone chan struct{}
+
+	startTunnel := func() {
+		if tunnelCancel != nil {
+			tunnelCancel()
+			if tunnelDone != nil {
+				select {
+				case <-tunnelDone:
+				case <-time.After(3 * time.Second):
+					logToFile("[Tunnel] Предупреждение: таймаут ожидания завершения предыдущего cloudflared")
+				}
+			}
+		}
+		var tunnelCtx context.Context
+		tunnelCtx, tunnelCancel = context.WithCancel(ctx)
+		tunnelDone = make(chan struct{})
+		globalCfgMu.RLock()
+		token := globalCfg.TunnelToken
+		globalCfgMu.RUnlock()
+
+		doneCh := tunnelDone
+		thisCtx := tunnelCtx
+		go func() {
+			defer close(doneCh)
+			startCloudflareTunnel(thisCtx, token, func(url string) {
+				notifyURLReady(url, lanURL)
+				if tgBot != nil {
+					globalCfgMu.RLock()
+					pin := globalCfg.PIN
+					globalCfgMu.RUnlock()
+					tgBot.NotifyTunnelReady(url, lanURL, pin)
+				}
+			})
+		}()
+	}
+
+	startTunnel()
+
+	for {
+		select {
+		case <-ctx.Done():
+			if tunnelCancel != nil {
+				tunnelCancel()
+				if tunnelDone != nil {
+					select {
+					case <-tunnelDone:
+					case <-time.After(2 * time.Second):
+					}
+				}
+			}
+			return
+		case <-tunnelRestartChan:
+			logToFile("[Tunnel] Получен сигнал перезапуска туннеля с новым токеном")
+			startTunnel()
+		}
+	}
 }
 
-var rateLimiter = &PinRateLimiter{
-	attempts:     make(map[string]int),
-	attemptTimes: make(map[string]time.Time),
-	lockouts:     make(map[string]time.Time),
-}
+func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
 
-func init() {
-	// Background cleanup of expired RateLimiter entries to prevent memory leak
+	// Store initial config globally so /api/config handlers can access it.
+	globalCfgMu.Lock()
+	globalCfg = cfg
+	globalCfgMu.Unlock()
+
+	setProcessAboveNormalPriority()
+	timerCleanup := initSystemTimerResolution()
+	initWindowsQoS()
+
+	broadcaster.SetForceDXGI(cfg.ForceDXGI)
+	broadcaster.SetDrawMouse(cfg.DrawMouse)
+	if cfg.QualityPreset != "" {
+		broadcaster.SetQualityPreset(cfg.QualityPreset)
+	}
+	broadcaster.SetExternalSource(true)
+	audioBroadcaster.SetExternalSource(true)
+
+	sm, err := NewSessionManager()
+	if err != nil {
+		logToFile(fmt.Sprintf("[Service] Ошибка инициализации диспетчера сессий: %v", err))
+	} else {
+		globalSessionMgr = sm
+		sm.Start(ctx)
+		SetCurtainStateCallback(func(screenActive, inputActive bool) {
+			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+				_ = globalSessionMgr.SendCurtainState(screenActive, inputActive)
+			}
+		})
+	}
+
+	handler := setupHTTPRoutes(cfg)
+	server := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+
 	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			rateLimiter.mu.Lock()
-			now := time.Now()
-			for ip, lockUntil := range rateLimiter.lockouts {
-				if now.After(lockUntil) {
-					delete(rateLimiter.lockouts, ip)
-					delete(rateLimiter.attempts, ip)
-					if rateLimiter.attemptTimes != nil {
-						delete(rateLimiter.attemptTimes, ip)
-					}
-				}
-			}
-			if rateLimiter.attemptTimes != nil {
-				for ip, t := range rateLimiter.attemptTimes {
-					if now.Sub(t) > 10*time.Minute {
-						delete(rateLimiter.attempts, ip)
-						delete(rateLimiter.attemptTimes, ip)
-					}
-				}
-			}
-			rateLimiter.mu.Unlock()
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logToFile(fmt.Sprintf("[HTTP] Ошибка ListenAndServe службы: %v", err))
 		}
 	}()
+
+	primaryLAN := GetPrimaryLocalIP()
+	lanURL := fmt.Sprintf("http://%s:8080", primaryLAN)
+	logToFile(fmt.Sprintf("[LAN] Служба активна. Локальный доступ в сети: %s", lanURL))
+
+	var tgBot *TelegramBot
+	if cfg.TelegramBotToken != "" {
+		tgBot = NewTelegramBot(cfg.TelegramBotToken, cfg.TelegramChatID, cfg.PIN)
+		tgBot.Start()
+	}
+
+	// Hot-restartable Cloudflare Tunnel: watches tunnelRestartChan for token changes.
+	go runHotRestartableTunnel(ctx, tgBot, lanURL)
+
+	var shutdownOnce sync.Once
+	serviceCancel := func() {
+		shutdownOnce.Do(func() {
+			logToFile("[Service] Остановка фоновых компонентов службы...")
+			ResetCurtainModeFailsafe()
+			cancel()
+			if globalSessionMgr != nil {
+				globalSessionMgr.Stop()
+				globalSessionMgr = nil
+			}
+			if tgBot != nil {
+				tgBot.Stop()
+			}
+			broadcaster.Stop()
+			audioBroadcaster.Stop()
+			shutCtx, sCancel := context.WithTimeout(context.Background(), 1*time.Second)
+			_ = server.Shutdown(shutCtx)
+			sCancel()
+			_ = server.Close()
+			timerCleanup()
+			closeLogger()
+		})
+	}
+
+	return ctx, serviceCancel
 }
 
-func getClientIP(r *http.Request) string {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		ip = r.RemoteAddr
-	}
-	if ip == "127.0.0.1" || ip == "::1" || ip == "localhost" {
-		if cfIP := r.Header.Get("CF-Connecting-IP"); cfIP != "" {
-			return strings.TrimSpace(cfIP)
-		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			return strings.TrimSpace(parts[0])
+var procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
+
+func hideConsoleWindowFailsafe() {
+	if procGetConsoleWindow.Find() == nil {
+		if hwnd, _, _ := procGetConsoleWindow.Call(); hwnd != 0 {
+			procShowWindow.Call(hwnd, 0 /* SW_HIDE */)
 		}
 	}
-	return ip
-}
-
-func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expectedPin string) (bool, string) {
-	ip := getClientIP(r)
-
-	limiter.mu.Lock()
-	defer limiter.mu.Unlock()
-
-	if limiter.attemptTimes == nil {
-		limiter.attemptTimes = make(map[string]time.Time)
-	}
-
-	now := time.Now()
-	if lockUntil, locked := limiter.lockouts[ip]; locked {
-		if now.Before(lockUntil) {
-			remaining := int(time.Until(lockUntil).Seconds())
-			return false, fmt.Sprintf("Слишком много неверных попыток. IP заблокирован на %d сек.", remaining)
-		}
-		delete(limiter.lockouts, ip)
-		delete(limiter.attempts, ip)
-		delete(limiter.attemptTimes, ip)
-	}
-
-	if t, exists := limiter.attemptTimes[ip]; exists {
-		if now.Sub(t) > 10*time.Minute {
-			delete(limiter.attempts, ip)
-			delete(limiter.attemptTimes, ip)
-		}
-	}
-
-	valid := expectedPin == "" || subtle.ConstantTimeCompare([]byte(providedPin), []byte(expectedPin)) == 1
-	if !valid {
-		limiter.attempts[ip]++
-		limiter.attemptTimes[ip] = now
-		count := limiter.attempts[ip]
-		if count >= 5 {
-			limiter.lockouts[ip] = now.Add(5 * time.Minute)
-			logToFile(fmt.Sprintf("[Security] IP %s заблокирован на 5 минут после %d неудачных попыток ввода PIN", ip, count))
-			return false, "Слишком много неверных попыток. Доступ заблокирован на 5 минут."
-		}
-		logToFile(fmt.Sprintf("[Security] Неверный PIN от IP %s (попытка %d/5)", ip, count))
-		return false, "Неверный PIN-код"
-	}
-
-	delete(limiter.attempts, ip)
-	delete(limiter.attemptTimes, ip)
-	return true, ""
-}
-
-func securityHeadersMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' ws: wss: blob: data: https://*.trycloudflare.com")
-		next.ServeHTTP(w, r)
-	})
 }
 
 func main() {
+	hideConsoleWindowFailsafe()
 	if exePath, err := os.Executable(); err == nil {
 		_ = os.Chdir(filepath.Dir(exePath))
+	}
+
+	// 1. Check if running under Windows Service Control Manager (Session 0)
+	isService, err := svc.IsWindowsService()
+	if err == nil && isService {
+		cfg := loadConfig()
+		runDeskRemoteAsService(cfg)
+		return
 	}
 
 	// Enable DPI awareness for accurate multi-monitor and scaled coordinates
@@ -216,18 +244,61 @@ func main() {
 		_, _, _ = procSetProcessDPIAware.Call()
 	}
 
+	// Optimize process priority for ultra-low latency
+	setProcessAboveNormalPriority()
+
+	// Switch Windows system timer resolution to 1ms for ultra-low scheduling latency
+	timerCleanup := initSystemTimerResolution()
+	defer timerCleanup()
+
+	// Initialize Windows QoS / DSCP packet marking (DSCP 34 / AF41 -> WMM AC_VI)
+	initWindowsQoS()
+
 	checkDependencies()
 
 	cfg := loadConfig()
 
+	serviceFlag := flag.String("service", "", "Управление службой Windows: install, uninstall, start, stop, status")
 	tokenFlag := flag.String("token", cfg.TunnelToken, "Cloudflare Tunnel Token")
-	pinFlag := flag.String("pin", cfg.PIN, "PIN-код для доступа к экрану")
+	pinFlag := flag.String("pin", "", "Задать PIN-код для доступа к экрану (6–16 цифр)")
 	tgTokenFlag := flag.String("tg-token", cfg.TelegramBotToken, "Telegram Bot Token")
 	tgChatFlag := flag.Int64("tg-chat", cfg.TelegramChatID, "Telegram Chat ID владельца")
 	noElevateFlag := flag.Bool("no-elevate", false, "Не запрашивать повышение прав администратора")
 	forceDXGIFlag := flag.Bool("force-dxgi", cfg.ForceDXGI, "Принудительно использовать DXGI захват (ddagrab) без fallback на GDI")
 	drawMouseFlag := flag.Bool("draw-mouse", cfg.DrawMouse, "Отрисовывать курсор мыши на сервере через DXGI (draw_mouse)")
+	workerFlag := flag.Bool("worker", false, "Запустить в режиме интерактивного агента сессии (Worker)")
+	ipcFlag := flag.String("ipc", "", "IPC адрес мастера (Session 0)")
+	workerTokenFlag := flag.String("worker-token", "", "Секретный токен для авторизации в IPC")
+	sessionFlag := flag.Uint("session-id", 1, "ID сессии Windows")
 	flag.Parse()
+	pinWasExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "pin" {
+			pinWasExplicit = true
+		}
+	})
+
+	if *workerFlag {
+		token := *workerTokenFlag
+		if token == "" {
+			token = os.Getenv("DESKREMOTE_IPC_TOKEN")
+		}
+		if err := runSessionWorker(*ipcFlag, token, uint32(*sessionFlag)); err != nil {
+			logToFile(fmt.Sprintf("[Worker] Ошибка работы агента сессии: %v", err))
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if *serviceFlag != "" {
+		handled, sErr := HandleServiceCommand(*serviceFlag)
+		if handled {
+			if sErr != nil {
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
+	}
 
 	if !isProcessElevated() {
 		if *noElevateFlag {
@@ -249,8 +320,14 @@ func main() {
 	if *tokenFlag != "" {
 		cfg.TunnelToken = *tokenFlag
 	}
-	if *pinFlag != "" {
+	if pinWasExplicit && *pinFlag != "" {
+		if !validPIN(*pinFlag) {
+			logToFile("[Security] -pin должен содержать от 6 до 16 цифр.")
+			os.Exit(2)
+		}
 		cfg.PIN = *pinFlag
+		cfg.PINChangeRequired = false
+		saveConfig(cfg)
 	}
 	if *tgTokenFlag != "" {
 		cfg.TelegramBotToken = *tgTokenFlag
@@ -266,66 +343,14 @@ func main() {
 		cfg.DrawMouse = *drawMouseFlag
 	}
 	broadcaster.SetDrawMouse(cfg.DrawMouse)
+	if cfg.QualityPreset != "" {
+		broadcaster.SetQualityPreset(cfg.QualityPreset)
+	}
 
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Expires", "0")
-		w.Write(indexHTML)
-	})
-
-	http.HandleFunc("/manifest.json", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		w.Write([]byte(`{
-  "name": "DeskRemote - Удаленное управление",
-  "short_name": "DeskRemote",
-  "description": "Быстрый пульт дистанционного управления ПК через WebRTC",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#070b14",
-  "theme_color": "#070b14",
-  "orientation": "any",
-  "icons": [
-    {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
-  ]
-}`))
-	})
-
-	http.HandleFunc("/icon.svg", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b1329"/>
-      <stop offset="100%" stop-color="#141e33"/>
-    </linearGradient>
-    <linearGradient id="screenGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#0e1726"/>
-      <stop offset="100%" stop-color="#050a12"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <rect x="72" y="96" width="368" height="236" rx="20" fill="url(#screenGrad)" stroke="#38bdf8" stroke-width="8"/>
-  <path d="M190 214 L256 160 L322 214" fill="none" stroke="#38bdf8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"/>
-  <path d="M210 236 L256 198 L302 236" fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
-  <polygon points="256,230 256,280 270,266 286,276 292,266 276,256 290,256" fill="#38bdf8"/>
-  <path d="M232 332 L224 396 L288 396 L280 332 Z" fill="#1e293b"/>
-  <rect x="180" y="396" width="152" height="18" rx="9" fill="#334155"/>
-  <circle cx="256" cy="122" r="6" fill="#22c55e"/>
-</svg>`))
-	})
-
-	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		handleSignaling(w, r, cfg.PIN)
-	})
+	// Store initial config globally so /api/config handlers can access it.
+	globalCfgMu.Lock()
+	globalCfg = cfg
+	globalCfgMu.Unlock()
 
 	var tgBot *TelegramBot
 	if cfg.TelegramBotToken != "" {
@@ -334,8 +359,8 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	handler := securityHeadersMiddleware(http.DefaultServeMux)
-	server := &http.Server{Addr: ":8080", Handler: handler}
+	handler := setupHTTPRoutes(cfg)
+	server := &http.Server{Addr: ":8080", Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -347,24 +372,24 @@ func main() {
 	lanURL := fmt.Sprintf("http://%s:8080", primaryLAN)
 	logToFile(fmt.Sprintf("[LAN] Локальный доступ в домашней сети: %s (все адаптеры: %s)", lanURL, strings.Join(GetLocalIPv4Addresses(), ", ")))
 
-	go startCloudflareTunnel(ctx, cfg.TunnelToken, func(url string) {
-		notifyURLReady(url, lanURL)
-		if tgBot != nil {
-			tgBot.NotifyTunnelReady(url, lanURL, cfg.PIN)
-		}
-	})
+	go runHotRestartableTunnel(ctx, tgBot, lanURL)
 
 	var shutdownOnce sync.Once
 	shutdownApp := func() {
 		shutdownOnce.Do(func() {
-			logToFile("[Main] Завершение работы DeskRemote (Graceful Shutdown)...")
+			logToFile("[Main] Остановка сервера...")
+			ResetCurtainModeFailsafe()
 			cancel()
 			if tgBot != nil {
 				tgBot.Stop()
 			}
 			broadcaster.Stop()
 			audioBroadcaster.Stop()
-			_ = server.Shutdown(context.Background())
+			shutCtx, sCancel := context.WithTimeout(context.Background(), 1*time.Second)
+			_ = server.Shutdown(shutCtx)
+			sCancel()
+			_ = server.Close()
+			timerCleanup()
 			closeLogger()
 		})
 	}
@@ -453,6 +478,36 @@ func RegisterDefaultCodecs(mediaEngine *webrtc.MediaEngine) error {
 		return err
 	}
 
+	// Next-Gen Video Codec: AV1 (RFC 9053) for up to 40% bitrate savings
+	_ = mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeAV1,
+			ClockRate: 90000,
+			RTCPFeedback: []webrtc.RTCPFeedback{
+				{Type: "nack", Parameter: "pli"},
+				{Type: "ccm", Parameter: "fir"},
+				{Type: "goog-remb", Parameter: ""},
+				{Type: webrtc.TypeRTCPFBTransportCC, Parameter: ""},
+			},
+		},
+		PayloadType: 95,
+	}, webrtc.RTPCodecTypeVideo)
+
+	// Next-Gen Video Codec: HEVC / H.265 (RFC 7798)
+	_ = mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeH265,
+			ClockRate: 90000,
+			RTCPFeedback: []webrtc.RTCPFeedback{
+				{Type: "nack", Parameter: "pli"},
+				{Type: "ccm", Parameter: "fir"},
+				{Type: "goog-remb", Parameter: ""},
+				{Type: webrtc.TypeRTCPFBTransportCC, Parameter: ""},
+			},
+		},
+		PayloadType: 94,
+	}, webrtc.RTPCodecTypeVideo)
+
 	h264Codecs := []struct {
 		payloadType webrtc.PayloadType
 		fmtp        string
@@ -506,386 +561,18 @@ func RegisterDefaultCodecs(mediaEngine *webrtc.MediaEngine) error {
 	return nil
 }
 
-func applyQualityUpdate(res string, w, h, fps int) {
+func applyQualityUpdate(res string, w, h, fps int, preset, tier string) {
+	if preset == "auto" {
+		broadcaster.SetQualityPreset("auto")
+		if tier != "" {
+			broadcaster.SetAutoTier(tier, fps)
+		}
+	} else if preset != "" {
+		broadcaster.SetQualityPreset(preset)
+	}
 	parsedW, parsedH := parseResolution(res)
 	if w > 0 && h > 0 {
 		parsedW, parsedH = w, h
 	}
 	broadcaster.UpdateQuality(parsedW, parsedH, fps)
-}
-
-func handleSignaling(w http.ResponseWriter, r *http.Request, expectedPin string) {
-	ws, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer ws.Close()
-
-	var wsMutex sync.Mutex
-	sendWS := func(msg SignalMessage) {
-		wsMutex.Lock()
-		defer wsMutex.Unlock()
-		_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		_ = ws.WriteJSON(msg)
-	}
-
-	_, rawMsg, err := ws.ReadMessage()
-	if err != nil {
-		return
-	}
-	var authMsg SignalMessage
-	if err := json.Unmarshal(rawMsg, &authMsg); err != nil || authMsg.Type != "auth" {
-		return
-	}
-	ok, errMsg := rateLimiter.CheckAndVerify(r, authMsg.Pin, expectedPin)
-	if !ok {
-		sendWS(SignalMessage{Type: "error", Message: errMsg})
-		return
-	}
-
-	config := webrtc.Configuration{
-		ICEServers: []webrtc.ICEServer{
-			{URLs: []string{
-				"stun:stun.l.google.com:19302",
-				"stun:stun1.l.google.com:19302",
-				"stun:stun2.l.google.com:19302",
-				"stun:stun.cloudflare.com:3478",
-			}},
-		},
-	}
-
-	mediaEngine := &webrtc.MediaEngine{}
-	if err := RegisterDefaultCodecs(mediaEngine); err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка регистрации кодеков: %v", err))
-		return
-	}
-
-	ir := &interceptor.Registry{}
-
-	// 1. Congestion Control: Google Congestion Control (GCC / TWCC BWE)
-	// Must be added to registry BEFORE ConfigureTWCCHeaderExtensionSender so that
-	// TWCC Header Extension sender wraps GCC in the interceptor chain, writing
-	// the transport-cc extension to the RTP header BEFORE GCC's feedback adapter reads it in OnSent.
-	ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
-		return gcc.NewSendSideBWE(
-			gcc.SendSideBWEInitialBitrate(8_000_000), // 8 Mbps initial
-			gcc.SendSideBWEMinBitrate(1_500_000),     // 1.5 Mbps minimum
-			gcc.SendSideBWEMaxBitrate(60_000_000),    // 60 Mbps maximum
-			gcc.SendSideBWEPacer(gcc.NewNoOpPacer()),
-		)
-	})
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка создания CC/GCC интерцептора: %v", err))
-	} else {
-		ccFactory.OnNewPeerConnection(func(id string, estimator cc.BandwidthEstimator) {
-			logToFile(fmt.Sprintf("[WebRTC-GCC] Congestion Control активирован для соединения: %s", id))
-			estimator.OnTargetBitrateChange(func(targetBitrate int) {
-				kbps := targetBitrate / 1000
-				broadcaster.SetDynamicBitrate(kbps)
-			})
-		})
-		ir.Add(ccFactory)
-	}
-
-	// 2. Configure TWCC sender interceptor to populate transport-wide sequence numbers on outgoing RTP packets
-	if err := webrtc.ConfigureTWCCHeaderExtensionSender(mediaEngine, ir); err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка ConfigureTWCCHeaderExtensionSender: %v", err))
-	}
-
-	// 3. Default interceptors (NACK, RTCP receiver reports)
-	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, ir); err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка регистрации дефолтных интерцепторов: %v", err))
-		return
-	}
-
-	// 4. Inject playout-delay min=0, max=0 extension to force Chromium/Safari C++ Jitter Buffer to 0 ms
-	ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0})
-
-	// SettingEngine configured with fixed MTU 1200 to prevent IP fragmentation across WAN/VPN/Cloudflare
-	settingEngine := webrtc.SettingEngine{}
-	settingEngine.SetReceiveMTU(RTPOutboundMTU)
-
-	// Direct LAN P2P: Register local LAN IPs as Host candidates so clients in same subnet connect with 1-2 ms latency
-	if localIPs := GetLocalIPv4Addresses(); len(localIPs) > 0 {
-		settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)
-	}
-
-	api := webrtc.NewAPI(
-		webrtc.WithMediaEngine(mediaEngine),
-		webrtc.WithInterceptorRegistry(ir),
-		webrtc.WithSettingEngine(settingEngine),
-	)
-	pc, err := api.NewPeerConnection(config)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка NewPeerConnection: %v", err))
-		return
-	}
-	defer pc.Close()
-
-	// Universal H.264 video track (adapts to client's negotiated profile/level)
-	videoTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
-		"video",
-		"desktop-video",
-	)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка NewTrackLocalStaticSample (video): %v", err))
-		return
-	}
-
-	rtpVideoSender, err := pc.AddTrack(videoTrack)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка AddTrack (video): %v", err))
-		return
-	}
-
-	go func() {
-		var lastKeyframeReq time.Time
-		for {
-			pkts, _, err := rtpVideoSender.ReadRTCP()
-			if err != nil {
-				return
-			}
-			for _, pkt := range pkts {
-				switch pkt.(type) {
-				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					now := time.Now()
-					if now.Sub(lastKeyframeReq) >= 200*time.Millisecond {
-						lastKeyframeReq = now
-						logToFile("[WebRTC] Получен запрос RTCP PLI/FIR: генерация ключевого кадра...")
-						broadcaster.RequestKeyframe()
-					}
-				}
-			}
-		}
-	}()
-
-	// Low-latency Opus stereo audio track (decoupled stream ID prevents browser A/V sync delay on video)
-	audioTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
-		"audio",
-		"desktop-audio",
-	)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка NewTrackLocalStaticSample (audio): %v", err))
-		return
-	}
-
-	rtpAudioSender, err := pc.AddTrack(audioTrack)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка AddTrack (audio): %v", err))
-		return
-	}
-
-	go func() {
-		buf := make([]byte, RTPOutboundMTU)
-		for {
-			if _, _, err := rtpAudioSender.Read(buf); err != nil {
-				return
-			}
-		}
-	}()
-
-	var currentDC *webrtc.DataChannel
-	var currentDCMu sync.Mutex
-
-	sendQualityNotification := func(msgType, res string, fps int, errMsg string) {
-		go func() {
-			sendWS(SignalMessage{
-				Type:  msgType,
-				T:     msgType,
-				Res:   res,
-				FPS:   fps,
-				Error: errMsg,
-			})
-
-			currentDCMu.Lock()
-			dc := currentDC
-			currentDCMu.Unlock()
-			if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
-				ack, _ := json.Marshal(map[string]interface{}{
-					"t":     msgType,
-					"type":  msgType,
-					"res":   res,
-					"fps":   fps,
-					"error": errMsg,
-				})
-				_ = dc.SendText(string(ack))
-			}
-		}()
-	}
-
-	fallbackListenerID := broadcaster.AddFallbackListener(func(oldRes string, oldFps int, errMsg string) {
-		sendQualityNotification("quality_fallback", oldRes, oldFps, errMsg)
-	})
-
-	appliedListenerID := broadcaster.AddQualityAppliedListener(func(res string, fps int) {
-		sendQualityNotification("quality_applied", res, fps, "")
-	})
-
-	var unregMu sync.Mutex
-	var tracksRegistered bool
-	var listenersActive = true
-
-	unregisterTracks := func() {
-		unregMu.Lock()
-		defer unregMu.Unlock()
-		if tracksRegistered {
-			broadcaster.UnregisterTrack(videoTrack)
-			audioBroadcaster.UnregisterTrack(audioTrack)
-			tracksRegistered = false
-		}
-	}
-
-	unregisterAll := func() {
-		unregMu.Lock()
-		defer unregMu.Unlock()
-		if tracksRegistered {
-			broadcaster.UnregisterTrack(videoTrack)
-			audioBroadcaster.UnregisterTrack(audioTrack)
-			tracksRegistered = false
-		}
-		if listenersActive {
-			broadcaster.RemoveFallbackListener(fallbackListenerID)
-			broadcaster.RemoveQualityAppliedListener(appliedListenerID)
-			listenersActive = false
-		}
-	}
-	defer unregisterAll()
-
-	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		logToFile(fmt.Sprintf("[WebRTC] Состояние соединения: %s", state.String()))
-		if state == webrtc.PeerConnectionStateConnected {
-			unregMu.Lock()
-			if !tracksRegistered {
-				broadcaster.RegisterTrack(videoTrack)
-				audioBroadcaster.RegisterTrack(audioTrack)
-				tracksRegistered = true
-			}
-			unregMu.Unlock()
-		} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateDisconnected {
-			unregisterTracks()
-			ReleaseAllKeys()
-		}
-	})
-
-	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
-		if candidate == nil {
-			return
-		}
-		c := candidate.ToJSON()
-		sendWS(SignalMessage{Type: "candidate", Candidate: &c})
-	})
-
-	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() != "input" {
-			return
-		}
-		currentDCMu.Lock()
-		currentDC = dc
-		currentDCMu.Unlock()
-
-		dc.OnOpen(func() {
-			curLang := getHostLayoutCode()
-			data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-			_ = dc.SendText(string(data))
-		})
-		dc.OnClose(func() {
-			currentDCMu.Lock()
-			if currentDC == dc {
-				currentDC = nil
-			}
-			currentDCMu.Unlock()
-			ReleaseAllKeys()
-		})
-		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-			var inputMsg InputMessage
-			if err := json.Unmarshal(msg.Data, &inputMsg); err == nil {
-				if inputMsg.Type == "get_layout" {
-					curLang := getHostLayoutCode()
-					data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-					_ = dc.SendText(string(data))
-					return
-				}
-				if inputMsg.Type == "quality" {
-					applyQualityUpdate(inputMsg.Res, inputMsg.Width, inputMsg.Height, inputMsg.FPS)
-					return
-				}
-				if inputMsg.Type == "cursor" {
-					if inputMsg.DrawMouse != nil {
-						broadcaster.SetDrawMouse(*inputMsg.DrawMouse)
-					}
-					return
-				}
-				if inputMsg.Type == "layout" {
-					go func() {
-						handleInputEvent(inputMsg)
-						curLang := getHostLayoutCode()
-						data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-						_ = dc.SendText(string(data))
-					}()
-					return
-				}
-				handleInputEvent(inputMsg)
-			}
-		})
-	})
-
-	var remoteDescSet bool
-	var pendingCandidates []webrtc.ICECandidateInit
-
-	for {
-		_, rawMsg, err := ws.ReadMessage()
-		if err != nil {
-			break
-		}
-
-		var msg SignalMessage
-		if err := json.Unmarshal(rawMsg, &msg); err != nil {
-			continue
-		}
-
-		msgType := msg.Type
-		if msgType == "" {
-			msgType = msg.T
-		}
-
-		switch msgType {
-		case "offer":
-			if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: msg.SDP}); err != nil {
-				logToFile(fmt.Sprintf("[WebRTC] SetRemoteDescription error: %v", err))
-				return
-			}
-			remoteDescSet = true
-			for _, c := range pendingCandidates {
-				_ = pc.AddICECandidate(c)
-			}
-			pendingCandidates = nil
-
-			answer, err := pc.CreateAnswer(nil)
-			if err != nil {
-				logToFile(fmt.Sprintf("[WebRTC] CreateAnswer error: %v", err))
-				return
-			}
-			if err := pc.SetLocalDescription(answer); err != nil {
-				logToFile(fmt.Sprintf("[WebRTC] SetLocalDescription error: %v", err))
-				return
-			}
-			sendWS(SignalMessage{Type: "answer", SDP: answer.SDP})
-		case "candidate":
-			if msg.Candidate != nil {
-				if !remoteDescSet {
-					pendingCandidates = append(pendingCandidates, *msg.Candidate)
-				} else {
-					_ = pc.AddICECandidate(*msg.Candidate)
-				}
-			}
-		case "quality":
-			applyQualityUpdate(msg.Res, msg.Width, msg.Height, msg.FPS)
-		case "cursor":
-			if msg.DrawMouse != nil {
-				broadcaster.SetDrawMouse(*msg.DrawMouse)
-			}
-		}
-	}
 }

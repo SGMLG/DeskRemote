@@ -18,6 +18,13 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	modPowrprof         = windows.NewLazySystemDLL("powrprof.dll")
+	procSetSuspendState = modPowrprof.NewProc("SetSuspendState")
 )
 
 // tgUpdate represents incoming Telegram update structure.
@@ -28,6 +35,7 @@ type tgUpdate struct {
 
 type tgMessage struct {
 	MessageID int     `json:"message_id"`
+	Date      int64   `json:"date"`
 	From      *tgUser `json:"from"`
 	Chat      tgChat  `json:"chat"`
 	Text      string  `json:"text"`
@@ -123,9 +131,25 @@ func (b *TelegramBot) GetLANURL() string {
 	return b.currentLANURL
 }
 
+// getActivePIN returns the current active server PIN from globalCfg, falling back to b.pin.
+func (b *TelegramBot) getActivePIN() string {
+	globalCfgMu.RLock()
+	pin := globalCfg.PIN
+	globalCfgMu.RUnlock()
+	if pin != "" {
+		return pin
+	}
+	b.urlMu.RLock()
+	defer b.urlMu.RUnlock()
+	return b.pin
+}
+
 // NotifyTunnelReady sends automatic notification with fresh link and PIN to the owner.
 func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string) {
 	b.SetURL(url, lanURL)
+	b.urlMu.Lock()
+	b.pin = pin
+	b.urlMu.Unlock()
 	if b.allowedChatID == 0 {
 		return
 	}
@@ -147,11 +171,15 @@ func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string) {
 }
 
 func (b *TelegramBot) mainKeyboard() ReplyKeyboardMarkup {
+	curtainBtnText := "🕶️ Эко-сон / Шторка"
+	if IsCurtainModeActive() {
+		curtainBtnText = "⚡ Пробудить ПК"
+	}
 	return ReplyKeyboardMarkup{
 		Keyboard: [][]KeyboardButton{
 			{{Text: "🔗 Ссылка"}, {Text: "📸 Скриншот"}},
 			{{Text: "📊 Статус"}, {Text: "🔒 Заблокировать"}},
-			{{Text: "⚡ Питание"}},
+			{{Text: curtainBtnText}, {Text: "⚡ Питание"}},
 		},
 		ResizeKeyboard: true,
 		IsPersistent:   true,
@@ -161,10 +189,10 @@ func (b *TelegramBot) mainKeyboard() ReplyKeyboardMarkup {
 func (b *TelegramBot) powerKeyboard() ReplyKeyboardMarkup {
 	return ReplyKeyboardMarkup{
 		Keyboard: [][]KeyboardButton{
-			{{Text: "⚠️ Выключить ПК (30с)"}},
-			{{Text: "🔄 Перезагрузить ПК (30с)"}},
-			{{Text: "❌ Отменить выключение"}},
-			{{Text: "🔙 Главное меню"}},
+			{{Text: "🔒 Погрузить в сон"}, {Text: "⚡ Пробудить ПК"}},
+			{{Text: "💤 Спящий режим (S3)"}, {Text: "ℹ️ Данные WoL"}},
+			{{Text: "⚠️ Выключить ПК (30с)"}, {Text: "🔄 Перезагрузить ПК (30с)"}},
+			{{Text: "❌ Отменить выключение"}, {Text: "🔙 Главное меню"}},
 		},
 		ResizeKeyboard: true,
 		IsPersistent:   true,
@@ -172,6 +200,12 @@ func (b *TelegramBot) powerKeyboard() ReplyKeyboardMarkup {
 }
 
 func (b *TelegramBot) pollLoop() {
+	defer func() {
+		if r := recover(); r != nil {
+			logToFile(fmt.Sprintf("[TelegramBot] Критическая паника в pollLoop: %v", r))
+		}
+	}()
+
 	offset := 0
 	for {
 		select {
@@ -195,7 +229,14 @@ func (b *TelegramBot) pollLoop() {
 			if u.Message == nil {
 				continue
 			}
-			b.handleMessage(u.Message)
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						logToFile(fmt.Sprintf("[TelegramBot] Паника при обработке сообщения: %v", r))
+					}
+				}()
+				b.handleMessage(u.Message)
+			}()
 		}
 	}
 }
@@ -251,16 +292,29 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 		return
 	}
 
-	text := strings.TrimSpace(msg.Text)
-	logToFile(fmt.Sprintf("[TelegramBot] Команда от владельца: %s", text))
+	// Ignore stale messages queued before bot startup (e.g. accidental sleep/shutdown clicks while offline)
+	if msg.Date > 0 && msg.Date < b.startTime.Unix()-5 {
+		logToFile(fmt.Sprintf("[TelegramBot] Пропуск устаревшей команды: %s (отправлена в %s, бот запущен в %s)", msg.Text, time.Unix(msg.Date, 0).Format("15:04:05"), b.startTime.Format("15:04:05")))
+		return
+	}
 
-	switch strings.ToLower(text) {
-	case "/start", "/help", "меню", "🔙 главное меню":
+	rawText := strings.TrimSpace(msg.Text)
+	// Strip Unicode variation selector FE0F (common across iOS/Android emoji pickers)
+	cleanText := strings.ReplaceAll(rawText, "\ufe0f", "")
+	cleanLower := strings.ToLower(strings.TrimSpace(cleanText))
+	logToFile(fmt.Sprintf("[TelegramBot] Команда от владельца: %s", rawText))
+
+	switch {
+	case cleanLower == "/start" || cleanLower == "/help" || cleanLower == "меню" || strings.Contains(cleanLower, "главное меню"):
 		welcome := "👋 <b>Панель управления DeskRemote</b>\n\n" +
-			"Используйте кнопки меню для удаленного контроля компьютера."
+			"Используйте кнопки меню для удаленного контроля компьютера.\n\n" +
+			"🔑 <b>Управление доступом:</b>\n" +
+			"• <code>/pin</code> — показать текущий PIN-код\n" +
+			"• <code>/pin &lt;новый_пин&gt;</code> — задать новый PIN (от 6 до 16 цифр)\n" +
+			"• <code>/unban</code> — снять блокировку IP после неверных попыток"
 		_ = b.sendMessage(chatID, welcome, b.mainKeyboard())
 
-	case "/link", "🔗 ссылка":
+	case cleanLower == "/link" || strings.Contains(cleanLower, "ссылк"):
 		url := b.GetURL()
 		lanURL := b.GetLANURL()
 		if url == "" && lanURL == "" {
@@ -274,10 +328,39 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 		if lanURL != "" {
 			reply += fmt.Sprintf("🏠 <b>LAN (Wi-Fi 1-2 ms):</b> %s\n", html.EscapeString(lanURL))
 		}
-		reply += fmt.Sprintf("\n🔑 <b>PIN-код:</b> <code>%s</code>", html.EscapeString(b.pin))
+		reply += fmt.Sprintf("\n🔑 <b>PIN-код:</b> <code>%s</code>", html.EscapeString(b.getActivePIN()))
 		_ = b.sendMessage(chatID, reply, b.mainKeyboard())
 
-	case "/screen", "📸 скриншот":
+	case strings.HasPrefix(cleanLower, "/pin") || cleanLower == "пин" || cleanLower == "pin":
+		parts := strings.Fields(rawText)
+		if len(parts) <= 1 {
+			pin := b.getActivePIN()
+			_ = b.sendMessage(chatID, fmt.Sprintf("🔑 <b>Актуальный PIN-код:</b> <code>%s</code>\n\n<i>Чтобы изменить PIN, отправьте:</i> <code>/pin &lt;новый_пин&gt;</code> (от 6 до 16 цифр)", html.EscapeString(pin)), b.mainKeyboard())
+			return
+		}
+		newPIN := strings.TrimSpace(parts[1])
+		if !validPIN(newPIN) {
+			_ = b.sendMessage(chatID, "❌ <b>Недопустимый PIN-код.</b> PIN должен содержать от 6 до 16 цифр (только 0-9).", b.mainKeyboard())
+			return
+		}
+		globalCfgMu.Lock()
+		globalCfg.PIN = newPIN
+		globalCfg.PINChangeRequired = false
+		_ = saveConfig(globalCfg)
+		globalCfgMu.Unlock()
+		b.urlMu.Lock()
+		b.pin = newPIN
+		b.urlMu.Unlock()
+		rateLimiter.ResetAll()
+		logToFile(fmt.Sprintf("[TelegramBot] PIN-код успешно изменен владельцем через Telegram на %s", newPIN))
+		_ = b.sendMessage(chatID, fmt.Sprintf("✅ <b>PIN-код успешно изменен!</b>\n\n🔑 <b>Новый PIN:</b> <code>%s</code>\n🔓 Все ограничения попыток ввода сброшены.", html.EscapeString(newPIN)), b.mainKeyboard())
+
+	case cleanLower == "/unban" || strings.Contains(cleanLower, "разбан") || strings.Contains(cleanLower, "сброс блокировок"):
+		rateLimiter.ResetAll()
+		logToFile("[TelegramBot] Владелец сбросил все блокировки IP через Telegram (/unban)")
+		_ = b.sendMessage(chatID, "🔓 <b>Все блокировки IP сброшены.</b> Вы можете повторить ввод PIN-кода в веб-интерфейсе.", b.mainKeyboard())
+
+	case cleanLower == "/screen" || strings.Contains(cleanLower, "скрин"):
 		_ = b.sendMessage(chatID, "📸 <i>Делаю снимок экрана...</i>", nil)
 		imgData, err := captureScreenshotJPEG()
 		if err != nil {
@@ -289,10 +372,10 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 			_ = b.sendMessage(chatID, fmt.Sprintf("❌ Ошибка отправки фото в Telegram: %s", html.EscapeString(err.Error())), b.mainKeyboard())
 		}
 
-	case "/status", "📊 статус":
+	case cleanLower == "/status" || strings.Contains(cleanLower, "статус"):
 		uptime := time.Since(b.startTime).Round(time.Second)
 		activeClients := broadcaster.GetActiveClientsCount()
-		
+
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		memUsageMB := float64(m.Alloc) / 1024 / 1024
@@ -302,39 +385,94 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 			lanLine = fmt.Sprintf("\n🏠 <b>LAN:</b> %s", html.EscapeString(lan))
 		}
 
+		curtainStatus := "Включен (активен)"
+		sActive, iActive := GetCurtainState()
+		if sActive && iActive {
+			curtainStatus = "Эко-сон (монитор затемнен, ввод заблокирован)"
+		} else if sActive {
+			curtainStatus = "Шторка экрана (монитор затемнен, ввод активен)"
+		} else if iActive {
+			curtainStatus = "Блокировка ввода (клавиатура и мышь заблокированы)"
+		}
+
 		statusMsg := fmt.Sprintf(
 			"📊 <b>Статус сервера DeskRemote</b>\n\n"+
 				"⏱ <b>Время работы:</b> %s\n"+
+				"🖥 <b>Экран:</b> %s\n"+
 				"👥 <b>Активных клиентов WebRTC:</b> %d\n"+
 				"🧠 <b>Память (RAM):</b> %.1f МБ\n"+
 				"🔗 <b>Туннель:</b> %s%s",
-			uptime, activeClients, memUsageMB, html.EscapeString(b.GetURL()), lanLine,
+			uptime, curtainStatus, activeClients, memUsageMB, html.EscapeString(b.GetURL()), lanLine,
 		)
 		_ = b.sendMessage(chatID, statusMsg, b.mainKeyboard())
 
-	case "/lock", "🔒 заблокировать":
+	case cleanLower == "/lock" || strings.Contains(cleanLower, "заблокир"):
 		logToFile("[TelegramBot] Блокировка экрана по команде из Telegram")
 		procLockWorkStation.Call()
-		_ = b.sendMessage(chatID, "🔒 <b>Экран Windows заблокирован.</b>", b.mainKeyboard())
+		_ = b.sendMessage(chatID, "🔒 <b>Экран Windows заблокирован.</b>\n<i>(Для возобновления удаленного просмотра потребуется ввести пароль/PIN на физическом ПК)</i>", b.mainKeyboard())
 
-	case "/power", "⚡ питание":
+	case cleanLower == "/power" || (strings.Contains(cleanLower, "питан") && !strings.Contains(cleanLower, "выключ")):
 		powerPrompt := "⚡ <b>Управление питанием компьютера:</b>\n\n" +
-			"Выберите действие (для безопасности задана задержка 30 секунд):"
+			"Выберите действие:"
 		_ = b.sendMessage(chatID, powerPrompt, b.powerKeyboard())
 
-	case "⚠️ выключить пк (30с)", "/shutdown":
+	case cleanLower == "/curtain_on" || strings.Contains(cleanLower, "погрузить в сон") || strings.Contains(cleanLower, "эко-сон") || strings.Contains(cleanLower, "шторк"):
+		logToFile("[TelegramBot] Погружение ПК в эко-сон (Curtain Mode)")
+		_ = SetCurtainMode(true)
+		if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+			_ = globalSessionMgr.SendCurtain(true)
+		}
+		reply := "🕶️ <b>Компьютер переведен в эко-сон (Curtain Mode):</b>\n\n" +
+			"• 🖥 <b>Физические мониторы:</b> Погашены (энергосбережение DPMS)\n" +
+			"• ⌨️ <b>Локальный ввод:</b> Мышь и клавиатура за столом заблокированы\n" +
+			"• ⚡ <b>Потребление:</b> GPU и CPU сбросили частоты\n" +
+			"• 🔗 <b>Удаленный доступ:</b> Активен! Вы можете подключаться и управлять с телефона.\n\n" +
+			"<i>Чтобы включить мониторы обратно за столом, нажмите «⚡ Пробудить ПК».</i>"
+		_ = b.sendMessage(chatID, reply, b.mainKeyboard())
+
+	case cleanLower == "/curtain_off" || cleanLower == "/wake" || strings.Contains(cleanLower, "пробуд") || strings.Contains(cleanLower, "разбуд"):
+		logToFile("[TelegramBot] Пробуждение ПК из Curtain Mode")
+		_ = SetCurtainMode(false)
+		if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+			_ = globalSessionMgr.SendCurtain(false)
+		}
+		reply := "⚡ <b>Компьютер пробужден!</b>\n\n" +
+			"• 🖥 Физические мониторы включены\n" +
+			"• ⌨️ Локальный ввод за ПК разблокирован\n" +
+			"• 🔗 Система готова к работе как за столом, так и удаленно."
+		_ = b.sendMessage(chatID, reply, b.mainKeyboard())
+
+	case cleanLower == "/sleep" || strings.Contains(cleanLower, "s3") || strings.Contains(cleanLower, "спящий"):
+		logToFile("[TelegramBot] Запрос перехода в спящий режим (S3)")
+		_ = b.sendMessage(chatID, "💤 <b>Перевод компьютера в спящий режим (Sleep S3)...</b>\n\n<i>Для пробуждения используйте Wake-on-LAN через ваш роутер (команда /wol_info) или нажмите кнопку питания на системном блоке.</i>", b.mainKeyboard())
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			procSetSuspendState.Call(0, 0, 0)
+		}()
+
+	case cleanLower == "/wol" || cleanLower == "/wol_info" || strings.Contains(cleanLower, "wol"):
+		info := GetPrimaryAdapterInfo()
+		reply := "🔌 <b>Параметры для Wake-on-LAN (WoL):</b>\n\n" +
+			fmt.Sprintf("• <b>Сетевой адаптер:</b> %s\n", html.EscapeString(info.Name)) +
+			fmt.Sprintf("• <b>MAC-адрес:</b> <code>%s</code>\n", html.EscapeString(info.MACAddress)) +
+			fmt.Sprintf("• <b>Локальный IP:</b> <code>%s</code>\n", html.EscapeString(info.IPAddress)) +
+			"• <b>Порт WoL:</b> <code>9</code> (UDP Broadcast)\n\n" +
+			"💡 <i>Вставьте этот MAC-адрес в настройки вашего роутера (Keenetic, ASUS, OpenWrt), чтобы включать компьютер удаленно из любой точки мира через приложение роутера!</i>"
+		_ = b.sendMessage(chatID, reply, b.powerKeyboard())
+
+	case cleanLower == "/shutdown" || strings.Contains(cleanLower, "выключ"):
 		cmd := exec.Command("shutdown", "/s", "/t", "30", "/c", "Выключение по запросу через DeskRemote Telegram Bot")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		_ = cmd.Run()
 		_ = b.sendMessage(chatID, "⚠️ <b>Компьютер выключится через 30 секунд!</b>\nЕсли передумали, нажмите «❌ Отменить выключение».", b.powerKeyboard())
 
-	case "🔄 перезагрузить пк (30с)", "/reboot":
+	case cleanLower == "/reboot" || strings.Contains(cleanLower, "перезагруз"):
 		cmd := exec.Command("shutdown", "/r", "/t", "30", "/c", "Перезагрузка по запросу через DeskRemote Telegram Bot")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		_ = cmd.Run()
 		_ = b.sendMessage(chatID, "🔄 <b>Компьютер перезагрузится через 30 секунд!</b>\nЕсли передумали, нажмите «❌ Отменить выключение».", b.powerKeyboard())
 
-	case "❌ отменить выключение", "/abort":
+	case cleanLower == "/abort" || strings.Contains(cleanLower, "отмен"):
 		cmd := exec.Command("shutdown", "/a")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		_ = cmd.Run()
