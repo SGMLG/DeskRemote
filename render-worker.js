@@ -9,6 +9,16 @@ let lastWidth = 0;
 let lastHeight = 0;
 let workerHasKeyFrame = false;
 let workerStreamGen = 0;
+let workerReady = false;
+let initPromise = null;
+let gpuCanvasFormat = null;
+let glContextLost = false;
+let webgpuValidationProbeRemaining = 0;
+let webgpuFailureReported = false;
+let glValidationProbeRemaining = 0;
+let glFailureReported = false;
+let lastSoftKeyframeReqAt = 0;
+let hwDecodeFallbackAttempted = false;
 
 // --- WebGPU State ---
 let gpuDevice = null;
@@ -91,7 +101,6 @@ const fsGLSL = `#version 300 es
 
 let webgpuRenderErrors = 0;
 let glRenderErrors = 0;
-let glUseTexImageFallback = false;
 let activeRendererName = '';
 
 function isSoftwareAdapterName(name) {
@@ -144,20 +153,38 @@ async function initWebGPUBackend() {
         try { device.destroy(); } catch(e) {}
         throw new Error('Failed to acquire WebGPU canvas context');
     }
-    ctx.configure({
-        device: device,
-        format: format,
-        alphaMode: 'opaque',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT
-    });
+    try {
+        ctx.configure({
+            device: device,
+            format: format,
+            alphaMode: 'opaque',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT
+        });
+    } catch (cfgErr) {
+        try { device.destroy(); } catch(e) {}
+        throw cfgErr;
+    }
 
     gpuDevice = device;
     gpuContext = ctx;
+    gpuCanvasFormat = format;
     gpuSampler = sampler;
     gpuBindGroupLayout = bgl;
     gpuPipeline = pipeline;
     webgpuRenderErrors = 0;
+    webgpuFailureReported = false;
+    webgpuValidationProbeRemaining = 4;
     activeRendererName = adapterDesc || 'WebGPU Hardware';
+
+    device.addEventListener('uncapturederror', (ev) => {
+        webgpuRenderErrors++;
+        const errName = ev && ev.error ? ev.error.name : '';
+        const errMsg = ev && ev.error ? ev.error.message : 'WebGPU uncapturederror';
+        if (activeBackend === 'webgpu' && !webgpuFailureReported && (webgpuRenderErrors >= 2 || errName === 'GPUValidationError' || errName === 'GPUOutOfMemoryError')) {
+            webgpuFailureReported = true;
+            self.postMessage({ type: 'backend_render_failed', backend: 'webgpu', reason: errMsg });
+        }
+    });
 
     device.lost.then((info) => {
         console.warn('[WebGPU] GPU device was lost:', info);
@@ -229,10 +256,10 @@ function initWebGL2Backend() {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
 
-    glTexAllocW = 0;
-    glTexAllocH = 0;
-    glUseTexImageFallback = false;
+    glContextLost = false;
     glRenderErrors = 0;
+    glFailureReported = false;
+    glValidationProbeRemaining = 4;
 
     try {
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
@@ -245,13 +272,30 @@ function initWebGL2Backend() {
         canvas._glListenersBound = true;
         canvas.addEventListener('webglcontextlost', (ev) => {
             ev.preventDefault();
-            self.postMessage({ type: 'backend_render_failed', backend: 'webgl2', reason: 'webglcontextlost' });
+            glContextLost = true;
+            if (!glFailureReported) {
+                glFailureReported = true;
+                self.postMessage({ type: 'backend_render_failed', backend: 'webgl2', reason: 'webglcontextlost' });
+            }
+        });
+        canvas.addEventListener('webglcontextrestored', () => {
+            glContextLost = false;
+            glFailureReported = false;
+            try {
+                initWebGL2Backend();
+                self.postMessage({ type: 'request_keyframe' });
+            } catch (e) {}
         });
     }
 }
 
 function renderFrameWebGPU(frame) {
     if (!gpuDevice || !gpuContext || !gpuPipeline || canvas.width <= 0 || canvas.height <= 0) return;
+    const probeValidation = webgpuValidationProbeRemaining > 0;
+    if (probeValidation) {
+        webgpuValidationProbeRemaining--;
+        try { gpuDevice.pushErrorScope('validation'); } catch (e) {}
+    }
     try {
         const externalTexture = gpuDevice.importExternalTexture({ source: frame });
         const bindGroup = gpuDevice.createBindGroup({
@@ -279,38 +323,53 @@ function renderFrameWebGPU(frame) {
         webgpuRenderErrors = 0;
     } catch (err) {
         webgpuRenderErrors++;
-        if (webgpuRenderErrors === 3) {
+        if (webgpuRenderErrors >= 3 && !webgpuFailureReported) {
+            webgpuFailureReported = true;
             self.postMessage({ type: 'backend_render_failed', backend: 'webgpu', reason: err ? err.message : 'WebGPU render failure' });
+        }
+    } finally {
+        if (probeValidation && gpuDevice) {
+            try {
+                gpuDevice.popErrorScope().then((err) => {
+                    if (err && activeBackend === 'webgpu') {
+                        webgpuRenderErrors++;
+                        if (webgpuRenderErrors >= 2 && !webgpuFailureReported) {
+                            webgpuFailureReported = true;
+                            self.postMessage({ type: 'backend_render_failed', backend: 'webgpu', reason: err.message || 'WebGPU validation error' });
+                        }
+                    }
+                }).catch(() => {});
+            } catch (e) {}
         }
     }
 }
 
-let glTexAllocW = 0, glTexAllocH = 0;
-
 function renderFrameWebGL2(frame) {
-    if (!gl || !glProgram || !glTexture || canvas.width <= 0 || canvas.height <= 0) return;
+    if (!gl || glContextLost || (typeof gl.isContextLost === 'function' && gl.isContextLost()) || !glProgram || !glTexture || canvas.width <= 0 || canvas.height <= 0) return;
     try {
         gl.viewport(0, 0, canvas.width, canvas.height);
-        if (glTexAllocW !== canvas.width || glTexAllocH !== canvas.height) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            glTexAllocW = canvas.width;
-            glTexAllocH = canvas.height;
-        }
-        if (!glUseTexImageFallback) {
-            try {
-                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-            } catch (e) {
-                glUseTexImageFallback = true;
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-            }
-        } else {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-        }
+        gl.useProgram(glProgram);
+        gl.bindVertexArray(glVao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         glRenderErrors = 0;
+        if (glValidationProbeRemaining > 0) {
+            glValidationProbeRemaining--;
+            const glErr = gl.getError();
+            if (glErr !== gl.NO_ERROR) {
+                glRenderErrors++;
+                if (glRenderErrors >= 2 && !glFailureReported) {
+                    glFailureReported = true;
+                    self.postMessage({ type: 'backend_render_failed', backend: 'webgl2', reason: 'WebGL error 0x' + glErr.toString(16) });
+                }
+            }
+        }
     } catch (err) {
         glRenderErrors++;
-        if (glRenderErrors === 3) {
+        if (glRenderErrors >= 3 && !glFailureReported) {
+            glFailureReported = true;
             self.postMessage({ type: 'backend_render_failed', backend: 'webgl2', reason: err ? err.message : 'WebGL2 render failure' });
         }
     }
@@ -329,6 +388,11 @@ function renderFrame(frame) {
             canvas.height = frameH;
             lastWidth = frameW;
             lastHeight = frameH;
+            if (activeBackend === 'webgpu') {
+                webgpuValidationProbeRemaining = Math.max(webgpuValidationProbeRemaining, 2);
+            } else {
+                glValidationProbeRemaining = Math.max(glValidationProbeRemaining, 2);
+            }
             self.postMessage({ type: 'resize', width: frameW, height: frameH });
         }
 
@@ -365,10 +429,13 @@ function renderFrame(frame) {
 
 let currentDecoderConfig = null;
 
-function initDecoder(config) {
+function initDecoder(config, isFallbackRetry = false) {
     if (decoder) {
         try { decoder.close(); } catch(e) {}
         decoder = null;
+    }
+    if (!isFallbackRetry) {
+        hwDecodeFallbackAttempted = false;
     }
     currentDecoderConfig = config;
     workerHasKeyFrame = false;
@@ -376,6 +443,16 @@ function initDecoder(config) {
         output: (frame) => renderFrame(frame),
         error: (err) => {
             workerHasKeyFrame = false;
+            if (decodedFramesCount === 0 && !hwDecodeFallbackAttempted && currentDecoderConfig && currentDecoderConfig.hardwareAcceleration) {
+                hwDecodeFallbackAttempted = true;
+                const fallbackCfg = { ...currentDecoderConfig };
+                delete fallbackCfg.hardwareAcceleration;
+                try {
+                    initDecoder(fallbackCfg, true);
+                    self.postMessage({ type: 'request_keyframe' });
+                    return;
+                } catch (retryErr) {}
+            }
             self.postMessage({ type: 'error', error: err ? err.message : 'Decoder error' });
         }
     });
@@ -414,21 +491,27 @@ function isWorkerKeyFrame(data) {
 }
 
 function enqueueEncodedChunk(chunkType, timestamp, data) {
-    if (!decoder || decoder.state !== 'configured') return;
-    // Ultra-low latency queue management: drop outdated frames on backlog without corrupting P-frame chains
+    if (!workerReady || !decoder || decoder.state !== 'configured') return;
+    // Ultra-low latency queue management: tolerate small WAN bursts, recover cleanly on severe backlog
     if (decoder.decodeQueueSize > 1) {
-        if (chunkType === 'key' && decoder.decodeQueueSize > 3) {
+        if (chunkType === 'key' && decoder.decodeQueueSize > 4) {
             // Fresh keyframe arrived during backlog: reset decoder to discard stale frames
             try {
                 decoder.reset();
                 if (currentDecoderConfig) decoder.configure(currentDecoderConfig);
                 workerHasKeyFrame = true;
             } catch(e) {}
-        } else if (chunkType !== 'key' && decoder.decodeQueueSize > 3) {
+        } else if (chunkType !== 'key' && decoder.decodeQueueSize > 8) {
             // Severe delta backlog: invalidate reference state so subsequent P-frames don't smear, and request IDR
             workerHasKeyFrame = false;
             self.postMessage({ type: 'request_keyframe' });
             return;
+        } else if (chunkType !== 'key' && decoder.decodeQueueSize >= 5) {
+            const now = performance.now();
+            if (now - lastSoftKeyframeReqAt >= 1500) {
+                lastSoftKeyframeReqAt = now;
+                self.postMessage({ type: 'request_keyframe' });
+            }
         }
     }
 
@@ -461,44 +544,50 @@ function enqueueEncodedChunk(chunkType, timestamp, data) {
 self.onmessage = async (e) => {
     const msg = e.data;
     if (msg.type === 'init') {
-        canvas = msg.canvas;
-        activeBackend = msg.preferredBackend || 'webgpu';
-        if (msg.codec) workerCodec = msg.codec;
-        let initialized = false;
+        workerReady = false;
+        initPromise = (async () => {
+            canvas = msg.canvas;
+            activeBackend = msg.preferredBackend || 'webgpu';
+            if (msg.codec) workerCodec = msg.codec;
+            let initialized = false;
 
-        if (activeBackend === 'webgpu') {
-            try {
-                await initWebGPUBackend();
-                initialized = true;
-            } catch(gpuErr) {
-                console.warn('[Worker] WebGPU failed, trying WebGL 2.0 fallback:', gpuErr);
-                try {
-                    initWebGL2Backend();
-                    activeBackend = 'webgl2';
-                    initialized = true;
-                } catch(glErr) {}
-            }
-        } else {
-            try {
-                initWebGL2Backend();
-                initialized = true;
-            } catch(glErr) {
+            if (activeBackend === 'webgpu') {
                 try {
                     await initWebGPUBackend();
-                    activeBackend = 'webgpu';
                     initialized = true;
-                } catch(gpuErr) {}
+                } catch(gpuErr) {
+                    console.warn('[Worker] WebGPU failed, trying WebGL 2.0 fallback:', gpuErr);
+                    try {
+                        initWebGL2Backend();
+                        activeBackend = 'webgl2';
+                        initialized = true;
+                    } catch(glErr) {}
+                }
+            } else {
+                try {
+                    initWebGL2Backend();
+                    initialized = true;
+                } catch(glErr) {
+                    try {
+                        await initWebGPUBackend();
+                        activeBackend = 'webgpu';
+                        initialized = true;
+                    } catch(gpuErr) {}
+                }
             }
-        }
 
-        if (!initialized) {
-            self.postMessage({ type: 'init_failed', error: 'Neither WebGPU nor WebGL 2.0 available' });
-            return;
-        }
+            if (!initialized) {
+                self.postMessage({ type: 'init_failed', error: 'Neither WebGPU nor WebGL 2.0 available' });
+                return;
+            }
 
-        initDecoder(msg.config);
-        self.postMessage({ type: 'ready', backend: activeBackend, renderer: activeRendererName });
+            initDecoder(msg.config);
+            workerReady = true;
+            self.postMessage({ type: 'ready', backend: activeBackend, renderer: activeRendererName });
+        })();
+        await initPromise;
     } else if (msg.type === 'set_backend') {
+        if (initPromise) await initPromise;
         const target = msg.backend;
         if (target === activeBackend) return;
         try {
@@ -514,6 +603,7 @@ self.onmessage = async (e) => {
             self.postMessage({ type: 'error', error: 'Backend switch failed: ' + switchErr.message });
         }
     } else if (msg.type === 'streams') {
+        if (initPromise) await initPromise;
         const myStreamGen = ++workerStreamGen;
         if (msg.codec) workerCodec = msg.codec;
         workerHasKeyFrame = false;
@@ -531,8 +621,10 @@ self.onmessage = async (e) => {
             }
         });
     } else if (msg.type === 'decode') {
+        if (initPromise) await initPromise;
         enqueueEncodedChunk(msg.chunkType, msg.timestamp, msg.data);
     } else if (msg.type === 'reset') {
+        if (initPromise) await initPromise;
         workerHasKeyFrame = false;
         pendingDecodeTimes.clear();
         if (decoder) {
@@ -542,9 +634,16 @@ self.onmessage = async (e) => {
             } catch(e) {}
         }
     } else if (msg.type === 'init_decoder') {
+        if (initPromise) await initPromise;
+        if ((activeBackend === 'webgpu' && (!gpuDevice || !gpuContext || !gpuPipeline)) ||
+            (activeBackend === 'webgl2' && (!gl || glContextLost || (typeof gl.isContextLost === 'function' && gl.isContextLost())))) {
+            self.postMessage({ type: 'backend_render_failed', backend: activeBackend, reason: 'no_active_gpu_context' });
+            return;
+        }
         // Переинициализация декодера при реконнекте (canvas уже transferred)
         if (msg.codec) workerCodec = msg.codec;
         initDecoder(msg.config);
+        workerReady = true;
         self.postMessage({ type: 'ready', backend: activeBackend, renderer: activeRendererName });
     }
 };

@@ -48,10 +48,14 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
 
         let renderWorker = null;
         let workerOffscreenTransferred = false;
+        let workerReady = false;
+        let encodedStreamMode = 'worker'; // 'worker' | 'video'
+        let encodedStreamActive = false;
         let lastDecoderConfig = null;
         let workerConsecutiveErrors = 0;
 
         function recreateCanvasElement() {
+            workerReady = false;
             if (renderWorker) {
                 try { renderWorker.terminate(); } catch(e) {}
                 renderWorker = null;
@@ -175,6 +179,8 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
         }
 
         function activateVideoFallback(event, isTransient = false) {
+            encodedStreamMode = 'video';
+            workerReady = false;
             currentDecoderBackend = 'video';
             if (!isTransient) {
                 try {
@@ -240,6 +246,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
 
             updateDecoderBadge();
             setStatus("В сети [V]", 'connected');
+            requestKeyframe(true);
         }
 
         function activateWebCodecsMode(backend) {
@@ -270,11 +277,13 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             worker.onmessage = (e) => {
                 const msg = e.data;
                 if (msg.type === 'ready' || msg.type === 'backend_switched') {
+                    workerReady = true;
                     currentDecoderBackend = msg.backend;
                     if (msg.backend === 'webgpu') isWebGPUSupported = true;
                     if (msg.backend === 'webgl2') isWebGL2Supported = true;
                     updateDecoderBadge();
                     console.log(`[Render Worker] Аппаратный пайплайн активен: ${msg.backend}${msg.renderer ? ' (' + msg.renderer + ')' : ''}`);
+                    requestKeyframe(true);
                 } else if (msg.type === 'frame') {
                     workerConsecutiveErrors = 0;
                     wcDecodedFrames = msg.count;
@@ -321,6 +330,19 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 } else if (msg.type === 'error' || msg.type === 'init_failed') {
                     console.warn('[Render Worker] Ошибка воркера:', msg.error);
                     workerLastError = msg.error || 'Ошибка декодера WebCodecs';
+                    if (msg.type === 'init_failed') {
+                        workerReady = false;
+                        if (currentDecoderBackend === 'webgpu') {
+                            isWebGPUSupported = false;
+                            if (lastDecoderConfig && switchWorkerCanvasAndBackend('webgl2', false)) {
+                                return;
+                            }
+                        }
+                        if (lastVideoTrackEvent) {
+                            activateVideoFallback(lastVideoTrackEvent, true);
+                        }
+                        return;
+                    }
                     resetWorkerDecoder();
                     workerConsecutiveErrors++;
                     if (msg.type === 'error' && workerConsecutiveErrors < 3) {
@@ -344,6 +366,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 videoEl.classList.remove('surface-visible');
                 videoEl.style.display = 'none';
             }
+            encodedStreamMode = 'worker';
             recreateCanvasElement();
             if (!canvas) return false;
             canvas.classList.remove('surface-hidden');
@@ -365,6 +388,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 type: 'init',
                 canvas: offscreen,
                 preferredBackend: targetBackend,
+                codec: currentNegotiatedCodec,
                 config: lastDecoderConfig
             }, [offscreen]);
             requestKeyframe(true);
@@ -375,7 +399,6 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             if (backend !== 'webgpu' && backend !== 'webgl2' && backend !== 'video') return;
             if (backend === currentDecoderBackend) return;
 
-            const prevBackend = currentDecoderBackend;
             currentDecoderBackend = backend;
             try {
                 localStorage.setItem('deskremote_decoder_backend', backend);
@@ -387,7 +410,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 activateVideoFallback(lastVideoTrackEvent);
                 showQualityToast("Видеоядро: HTML5 Video (Нативный плеер)", 'success', 2500);
                 setStatus("Видеоядро: [V]", 'connected');
-                if (ws && ws.readyState === WebSocket.OPEN) {
+                if (!encodedStreamActive && ws && ws.readyState === WebSocket.OPEN) {
                     setupWebRTC();
                 }
                 return;
@@ -402,13 +425,13 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             showQualityToast(`Видеоядро: ${label}`, 'success', 2500);
             setStatus(`Видеоядро: ${backend === 'webgpu' ? '[WC-GPU]' : '[WC-GL2]'}`, 'connected');
 
-            // Hot-swap OffscreenCanvas + Worker without tearing down WebRTC when already on WebCodecs pipeline
+            // Hot-swap OffscreenCanvas + Worker without tearing down WebRTC when persistent stream router is active
             const activeRx = pc && pc.getReceivers && pc.getReceivers().find(r => r.track && r.track.kind === 'video');
-            if (prevBackend !== 'video' && activeRx && activeRx._encodedStreamsCreated && switchWorkerCanvasAndBackend(backend, true)) {
+            if (activeRx && activeRx._encodedStreamsCreated && encodedStreamActive && lastDecoderConfig && switchWorkerCanvasAndBackend(backend, true)) {
                 return;
             }
 
-            // Switching from HTML5 Video requires renegotiation with encodedInsertableStreams: true
+            // Otherwise renegotiate with encodedInsertableStreams: true
             recreateCanvasElement();
             if (ws && ws.readyState === WebSocket.OPEN) {
                 setupWebRTC();
@@ -590,27 +613,78 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                     }
                 } else {
                     const negotiatedCodec = getNegotiatedH264Profile();
-                    decoderConfig = {
-                        codec: negotiatedCodec,
-                        avc: { format: 'annexb' },
-                        optimizeForLatency: true,
-                        hardwareAcceleration: 'prefer-hardware'
-                    };
+                    const resParts = (currentSettingRes || '1920x1080').toLowerCase().replace('×', 'x').split('x');
+                    const cfgW = parseInt(resParts[0], 10) || 1920;
+                    const cfgH = parseInt(resParts[1], 10) || 1080;
+                    const cfgFps = currentSettingFps || 60;
+                    const isFhd60OrBelow = (cfgW * cfgH <= 1920 * 1080) && (cfgFps <= 60);
+                    const rawCandidates = isFhd60OrBelow
+                        ? ['avc1.4d002a', 'avc1.64002a', 'avc1.42e02a', negotiatedCodec]
+                        : [negotiatedCodec, 'avc1.640033', 'avc1.4d0033', 'avc1.42e033', 'avc1.4d002a', 'avc1.42e02a'];
+                    const h264Candidates = [...new Set(rawCandidates.filter(Boolean))];
 
+                    let supportedH264 = null;
                     if (typeof VideoDecoder.isConfigSupported === 'function') {
-                        let support = await VideoDecoder.isConfigSupported(decoderConfig).catch(() => null);
-                        if (!support || !support.supported) {
-                            delete decoderConfig.hardwareAcceleration;
-                            support = await VideoDecoder.isConfigSupported(decoderConfig).catch(() => null);
+                        for (const cand of h264Candidates) {
+                            const cfg = {
+                                codec: cand,
+                                avc: { format: 'annexb' },
+                                optimizeForLatency: true,
+                                hardwareAcceleration: 'prefer-hardware'
+                            };
+                            try {
+                                const res = await VideoDecoder.isConfigSupported(cfg);
+                                if (res && res.supported) {
+                                    supportedH264 = cfg;
+                                    break;
+                                }
+                            } catch (e) {}
                         }
-                        if (!support || !support.supported) {
-                            console.warn('[WebCodecs] Decoder config unsupported:', decoderConfig);
+                        if (!supportedH264) {
+                            for (const cand of h264Candidates) {
+                                const cfg = {
+                                    codec: cand,
+                                    avc: { format: 'annexb' },
+                                    optimizeForLatency: true
+                                };
+                                try {
+                                    const res = await VideoDecoder.isConfigSupported(cfg);
+                                    if (res && res.supported) {
+                                        supportedH264 = cfg;
+                                        break;
+                                    }
+                                } catch (e) {}
+                            }
+                        }
+                        if (!supportedH264) {
+                            console.warn('[WebCodecs] H264 Decoder config unsupported:', h264Candidates);
                             return false;
                         }
+                        decoderConfig = supportedH264;
+                    } else {
+                        decoderConfig = {
+                            codec: h264Candidates[0] || negotiatedCodec,
+                            avc: { format: 'annexb' },
+                            optimizeForLatency: true,
+                            hardwareAcceleration: 'prefer-hardware'
+                        };
                     }
                 }
 
                 lastDecoderConfig = decoderConfig;
+                encodedStreamMode = 'worker';
+                workerReady = false;
+
+                const videoEl = document.getElementById('remoteVideo');
+                if (videoEl) {
+                    try { videoEl.pause(); } catch(e) {}
+                    videoEl.classList.add('surface-hidden');
+                    videoEl.classList.remove('surface-visible');
+                    videoEl.style.display = 'none';
+                }
+                canvas.classList.remove('surface-hidden');
+                canvas.classList.add('surface-visible');
+                canvas.style.display = 'block';
 
                 if (!renderWorker) {
                     renderWorker = createRenderWorker();
@@ -623,6 +697,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                         type: 'init',
                         canvas: offscreen,
                         preferredBackend: currentDecoderBackend,
+                        codec: currentNegotiatedCodec,
                         config: decoderConfig
                     }, [offscreen]);
                 } else {
@@ -639,43 +714,42 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
 
                 const { readable, writable } = receiver.createEncodedStreams();
                 receiver._encodedStreamsCreated = true;
-                try {
-                    // Transfer encoded streams directly into Render Worker (zero main-thread frame jitter)
-                    renderWorker.postMessage({
-                        type: 'streams',
-                        codec: currentNegotiatedCodec,
-                        readable: readable,
-                        writable: writable
-                    }, [readable, writable]);
-                } catch(transferErr) {
-                    const transformStream = new TransformStream({
-                        transform(encodedFrame, controller) {
-                            const isKey = encodedFrame.type ? (encodedFrame.type === 'key') : isH264KeyFrame(encodedFrame.data);
-                            if (isKey) {
-                                hasReceivedKeyFrame = true;
-                            }
-                            if (hasReceivedKeyFrame && renderWorker) {
-                                try {
-                                    const buffer = encodedFrame.data;
-                                    renderWorker.postMessage({
-                                        type: 'decode',
-                                        chunkType: isKey ? 'key' : 'delta',
-                                        timestamp: encodedFrame.timestamp || Math.round(performance.now() * 1000),
-                                        data: buffer
-                                    }, [buffer]);
-                                } catch(decodeErr) {
-                                    console.warn('[WebCodecs] Decode error, resetting Worker:', decodeErr);
-                                    resetWorkerDecoder();
-                                }
+                encodedStreamActive = true;
+                const transformStream = new TransformStream({
+                    transform(encodedFrame, controller) {
+                        if (encodedStreamMode === 'video') {
+                            controller.enqueue(encodedFrame);
+                            return;
+                        }
+                        if (!renderWorker || !workerReady) {
+                            return;
+                        }
+                        const isKey = encodedFrame.type ? (encodedFrame.type === 'key') : isKeyFrame(encodedFrame.data);
+                        if (isKey) {
+                            hasReceivedKeyFrame = true;
+                        }
+                        if (hasReceivedKeyFrame) {
+                            try {
+                                const buffer = encodedFrame.data;
+                                renderWorker.postMessage({
+                                    type: 'decode',
+                                    chunkType: isKey ? 'key' : 'delta',
+                                    timestamp: encodedFrame.timestamp || Math.round(performance.now() * 1000),
+                                    data: buffer
+                                }, [buffer]);
+                            } catch(decodeErr) {
+                                console.warn('[WebCodecs] Decode error, resetting Worker:', decodeErr);
+                                resetWorkerDecoder();
                             }
                         }
-                    });
+                    }
+                });
 
-                    readable.pipeThrough(transformStream).pipeTo(writable).catch(err => {
-                        console.warn('[WebCodecs/WebGPU] Stream pipeline ended:', err);
-                        resetWorkerDecoder();
-                    });
-                }
+                readable.pipeThrough(transformStream).pipeTo(writable).catch(err => {
+                    console.warn('[WebCodecs/WebGPU] Stream pipeline ended:', err);
+                    encodedStreamActive = false;
+                    resetWorkerDecoder();
+                });
 
                 return true;
             } catch(err) {
@@ -736,6 +810,13 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
 
         function closePeerConnectionCleanly() {
             clearIceRecoveryTimers();
+            encodedStreamActive = false;
+            encodedStreamMode = 'worker';
+            if (renderWorker || workerOffscreenTransferred) {
+                recreateCanvasElement();
+            } else {
+                workerReady = false;
+            }
             if (controlChannel) {
                 controlChannel.onopen = null;
                 controlChannel.onmessage = null;
@@ -3307,12 +3388,12 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
         };
 
         const AUTO_LADDER = [
-            { tier: 'quality', fps: 60, maxRtt: 28, maxLossPct: 0.3, maxJitter: 6 },
-            { tier: 'high', fps: 60, maxRtt: 45, maxLossPct: 0.7, maxJitter: 12 },
-            { tier: 'balanced', fps: 60, maxRtt: 75, maxLossPct: 1.2, maxJitter: 22 },
-            { tier: 'fast', fps: 60, maxRtt: 110, maxLossPct: 2.5, maxJitter: 35 },
-            { tier: 'fast', fps: 50, maxRtt: 140, maxLossPct: 4.0, maxJitter: 50 },
-            { tier: 'fast', fps: 40, maxRtt: 180, maxLossPct: 6.0, maxJitter: 70 },
+            { tier: 'quality', fps: 60, maxRtt: 35, maxLossPct: 0.4, maxJitter: 10 },
+            { tier: 'high', fps: 60, maxRtt: 60, maxLossPct: 0.9, maxJitter: 18 },
+            { tier: 'balanced', fps: 60, maxRtt: 95, maxLossPct: 1.8, maxJitter: 28 },
+            { tier: 'fast', fps: 60, maxRtt: 140, maxLossPct: 3.5, maxJitter: 45 },
+            { tier: 'fast', fps: 50, maxRtt: 180, maxLossPct: 5.5, maxJitter: 65 },
+            { tier: 'fast', fps: 40, maxRtt: 220, maxLossPct: 8.0, maxJitter: 85 },
             { tier: 'eco', fps: 30, maxRtt: 9999, maxLossPct: 100, maxJitter: 999 }
         ];
 
@@ -3377,7 +3458,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 autoAdaptState.goodIntervals = 0;
                 const severe = (sRtt > curStep.maxRtt * 1.5) || (sLoss >= Math.max(5, curStep.maxLossPct * 2));
                 const canStepDown = severe || Date.now() - autoAdaptState.lastTransitionAt >= 10_000;
-                if ((autoAdaptState.badIntervals >= 2 || severe) && canStepDown && curIdx < AUTO_LADDER.length - 1) {
+                if ((autoAdaptState.badIntervals >= 3 || severe) && canStepDown && curIdx < AUTO_LADDER.length - 1) {
                     curIdx++;
                     autoAdaptState.activeTier = AUTO_LADDER[curIdx].tier;
                     autoAdaptState.activeFps = Math.min(maxFps, AUTO_LADDER[curIdx].fps);
@@ -4306,6 +4387,11 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
         document.addEventListener('visibilitychange', async () => {
             if (document.visibilityState === 'visible' && pc && pc.connectionState === 'connected') {
                 await acquireWakeLock();
+                if (currentDecoderBackend !== 'video' && !workerReady && lastDecoderConfig) {
+                    switchWorkerCanvasAndBackend(currentDecoderBackend, false);
+                } else {
+                    requestKeyframe(true);
+                }
             }
         });
 

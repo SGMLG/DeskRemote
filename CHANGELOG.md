@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-10
+
+### Added & Fixed (WAN FHD@60 Gaming Optimization & WebGPU/WebGL2 Reliability)
+- **WebRTC-транспорт под WAN 1080p @ 60 FPS ([main.go](file:///c:/DeskRemote/main.go), [hevc.go](file:///c:/DeskRemote/hevc.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [qos_windows.go](file:///c:/DeskRemote/qos_windows.go))**:
+  - Включена полноценная RFC 4585 NACK-ретрансмиссия (`{Type: "nack", Parameter: ""}`) для H.264, HEVC и AV1; буфер `nack.ResponderSize` увеличен до `2048` пакетов.
+  - Стартовый битрейт GCC SendSideBWE повышен до `8 Mbps` (минимум `1.5 Mbps`, `LeakyBucketPacer` `9 Mbps`) для плавного старта FHD@60 по WAN без очереди.
+  - UDP-буферы сокетов (`SO_SNDBUF` / `SO_RCVBUF`) увеличены до `2 MiB` в `QoSNet`, предотвращая дропы ядра при всплесках IDR-кадров.
+- **Приоритет захвата и кодирования в играх ([native_dxgi_windows.go](file:///c:/DeskRemote/native_dxgi_windows.go), [native_pipeline_windows.go](file:///c:/DeskRemote/native_pipeline_windows.go), [native_mf_encoder_windows.go](file:///c:/DeskRemote/native_mf_encoder_windows.go), [capture.go](file:///c:/DeskRemote/capture.go))**:
+  - Добавлены `IDXGIDevice::SetGPUThreadPriority(7 -> 5)` и MMCSS (`"Games"` / `"Capture"`) для выделенного потока захвата/кодирования.
+  - В `NativeMFEncoder` настроены явный размер VBV-буфера (`CODECAPI_AVEncCommonBufferSize`), баланс `CODECAPI_AVEncCommonQualityVsSpeed` и увеличена глубина конвейера `mfMaxInFlightFrames = 4`.
+  - В FFmpeg-фоллбэке профиль `baseline` ограничен только режимом `eco`, сохраняя `main`/`high` (CABAC) на `fast` и выше.
+- **Стабилизация WebGPU, WebGL2 и WebCodecs ([render-worker.js](file:///c:/DeskRemote/render-worker.js), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - Вынесен постоянный роутер `TransformStream` в `webapp.js`, позволяющий переключать `WebGPU` ↔ `WebGL 2.0` ↔ `HTML5 Video` на лету без потери `encodedInsertableStreams` и без чёрного экрана.
+  - Устранена гонка асинхронной инициализации `render-worker.js` с первыми кадрами, добавлены `uncapturederror` + `pushErrorScope('validation')` в WebGPU, прямой `gl.texImage2D(..., frame)` (фикс 1080p `codedHeight=1088`) + `gl.getError()` + `webglcontextrestored` в WebGL2, авто-повтор `VideoDecoder` без `hardwareAcceleration` и адаптация порогов декодера/лестницы `AUTO_LADDER` под WAN FHD@60.
+
 ## [3.0.0] - 2026-12-09
 
 ### Added & Changed (Wave 3 / Stage 5.4 — Нативный Pure-Go конвейер `NativeVideoPipeline` и zero-restart управление, TASK-118, TASK-119, TASK-121)

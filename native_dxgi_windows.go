@@ -65,6 +65,7 @@ var (
 	iidIDXGIOutput5        = comGUID{0x80A07424, 0xAB52, 0x42EB, [8]byte{0x83, 0x3C, 0x0C, 0x42, 0xFD, 0x28, 0x2D, 0x98}}
 	iidIDXGIResource       = comGUID{0x035F3AB4, 0x482E, 0x4E50, [8]byte{0xB4, 0x1F, 0x8A, 0x7F, 0x8B, 0xD8, 0x96, 0x0B}}
 	iidIDXGISurface1       = comGUID{0x4AE63092, 0x6327, 0x4C1B, [8]byte{0x80, 0xAE, 0xBF, 0xE1, 0x2E, 0xA3, 0x2B, 0x86}}
+	iidIDXGIDevice         = comGUID{0x54EC77FA, 0x1377, 0x44E6, [8]byte{0x8C, 0x32, 0x88, 0xFD, 0x5F, 0x44, 0xC8, 0x4C}}
 )
 
 type dxgiLUID struct {
@@ -294,6 +295,27 @@ func dxgiRotationToVP(rot uint32) (enable int32, vpRot uint32) {
 	}
 }
 
+// setD3D11GPUThreadPriority elevates D3D11 GPU scheduling priority so DXGI capture and VideoProcessorBlt
+// stay responsive even when a fullscreen game saturates GPU compute/3D queues.
+func setD3D11GPUThreadPriority(device unsafe.Pointer) (int32, bool) {
+	if device == nil {
+		return 0, false
+	}
+	dxgiDev, err := comQueryInterface(device, &iidIDXGIDevice)
+	if err != nil {
+		return 0, false
+	}
+	defer comRelease(dxgiDev)
+
+	for _, prio := range []int32{7, 5} {
+		hr := comCall(dxgiDev, 10 /* IDXGIDevice::SetGPUThreadPriority */, uintptr(uint32(prio)))
+		if hrSucceeded(hr) {
+			return prio, true
+		}
+	}
+	return 0, false
+}
+
 // NewNativeDXGICapturer initializes D3D11, DXGI Desktop Duplication, ID3D11VideoProcessor,
 // and an NV12 VRAM texture pool for the specified primary-adapter output index.
 func NewNativeDXGICapturer(outputIdx, monLeft, monTop, targetW, targetH, fps int) (*NativeDXGICapturer, error) {
@@ -377,6 +399,7 @@ func NewNativeDXGICapturer(outputIdx, monLeft, monTop, targetW, targetH, fps int
 	}
 	comCall(mt, 5 /* SetMultithreadProtected */, 1)
 	comRelease(mt)
+	_, _ = setD3D11GPUThreadPriority(c.device)
 
 	c.videoDevice, err = comQueryInterface(c.device, &iidID3D11VideoDevice)
 	if err != nil {

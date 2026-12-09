@@ -348,3 +348,33 @@ func TestNativeMFEncodeH264AndControls(t *testing.T) {
 func TestNativeMFEncodeHEVC(t *testing.T) {
 	runLiveNativeMFEncodeSmoke(t, "hevc", false)
 }
+
+func TestNativeMFFHD60TuningHelpers(t *testing.T) {
+	if mfMaxInFlightFrames != 4 {
+		t.Fatalf("mfMaxInFlightFrames = %d, want 4", mfMaxInFlightFrames)
+	}
+	if got := computeNativeVBVBytes(8000, 60, 133); got < 33000 || got > 2097152 {
+		t.Fatalf("computeNativeVBVBytes(8000,60,133) out of expected range: %d", got)
+	}
+	if got := computeNativeVBVBytes(9200, 60, 400); got != 50000 {
+		t.Fatalf("computeNativeVBVBytes(9200,60,400) = %d, want 50000", got)
+	}
+	if got := computeNativeVBVBytes(500, 120, 10); got != 32768 {
+		t.Fatalf("computeNativeVBVBytes lower clamp = %d, want 32768", got)
+	}
+	if got := computeNativeVBVBytes(100000, 30, 50000); got != 2097152 {
+		t.Fatalf("computeNativeVBVBytes upper clamp = %d, want 2097152", got)
+	}
+	if got := computeNativeVBVBytes(0, 0, 0); got < 32768 {
+		t.Fatalf("computeNativeVBVBytes(0,0,0) = %d, want >= 32768", got)
+	}
+
+	if nativeQualityVsSpeedForPreset("quality") <= nativeQualityVsSpeedForPreset("fast") {
+		t.Fatalf("expected quality preset QualityVsSpeed > fast preset")
+	}
+	if prio, ok := setD3D11GPUThreadPriority(nil); ok || prio != 0 {
+		t.Fatalf("setD3D11GPUThreadPriority(nil) = (%d,%v), want (0,false)", prio, ok)
+	}
+	cleanupMMCSS := enableCaptureThreadMMCSS()
+	cleanupMMCSS()
+}

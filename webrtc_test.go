@@ -7,16 +7,19 @@ import (
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/gcc"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/rtp"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
+	"golang.org/x/sys/windows"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -129,6 +132,29 @@ func TestWebRTCSDPLevels(t *testing.T) {
 	}
 	if !strings.Contains(sdp, "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01") {
 		t.Fatalf("TWCC header extension not found in SDP offer:\n%s", sdp)
+	}
+	if !strings.Contains(sdp, "nack\r\n") && !strings.Contains(sdp, "nack\n") {
+		t.Fatalf("generic RFC 4585 NACK rtcp-fb not found in SDP offer:\n%s", sdp)
+	}
+
+	h265Track, err := NewH265TrackWriter("video", "desktop-video")
+	if err != nil {
+		t.Fatalf("NewH265TrackWriter failed: %v", err)
+	}
+	hasGenericNack := false
+	for _, fb := range h265Track.Codec().RTCPFeedback {
+		if fb.Type == "nack" && fb.Parameter == "" {
+			hasGenericNack = true
+			break
+		}
+	}
+	if !hasGenericNack {
+		t.Fatalf("H265TrackWriter missing generic RFC 4585 NACK feedback: %+v", h265Track.Codec().RTCPFeedback)
+	}
+
+	ir := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(me, ir, webrtc.WithNackResponderOptions(nack.ResponderSize(2048))); err != nil {
+		t.Fatalf("RegisterDefaultInterceptorsWithOptions(ResponderSize(2048)) failed: %v", err)
 	}
 }
 
@@ -791,12 +817,38 @@ func TestQoSNetCreationAndSocketMarking(t *testing.T) {
 	}
 	defer udpConn.Close()
 
-	// 3. Test applySocketDSCP directly
+	// 3. Test applySocketDSCP and applySocketBuffers directly
 	if err := applySocketDSCP(conn, DSCP_AF41); err != nil {
 		t.Fatalf("applySocketDSCP failed on PacketConn: %v", err)
 	}
 	if err := applySocketDSCP(udpConn, DSCP_AF41); err != nil {
 		t.Fatalf("applySocketDSCP failed on UDPConn: %v", err)
+	}
+	if err := applySocketBuffers(conn, DefaultWebRTCUDPSocketBufferBytes); err != nil {
+		t.Fatalf("applySocketBuffers failed on PacketConn: %v", err)
+	}
+	if err := applySocketBuffers(udpConn, DefaultWebRTCUDPSocketBufferBytes); err != nil {
+		t.Fatalf("applySocketBuffers failed on UDPConn: %v", err)
+	}
+
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		t.Fatal("PacketConn does not implement syscall.Conn")
+	}
+	rawConn, err := sc.SyscallConn()
+	if err != nil {
+		t.Fatalf("SyscallConn failed: %v", err)
+	}
+	var sndBuf, rcvBuf int
+	if err := rawConn.Control(func(fd uintptr) {
+		h := windows.Handle(fd)
+		sndBuf, _ = windows.GetsockoptInt(h, windows.SOL_SOCKET, windows.SO_SNDBUF)
+		rcvBuf, _ = windows.GetsockoptInt(h, windows.SOL_SOCKET, windows.SO_RCVBUF)
+	}); err != nil {
+		t.Fatalf("rawConn.Control failed: %v", err)
+	}
+	if sndBuf < 1024*1024 || rcvBuf < 1024*1024 {
+		t.Fatalf("expected enlarged UDP buffers (>= 1 MiB), got SO_SNDBUF=%d SO_RCVBUF=%d", sndBuf, rcvBuf)
 	}
 }
 

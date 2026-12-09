@@ -276,3 +276,40 @@ func TestStrictCSPAndNoInlineHandlers(t *testing.T) {
 		}
 	}
 }
+
+func TestWebGPUWebGL2PipelineGuards(t *testing.T) {
+	workerBytes, err := webAssets.ReadFile("render-worker.js")
+	if err != nil {
+		t.Fatalf("failed to read embedded render-worker.js: %v", err)
+	}
+	workerSrc := string(workerBytes)
+	for _, needle := range []string{
+		"uncapturederror",
+		"pushErrorScope",
+		"gl.getError()",
+		"gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame)",
+		"webglcontextrestored",
+	} {
+		if !strings.Contains(workerSrc, needle) {
+			t.Errorf("render-worker.js missing WebGPU/WebGL2 reliability guard %q", needle)
+		}
+	}
+	if strings.Contains(workerSrc, "texSubImage2D") {
+		t.Errorf("render-worker.js must not use texSubImage2D on VideoFrame (causes GL_INVALID_VALUE on 1920x1088 HW frames)")
+	}
+
+	appBytes, err := webAssets.ReadFile("webapp.js")
+	if err != nil {
+		t.Fatalf("failed to read embedded webapp.js: %v", err)
+	}
+	appSrc := string(appBytes)
+	for _, needle := range []string{
+		"encodedStreamMode",
+		"controller.enqueue(encodedFrame)",
+		"'avc1.4d002a'",
+	} {
+		if !strings.Contains(appSrc, needle) {
+			t.Errorf("webapp.js missing WebCodecs stream router / H264 level guard %q", needle)
+		}
+	}
+}

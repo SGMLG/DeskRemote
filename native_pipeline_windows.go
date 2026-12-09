@@ -11,9 +11,56 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+	"golang.org/x/sys/windows"
 )
+
+var (
+	modAvrt                             = windows.NewLazySystemDLL("avrt.dll")
+	procAvSetMmThreadCharacteristicsW   = modAvrt.NewProc("AvSetMmThreadCharacteristicsW")
+	procAvRevertMmThreadCharacteristics = modAvrt.NewProc("AvRevertMmThreadCharacteristics")
+)
+
+func enableCaptureThreadMMCSS() func() {
+	if procAvSetMmThreadCharacteristicsW.Find() != nil {
+		return func() {}
+	}
+	for _, taskName := range []string{"Games", "Capture"} {
+		ptr, err := windows.UTF16PtrFromString(taskName)
+		if err != nil {
+			continue
+		}
+		var taskIndex uint32
+		handle, _, _ := procAvSetMmThreadCharacteristicsW.Call(uintptr(unsafe.Pointer(ptr)), uintptr(unsafe.Pointer(&taskIndex)))
+		if handle != 0 {
+			return func() {
+				if procAvRevertMmThreadCharacteristics.Find() == nil {
+					procAvRevertMmThreadCharacteristics.Call(handle)
+				}
+			}
+		}
+	}
+	return func() {}
+}
+
+func nativeQualityVsSpeedForPreset(preset string) uint32 {
+	switch preset {
+	case "quality":
+		return 55
+	case "high":
+		return 45
+	case "balanced":
+		return 35
+	case "fast":
+		return 28
+	case "eco":
+		return 15
+	default:
+		return 30
+	}
+}
 
 var _ VideoPipeline = (*NativeVideoPipeline)(nil)
 
@@ -208,6 +255,8 @@ func (p *NativeVideoPipeline) runThreadLoop(
 ) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	cleanupMMCSS := enableCaptureThreadMMCSS()
+	defer cleanupMMCSS()
 	defer close(doneCh)
 
 	cleanupCOM, comErr := coInitMTA()
@@ -231,15 +280,17 @@ func (p *NativeVideoPipeline) runThreadLoop(
 		kbps, maxKbps, vbvKbps, gop := computeNativeBitrates(outW, outH, cfg.FPS, cfg.Codec, cfg.Preset, overrideBitrate)
 
 		enc, err := NewNativeMFEncoder(NativeMFConfig{
-			D3D11Device: capDev.D3D11Device(),
-			AdapterLuid: capDev.AdapterLuid(),
-			Codec:       cfg.Codec,
-			Width:       outW,
-			Height:      outH,
-			FPS:         cfg.FPS,
-			BitrateKbps: kbps,
-			MaxrateKbps: maxKbps,
-			GOP:         gop,
+			D3D11Device:    capDev.D3D11Device(),
+			AdapterLuid:    capDev.AdapterLuid(),
+			Codec:          cfg.Codec,
+			Width:          outW,
+			Height:         outH,
+			FPS:            cfg.FPS,
+			BitrateKbps:    kbps,
+			MaxrateKbps:    maxKbps,
+			GOP:            gop,
+			VBVBufferKbps:  vbvKbps,
+			QualityVsSpeed: nativeQualityVsSpeedForPreset(cfg.Preset),
 			OnFrame: func(raw []byte, isKey bool, encodeDur time.Duration) {
 				p.handleEncodedFrame(raw, isKey, encodeDur, baseFrameDur, cfg.Codec, outW, outH, cfg.FPS, onSample)
 			},

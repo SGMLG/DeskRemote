@@ -28,6 +28,10 @@ const (
 
 	// IPV6_TCLASS in Windows Winsock ws2ipdef.h
 	IPV6_TCLASS = 39
+
+	// DefaultWebRTCUDPSocketBufferBytes configures 2 MiB SO_SNDBUF/SO_RCVBUF on WebRTC UDP sockets
+	// so 1080p60 IDR bursts (85-150 KB) never overflow Windows' default 64 KB socket buffer.
+	DefaultWebRTCUDPSocketBufferBytes = 2 * 1024 * 1024
 )
 
 var (
@@ -128,6 +132,35 @@ func applySocketDSCP(conn interface{}, dscp int) error {
 	return setErr
 }
 
+// applySocketBuffers enlarges SO_SNDBUF and SO_RCVBUF on a raw UDP socket handle
+// to prevent kernel socket drops during 1080p60 IDR frame bursts.
+func applySocketBuffers(conn interface{}, bufBytes int) error {
+	if bufBytes <= 0 {
+		return nil
+	}
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return fmt.Errorf("connection does not implement syscall.Conn")
+	}
+	rawConn, err := sc.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var setErr error
+	err = rawConn.Control(func(fd uintptr) {
+		h := windows.Handle(fd)
+		errSnd := windows.SetsockoptInt(h, windows.SOL_SOCKET, windows.SO_SNDBUF, bufBytes)
+		errRcv := windows.SetsockoptInt(h, windows.SOL_SOCKET, windows.SO_RCVBUF, bufBytes)
+		if errSnd != nil && errRcv != nil {
+			setErr = errSnd
+		}
+	})
+	if err != nil {
+		return err
+	}
+	return setErr
+}
+
 // QoSNet wraps pion transport.Net to ensure all UDP sockets created for WebRTC ICE gathering
 // and media transport are tagged with the desired DSCP QoS marking.
 type QoSNet struct {
@@ -154,6 +187,7 @@ func (q *QoSNet) ListenPacket(network string, address string) (net.PacketConn, e
 		return nil, err
 	}
 	_ = applySocketDSCP(conn, q.dscp)
+	_ = applySocketBuffers(conn, DefaultWebRTCUDPSocketBufferBytes)
 	return conn, nil
 }
 
@@ -164,6 +198,7 @@ func (q *QoSNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPC
 		return nil, err
 	}
 	_ = applySocketDSCP(conn, q.dscp)
+	_ = applySocketBuffers(conn, DefaultWebRTCUDPSocketBufferBytes)
 	return conn, nil
 }
 
@@ -174,5 +209,6 @@ func (q *QoSNet) DialUDP(network string, laddr, raddr *net.UDPAddr) (transport.U
 		return nil, err
 	}
 	_ = applySocketDSCP(conn, q.dscp)
+	_ = applySocketBuffers(conn, DefaultWebRTCUDPSocketBufferBytes)
 	return conn, nil
 }

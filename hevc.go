@@ -318,6 +318,7 @@ func NewH265TrackWriter(id, streamID string) (*H265TrackWriter, error) {
 		MimeType:  webrtc.MimeTypeH265,
 		ClockRate: 90000,
 		RTCPFeedback: []webrtc.RTCPFeedback{
+			{Type: "nack", Parameter: ""},
 			{Type: "nack", Parameter: "pli"},
 			{Type: "ccm", Parameter: "fir"},
 			{Type: "goog-remb", Parameter: ""},

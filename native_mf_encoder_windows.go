@@ -54,7 +54,7 @@ const (
 	eAVEncH264VProfileMain         uint32 = 77
 	eAVEncH265VProfileMain420_8    uint32 = 1
 
-	mfMaxInFlightFrames = 3
+	mfMaxInFlightFrames = 4
 )
 
 var (
@@ -105,6 +105,8 @@ var (
 	codecapiAVEncMPVDefaultBPictureCount  = comGUID{0x8D390AAC, 0xDC5C, 0x4200, [8]byte{0xB5, 0x7F, 0x81, 0x4D, 0x04, 0xBA, 0xBA, 0xB2}}
 	codecapiAVEncVideoMaxKeyframeDistance = comGUID{0x2987123A, 0xBA93, 0x4704, [8]byte{0xB4, 0x89, 0xEC, 0x3E, 0x5F, 0x6E, 0x0C, 0x51}}
 	codecapiAVEncVideoForceKeyFrame       = comGUID{0x398C1B98, 0x8353, 0x475A, [8]byte{0x9E, 0xF2, 0x8F, 0x26, 0x5D, 0x26, 0x03, 0x45}}
+	codecapiAVEncCommonBufferSize         = comGUID{0x0DB96574, 0xB6A4, 0x4C8B, [8]byte{0x81, 0x06, 0x37, 0x73, 0xDE, 0x03, 0x10, 0xCD}}
+	codecapiAVEncCommonQualityVsSpeed     = comGUID{0x98332DF8, 0x03CD, 0x476B, [8]byte{0x89, 0xFA, 0x3F, 0x9E, 0x44, 0x2D, 0xEC, 0x9F}}
 )
 
 type mftRegisterTypeInfo struct {
@@ -265,17 +267,19 @@ func mfAttrGetString(attr unsafe.Pointer, key *comGUID) string {
 
 // NativeMFConfig configures a Pure-Go Windows Media Foundation hardware video encoder.
 type NativeMFConfig struct {
-	D3D11Device unsafe.Pointer
-	AdapterLuid uint64
-	Codec       string // "h264" or "hevc"
-	Width       int
-	Height      int
-	FPS         int
-	BitrateKbps int
-	MaxrateKbps int
-	GOP         int
-	OnFrame     func(data []byte, isKeyFrame bool, encodeDur time.Duration)
-	OnError     func(err error)
+	D3D11Device    unsafe.Pointer
+	AdapterLuid    uint64
+	Codec          string // "h264" or "hevc"
+	Width          int
+	Height         int
+	FPS            int
+	BitrateKbps    int
+	MaxrateKbps    int
+	GOP            int
+	VBVBufferKbps  int
+	QualityVsSpeed uint32
+	OnFrame        func(data []byte, isKeyFrame bool, encodeDur time.Duration)
+	OnError        func(err error)
 }
 
 // NativeMFEncoder wraps an asynchronous D3D11-aware hardware IMFTransform (AMD/NVIDIA/Intel).
@@ -529,11 +533,40 @@ func (e *NativeMFEncoder) setCodecAPIBool(key *comGUID, b bool) uintptr {
 	return comCall(e.codecAPI, 9 /* ICodecAPI::SetValue */, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(&vr)))
 }
 
+func computeNativeVBVBytes(bitrateKbps, fps, vbvKbps int) uint32 {
+	if fps <= 0 {
+		fps = 60
+	}
+	if bitrateKbps <= 0 {
+		bitrateKbps = 4000
+	}
+	vbvBytes := vbvKbps * 125
+	twoFrames := (bitrateKbps * 125 * 2) / fps
+	if twoFrames > vbvBytes {
+		vbvBytes = twoFrames
+	}
+	if vbvBytes < 32768 {
+		vbvBytes = 32768
+	}
+	if vbvBytes > 2097152 {
+		vbvBytes = 2097152
+	}
+	return uint32(vbvBytes)
+}
+
 func (e *NativeMFEncoder) configureCodecAPILocked() {
 	e.setCodecAPIBool(&codecapiAVEncCommonLowLatency, true)
 	e.setCodecAPIUI4(&codecapiAVEncCommonRateControlMode, eAVEncCommonRateControlModeCBR)
 	e.setCodecAPIUI4(&codecapiAVEncCommonMeanBitRate, uint32(e.cfg.BitrateKbps*1000))
 	e.setCodecAPIUI4(&codecapiAVEncCommonMaxBitRate, uint32(e.cfg.MaxrateKbps*1000))
+	e.setCodecAPIUI4(&codecapiAVEncCommonBufferSize, computeNativeVBVBytes(e.cfg.BitrateKbps, e.cfg.FPS, e.cfg.VBVBufferKbps))
+	if e.cfg.QualityVsSpeed > 0 {
+		qvs := e.cfg.QualityVsSpeed
+		if qvs > 100 {
+			qvs = 100
+		}
+		e.setCodecAPIUI4(&codecapiAVEncCommonQualityVsSpeed, qvs)
+	}
 	e.setCodecAPIUI4(&codecapiAVEncMPVDefaultBPictureCount, 0)
 	e.setCodecAPIUI4(&codecapiAVEncVideoMaxKeyframeDistance, uint32(e.cfg.GOP))
 }
@@ -876,6 +909,7 @@ func (e *NativeMFEncoder) SetBitrate(kbps, maxrateKbps int) error {
 	}
 	hr := e.setCodecAPIUI4(&codecapiAVEncCommonMeanBitRate, uint32(kbps*1000))
 	e.setCodecAPIUI4(&codecapiAVEncCommonMaxBitRate, uint32(maxrateKbps*1000))
+	e.setCodecAPIUI4(&codecapiAVEncCommonBufferSize, computeNativeVBVBytes(kbps, e.cfg.FPS, 0))
 	if !hrSucceeded(hr) {
 		return hrError("ICodecAPI::SetValue(MeanBitRate)", hr)
 	}

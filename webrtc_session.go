@@ -14,6 +14,7 @@ import (
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/gcc"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
@@ -360,10 +361,10 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		// the transport-cc extension to the RTP header BEFORE GCC's feedback adapter reads it in OnSent.
 		ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
 			return gcc.NewSendSideBWE(
-				gcc.SendSideBWEInitialBitrate(4_500_000),
-				gcc.SendSideBWEMinBitrate(1_000_000),
+				gcc.SendSideBWEInitialBitrate(8_000_000),
+				gcc.SendSideBWEMinBitrate(1_500_000),
 				gcc.SendSideBWEMaxBitrate(30_000_000),
-				gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(4_500_000)),
+				gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(9_000_000)),
 			)
 		})
 		if err != nil {
@@ -386,8 +387,12 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 			logToFile(fmt.Sprintf("[WebRTC] Ошибка ConfigureTWCCHeaderExtensionSender: %v", err))
 		}
 
-		// 3. Default interceptors (NACK, RTCP receiver reports)
-		if err := webrtc.RegisterDefaultInterceptors(mediaEngine, ir); err != nil {
+		// 3. Default interceptors (NACK with 2048-packet WAN responder buffer, RTCP receiver reports)
+		if err := webrtc.RegisterDefaultInterceptorsWithOptions(
+			mediaEngine,
+			ir,
+			webrtc.WithNackResponderOptions(nack.ResponderSize(2048)),
+		); err != nil {
 			return nil, fmt.Errorf("ошибка регистрации дефолтных интерцепторов: %w", err)
 		}
 

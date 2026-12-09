@@ -2122,7 +2122,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		case "-profile:v":
 			if activeCodec == "hevc" {
 				encoderArgs[i+1] = "main"
-			} else if currentPreset == "fast" || currentPreset == "eco" {
+			} else if currentPreset == "eco" {
 				if encoderConfig.Encoder == "h264_amf" {
 					encoderArgs[i+1] = "constrained_baseline"
 				} else {

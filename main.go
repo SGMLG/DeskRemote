@@ -699,6 +699,7 @@ func RegisterDefaultCodecs(mediaEngine *webrtc.MediaEngine) error {
 			MimeType:  webrtc.MimeTypeAV1,
 			ClockRate: 90000,
 			RTCPFeedback: []webrtc.RTCPFeedback{
+				{Type: "nack", Parameter: ""},
 				{Type: "nack", Parameter: "pli"},
 				{Type: "ccm", Parameter: "fir"},
 				{Type: "goog-remb", Parameter: ""},
@@ -714,6 +715,7 @@ func RegisterDefaultCodecs(mediaEngine *webrtc.MediaEngine) error {
 			MimeType:  webrtc.MimeTypeH265,
 			ClockRate: 90000,
 			RTCPFeedback: []webrtc.RTCPFeedback{
+				{Type: "nack", Parameter: ""},
 				{Type: "nack", Parameter: "pli"},
 				{Type: "ccm", Parameter: "fir"},
 				{Type: "goog-remb", Parameter: ""},
@@ -746,6 +748,7 @@ func RegisterDefaultCodecs(mediaEngine *webrtc.MediaEngine) error {
 				ClockRate:   90000,
 				SDPFmtpLine: c.fmtp,
 				RTCPFeedback: []webrtc.RTCPFeedback{
+					{Type: "nack", Parameter: ""},
 					{Type: "nack", Parameter: "pli"},
 					{Type: "ccm", Parameter: "fir"},
 					{Type: "goog-remb", Parameter: ""},
