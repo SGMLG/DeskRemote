@@ -23,7 +23,7 @@ import (
 func readCaptureBundle(t *testing.T) string {
 	t.Helper()
 	var sb strings.Builder
-	for _, f := range []string{"capture.go", "encoder_detect.go", "capture_presets.go", "capture_audio.go"} {
+	for _, f := range []string{"capture.go", "capture_readers.go", "capture_pipeline.go", "encoder_detect.go", "capture_presets.go", "capture_audio.go"} {
 		if data, err := os.ReadFile(f); err == nil {
 			sb.Write(data)
 			sb.WriteString("\n")
@@ -2121,5 +2121,45 @@ func TestForceKeyframeAtomicReset(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &inMsg); err != nil || inMsg.Type == "" {
 			t.Fatalf("Failed to unmarshal %s: err=%v msg=%+v", raw, err, inMsg)
 		}
+	}
+}
+
+func TestFFmpegPipelineContract(t *testing.T) {
+	b := &ScreenBroadcaster{
+		tracks:      make(map[SampleWriterTrack]struct{}),
+		config:      CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		adaptiveFPS: true,
+		dupFrames:   false,
+	}
+	var p VideoPipeline = NewFFmpegPipeline(b)
+	if err := p.SetMonitor(0); err != nil {
+		t.Fatalf("expected primary monitor 0 to be accepted, got %v", err)
+	}
+	if err := p.SetMonitor(1); err == nil {
+		t.Fatal("expected non-zero monitor index to return an error on FFmpegPipeline")
+	}
+	_ = p.SetDrawMouse(true)
+	if !b.IsDrawMouse() {
+		t.Fatal("expected SetDrawMouse(true) to forward to ScreenBroadcaster")
+	}
+	_ = p.SetStaticVFR(false)
+	if !b.IsDupFrames() {
+		t.Fatal("expected SetStaticVFR(false) to set dupFrames=true")
+	}
+	_ = p.SetStaticVFR(true)
+	if b.IsDupFrames() {
+		t.Fatal("expected SetStaticVFR(true) to set dupFrames=false")
+	}
+	_ = p.SetBitrate(3500)
+	_ = p.ForceIDR()
+	if !b.keyframeRequested.Load() {
+		t.Fatal("expected ForceIDR to flag keyframeRequested")
+	}
+	telem := p.Telemetry()
+	if telem.Active {
+		t.Fatal("expected inactive telemetry for unstarted test broadcaster")
+	}
+	if err := p.Stop(); err != nil {
+		t.Fatalf("unexpected Stop error: %v", err)
 	}
 }

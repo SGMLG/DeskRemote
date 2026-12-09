@@ -403,7 +403,7 @@
 
 ### Категория F: Бэкенд, видео/аудио конвейер и Windows API (Задачи 116–135)
 
-116. **TASK-116** (`Backend/Arch`): Разбить файл [capture.go](file:///c:/DeskRemote/capture.go) (2 098 строк) на логические компоненты: `capture_process.go`, `capture_pipeline.go`, `capture_stats.go`, `capture_filter.go`.
+116. **TASK-116** (`Backend/Arch`): Разбить файл [capture.go](file:///c:/DeskRemote/capture.go) (2 098 строк) на логические компоненты: `capture_process.go`, `capture_pipeline.go`, `capture_stats.go`, `capture_filter.go`. ✅ *(Выполнено в v2.25.2: выделены `capture_presets.go`, `encoder_detect.go`, `capture_audio.go`, `capture_pipeline.go` с интерфейсом `VideoPipeline`/`FFmpegPipeline` и `capture_readers.go`)*
 117. **TASK-117** (`Backend/Arch`): Реорганизовать корневой каталог проекта в соответствии со Standard Go Project Layout (`internal/capture`, `internal/webrtc`, `internal/win32`, `internal/api`).
 118. **TASK-118** (`Backend/Capture`): Реализовать прямой захват экрана через Windows Desktop Duplication API (DXGI) на C/Go без посредничества процесса FFmpeg для снижения задержки захвата до `< 1 мс`.
 119. **TASK-119** (`Backend/Capture`): Реализовать аппаратное кодирование H.264/HEVC через прямой вызов NVIDIA NVENC SDK / Intel OneVPL без запуска `ffmpeg.exe`.
@@ -428,13 +428,13 @@
 
 ### Категория G: Тестирование, автоматизация, безопасность и релизный пайплайн (Задачи 136–150)
 
-136. **TASK-136** (`Testing/Backend`): Разбить файл [backend_test.go](file:///c:/DeskRemote/backend_test.go) (5 037 строк) на специализированные тестовые наборы: `webrtc_test.go`, `capture_test.go`, `ui_bundle_test.go`, `api_test.go`.
+136. **TASK-136** (`Testing/Backend`): Разбить файл [backend_test.go](file:///c:/DeskRemote/backend_test.go) (5 037 строк) на специализированные тестовые наборы: `webrtc_test.go`, `capture_test.go`, `ui_bundle_test.go`, `api_test.go`. ✅ *(Выполнено в v2.24.2: разбит на `ui_smoke_test.go`, `capture_test.go`, `hevc_test.go`, `webrtc_test.go`, `input_test.go`, `system_test.go`, `bench_test.go`)*
 137. **TASK-137** (`Testing/Integration`): Заменить жестко закодированную проверку `"v2.7.2"` в `readUIBundle` на сверку с константой `AppVersion`.
 138. **TASK-138** (`Testing/E2E`): Расширить сценарии автотестов Playwright в [tests/test_e2e.py](file:///c:/DeskRemote/tests/test_e2e.py): добавить проверку переключения тем оформления и работы всех подразделов карточки настроек.
 139. **TASK-139** (`Testing/E2E`): Добавить автоматическую валидацию отсутствия переполнения элементов дока на эмулируемых мобильных устройствах (iPhone SE 375px, Pixel 7 412px).
 140. **TASK-140** (`Testing/E2E`): Добавить тест проверки пропускной способности двустороннего обмена файлами (Upload / Download) с проверкой контрольных сумм SHA-256.
 141. **TASK-141** (`Testing/Bench`): Добавить бенчмарк-тест аллокаций памяти при обработке NAL-юнитов H.264/HEVC в кольцевом буфере `capture.go`.
-142. **TASK-142** (`Security/Headers`): Усилить Content Security Policy в [http_routes.go:43](file:///c:/DeskRemote/http_routes.go#L43): изолировать `script-src` и явно объявить `worker-src 'self' blob:`.
+142. **TASK-142** (`Security/Headers`): Усилить Content Security Policy в [http_routes.go:43](file:///c:/DeskRemote/http_routes.go#L43): изолировать `script-src` и явно объявить `worker-src 'self' blob:`. ✅ *(Выполнено в v2.25.0: строгий `script-src 'self' 'sha256-<auto>' 'report-sample'` с CRLF→LF нормализацией, `worker-src 'self'` после выноса `render-worker.js`, `0` inline `on*=`, плюс `COOP`, `CORP`, `Permissions-Policy`)*
 143. **TASK-143** (`Security/Auth`): Реализовать защиту от атак перебором PIN-кода (Rate Limiting с экспоненциальной задержкой после 3 неверных попыток). ✅ *(Выполнено в v2.21.2: глобальный кросс-IP backoff для внешних попыток `1s → 2s → 4s → 8s → 16s → cap 30s`, decay 15 мин, `localhost`/LAN исключены)*
 144. **TASK-144** (`Security/Files`): Добавить валидацию путей в [files_api.go](file:///c:/DeskRemote/files_api.go) для предотвращения атак обхода директорий (Path Traversal / `..\`) при обращении к скрытым системным папкам Windows.
 145. **TASK-145** (`Security/API`): Закрыть все отладочные эндпоинты авторизацией по заголовку `X-PIN`.

@@ -57,27 +57,24 @@
   - Поля `turn_tls_server` и `enable_ipv6` (`*bool`, по умолчанию `true`) в `config.go` / `config_api.go`, нормализация `parseTURNURLs` (`turns:` → `?transport=tcp`), единый `ICEServer` и кнопка `Проверить TURN` в `#settingsTunnelView` (через `addEventListener`, без `onclick`).
   - Удаление `SetNAT1To1IPs` (устраняет `ErrInvalidNAT1To1IPMapping` на ПК с ≥2 интерфейсами) → `SetInterfaceFilter(!isVirtualInterfaceName)` с проверкой `hasPhysicalInterface()` (fallback для VM), сокращение STUN-серверов с 7 до 3, явное управление `UDP4`/`UDP6` через `SetNetworkTypes`.
   - Двусторонняя диагностика NAT: `nat_probe.go` (RFC 5780 STUN mapping-тест на 1 сокете через `pion/stun/v4`, кэш 5 мин, асинхронное `type: "nat_info"`) + `classifyClientNATFromStats` по `pc.getStats()` с fallback для Safari/mDNS и честная подпись активного маршрута в `#statsCard`.
-- **Wave 2b (`v2.24.0` — Статика VFR, `TASK-120`)**:
+- **Wave 2b (`v2.24.0`, `72a2c18` — Статика VFR, `TASK-120`)**:
   - `adaptiveFPS` связан с `dupFrames` (`dup_frames=false` + `-fps_mode vfr` по умолчанию на DXGI; при GDI fallback принудительно `dup_frames=true`; `-rc cbr` на AMF сохранён), `static_vfr` в `Config` / API / `auth_ok` / DataChannel `control`, `ipcMsgDupFrames` (`0x29`) для Worker IPC.
   - Wall-clock RTP `Duration` (`computeVFRSampleDuration`, clamp `[frameDur/2, 2s]`), `minStableFrames = 1` при `!dupFrames` во всех 4 точках `capture.go`, защита `computeEncoderQueueLagMs` (`dup_frames` и `static_idle` в `VideoStreamTelemetry`), static-aware watchdog, зелёный статус в `nodeStream` / `#statEncoderQueue` и переключатель `#staticVfrCheckbox` в `#settingsQualityView`.
 
 ---
 
-## Phase 2 — Подготовка к рефакторингу
+## Phase 2 — Подготовка к рефакторингу ✅ *(Выполнено в v2.24.1 – v2.24.2)*
 
-- Сокращение 28 хрупких строковых UI-тестов до одного компактного smoke-теста критичных DOM ID и HTTP-маршрутов ассетов.
-- Разбиение монолитного `backend_test.go` на тематические наборы (`TASK-136`).
-- Отключение UPX по умолчанию в `build.ps1`.
+- **Phase 2a (`v2.24.1`, `907ea56`)**: упаковка UPX отключена по умолчанию в `build.ps1` (добавлен opt-in флаг `-UseUpx`, старый `-NoUpx` сохранён для обратной совместимости); обновлены `BUILDING.md` и `README.md`.
+- **Phase 2b (`v2.24.2`, `d26fc7a`, `TASK-136`)**: 20 хрупких строковых UI-тестов (плюс `TestIndexHTMLGzip` и `TestLiquidGlassComparisonRouteDecommissioned`) свёрнуты в компактный `ui_smoke_test.go`; монолитный `backend_test.go` (5 393 строки) разбит на `capture_test.go`, `hevc_test.go`, `webrtc_test.go`, `input_test.go`, `system_test.go` и `bench_test.go` с сохранением всех поведенческих Go-проверок.
 
 ---
 
-## Phase 3 — Модульность и CSP (`TASK-116`, `TASK-142`)
+## Phase 3 — Модульность и CSP ✅ *(Выполнено в v2.25.0 – v2.25.2, `TASK-116`, `TASK-142`)*
 
-- Перенос инлайн-обработчиков `on*=""` в `addEventListener`.
-- Вынос WebCodecs/WebGPU/WebGL2 Render Worker из Blob URL в отдельный встроенный файл (`//go:embed`).
-- Разделение `webapp.js` на нативные ES-модули без сборщика.
-- Усиление CSP: `script-src 'self'` + SHA-256 хэш скрипта в `<head>` (сохраняя `style-src 'unsafe-inline'`).
-- Окончательная декомпозиция `webrtc_session.go` и `capture.go` (с выделением `VideoPipeline`).
+- **Phase 3a (`v2.25.0`, `a031deb`, `TASK-142`)**: все 91 inline-атрибутов `on*=` из `index.html` и 3 из `webapp.js` (Task Switcher) переведены на делегированный `addEventListener`; 548-строчный dual WebGPU + WebGL 2.0 Render Worker вынесен из Blob URL в встроенный `render-worker.js`; удалены лишние `</script>`; в `http_routes.go` включён строгий CSP (`script-src 'self' 'sha256-<auto>' 'report-sample'` с CRLF→LF нормализацией, `worker-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`, `frame-ancestors 'none'`, сохраняя `style-src 'self' 'unsafe-inline'`) + `COOP`, `CORP`, `Permissions-Policy`.
+- **Phase 3b (`v2.25.1`, `b6f71cc`)**: клиент переведён на нативный `<script type="module">` (`import.meta.url` вместо `document.currentScript`, явный экспорт `window.applyZoomTransform`); выделены 5 встроенных ES-модулей без сборщика (`web/storage.js`, `web/net-utils.js`, `web/input-protocol.js`, `web/telemetry.js`, `web/dom-actions.js`), устранён дубль `formatBytes`.
+- **Phase 3c (`v2.25.2`, `TASK-116`)**: выделены `capture_pipeline.go` (интерфейс `VideoPipeline` + обёртка `FFmpegPipeline`), `capture_readers.go` (`runH264ReaderLoop`, `runHEVCReaderLoop`, `computeVFRSampleDuration`, `computeEncoderQueueLagMs`, `buildAnnexBSample`) и `webrtc_datachannel.go` (диспетчеры `control`/`input-mouse`, `isSelectedICEPairPrivateLAN`, `peerSession`).
 
 ---
 

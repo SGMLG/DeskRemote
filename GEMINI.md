@@ -11,11 +11,11 @@ DeskRemote — это высокопроизводительный, легков
   * Системная интеграция: Windows Win32 API (`user32.dll`, `kernel32.dll`) для эмуляции мыши, клавиатуры, трея и управления питанием.
   * Захват экрана и звука: `ffmpeg.exe` (аппаратное ускорение NVIDIA NVENC `h264_nvenc`, Intel QuickSync `h264_qsv`, AMD AMF `h264_amf`, либо fallback на `libx264`; захват звука через DirectShow).
   * Туннелирование: `cloudflared.exe` (автоматический Quick Tunnel `trycloudflare.com` или именованный туннель по токену).
-* **Frontend**: Vanilla HTML5, CSS3, ES6 JavaScript
-  * Встроен напрямую в бинарник Go через директиву `//go:embed` (`index.html`, `webapp.css`, `webapp.js`).
+* **Frontend**: Vanilla HTML5, CSS3, ES6+ JavaScript (нативные ES-модули, строгий SHA-256 CSP)
+  * Встроен напрямую в бинарник Go через директивы `//go:embed` (`index.html`, `webapp.css`, `webapp.js`, `render-worker.js`, `web/*.js`).
   * Реализует PWA, тач-управление, виртуальный трекпад, экранную клавиатуру, макросы и Genie-эффект карточек.
 * **Тестирование**:
-  * Unit-тесты: `backend_test.go` (`go test -v .`).
+  * Unit-тесты и бенчмарки: тематические `*_test.go` (`ui_smoke_test.go`, `capture_test.go`, `hevc_test.go`, `webrtc_test.go`, `input_test.go`, `system_test.go`, `bench_test.go`, `auth_test.go`, `curtain_test.go`, `files_api_test.go`, `nat_probe_test.go`, `network_adaptation_test.go`, `tls_test.go`, `windows_mgr_test.go`) (`go test -short -v .`).
   * E2E сценарии: `tests/test_e2e.py` (Python + Playwright Chromium).
 
 ---
@@ -68,7 +68,8 @@ DeskRemote — это высокопроизводительный, легков
    * В системе пользователя не должны мелькать черные консольные окна при работе сервера.
 
 4. **Фронтенд и встроенные веб-ресурсы**:
-   * Ресурсы веб-интерфейса организованы в виде `index.html`, `webapp.css` и `webapp.js` и встраиваются в бинарник Go через директивы `//go:embed`.
+   * Ресурсы веб-интерфейса организованы в виде `index.html`, `webapp.css`, `webapp.js` (`type="module"`), `render-worker.js` и нативных ES-модулей `web/*.js` и встраиваются в бинарник Go через директивы `//go:embed`.
+   * Не использовать inline-атрибуты `on*=` (действует строгий SHA-256 CSP в `http_routes.go`); навешивать события через `data-action` / `addEventListener`.
    * При редактировании верстки и UI активировать скилл `modern-web-guidance`.
    * Следить за границами видео (Out-of-bounds) и мобильной адаптивностью.
 

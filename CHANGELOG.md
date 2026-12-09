@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.25.2] - 2026-12-09
+
+### Refactored (Phase 3c — Декомпозиция `capture.go` и `webrtc_session.go`, интерфейс `VideoPipeline`, TASK-116)
+- **Абстракция `VideoPipeline` ([capture_pipeline.go](file:///c:/DeskRemote/capture_pipeline.go))**:
+  - Введены `PipelineConfig`, интерфейс `VideoPipeline` (`Start`, `SetBitrate`, `ForceIDR`, `SetDrawMouse`, `SetStaticVFR`, `SetMonitor`, `Telemetry`, `Stop`) и тонкая обёртка `FFmpegPipeline` над `ScreenBroadcaster` — прямой фундамент для нативного DXGI/MFT конвейера (`Wave 3 / v3.0.0`).
+- **Декомпозиция `capture.go` → [capture_readers.go](file:///c:/DeskRemote/capture_readers.go)**:
+  - Вынесены `computeVFRSampleDuration`, `computeEncoderQueueLagMs`, `buildAnnexBSample`, `runH264ReaderLoop` и `runHEVCReaderLoop`; из `capture.go` убран прямой импорт `h264reader`.
+- **Декомпозиция `webrtc_session.go` → [webrtc_datachannel.go](file:///c:/DeskRemote/webrtc_datachannel.go)**:
+  - Вынесены `isSelectedICEPairPrivateLAN`, `sendCurtainAck`, `dispatchMouseDataChannelMessage`, `dispatchControlDataChannelMessage` и структура `peerSession` со всеми методами управления треками и disconnect-grace таймером.
+- **Тесты и документация ([capture_test.go](file:///c:/DeskRemote/capture_test.go), [curtain_test.go](file:///c:/DeskRemote/curtain_test.go), [implementation_plan.md](file:///c:/DeskRemote/implementation_plan.md), [TASKS_150.md](file:///c:/DeskRemote/TASKS_150.md), [GEMINI.md](file:///c:/DeskRemote/GEMINI.md), [BUILDING.md](file:///c:/DeskRemote/BUILDING.md), [PROJECT_STATUS.md](file:///c:/DeskRemote/PROJECT_STATUS.md))**:
+  - Добавлен `TestFFmpegPipelineContract`; обновлены `readCaptureBundle` и хелпер чтения `webrtc_datachannel.go` в `curtain_test.go`.
+  - Phase 2 и Phase 3 отмечены выполненными, закрыты `TASK-116`, `TASK-136` и `TASK-142`, актуализирован перечень встроенных веб-ассетов и тестовых файлов.
+
 ## [2.25.1] - 2026-12-09
 
 ### Refactored (Phase 3b — Нативные ES-модули без сборщика, TASK-116)

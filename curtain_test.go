@@ -582,7 +582,8 @@ func TestCurtainServerAtomicDispatch(t *testing.T) {
 		t.Fatalf("Failed to read main.go: %v", err)
 	}
 	webrtcBytes, _ := os.ReadFile("webrtc_session.go")
-	mainSrc := string(mainBytes) + string(webrtcBytes)
+	webrtcDCBytes, _ := os.ReadFile("webrtc_datachannel.go")
+	mainSrc := string(mainBytes) + string(webrtcBytes) + string(webrtcDCBytes)
 
 	// Verify main.go/webrtc_session.go uses atomic SetCurtainState when both fields are provided
 	if !strings.Contains(mainSrc, "inputMsg.Screen != nil && inputMsg.Input != nil") {
@@ -652,7 +653,8 @@ func TestCurtainSignalingLifecycleAndQuickReconnect(t *testing.T) {
 		t.Fatalf("Failed to read main.go: %v", err)
 	}
 	webrtcBytes, _ := os.ReadFile("webrtc_session.go")
-	mainSrc := string(mainBytes) + string(webrtcBytes)
+	webrtcDCBytes, _ := os.ReadFile("webrtc_datachannel.go")
+	mainSrc := string(mainBytes) + string(webrtcBytes) + string(webrtcDCBytes)
 
 	// 1. Verify CancelCurtainFailsafe on authenticated entry in handleSignaling
 	if !strings.Contains(mainSrc, "CancelCurtainFailsafe()") {
