@@ -1945,6 +1945,8 @@ func TestIndexHTMLLowLatencyJitterBufferZero(t *testing.T) {
 
 	requiredSnippets := []string{
 		"function applyLowLatencyToReceiver",
+		"function updateAdaptiveJitterBuffer",
+		"function isPrivateOrLocalAddress",
 		"receiver.playoutDelayHint = 0",
 		"receiver.jitterBufferTarget = 0",
 		"applyLowLatencyToReceiver(videoTransceiver",
@@ -3231,9 +3233,9 @@ func TestFrontendBinaryInputAndAudioThreshold(t *testing.T) {
 	}
 	html := string(htmlBytes)
 
-	// 1. Verify audio buffer threshold reduced to 40ms (0.04s)
-	if !strings.Contains(html, "end - audioEl.currentTime > 0.04") {
-		t.Fatal("Expected audio catch-up threshold to be > 0.04 in index.html")
+	// 1. Verify adaptive audio buffer catch-up threshold (0.04s LAN / 0.15s WAN)
+	if !strings.Contains(html, "const audioCatchupThreshold = (currentRouteMode === 'lan') ? 0.04 : 0.15;") {
+		t.Fatal("Expected adaptive audio catch-up threshold (0.04 LAN / 0.15 WAN) in webapp.js")
 	}
 
 	// 2. Verify binary packing for mouse inputs
@@ -3252,8 +3254,58 @@ func TestFrontendBinaryInputAndAudioThreshold(t *testing.T) {
 	if !strings.Contains(html, "buf[0] = 0x05;") {
 		t.Fatal("Expected opcode 0x05 (mrel) packing in sendInput")
 	}
-	if !strings.Contains(html, "inputChannel.binaryType = \"arraybuffer\";") {
-		t.Fatal("Expected inputChannel.binaryType = \"arraybuffer\" in index.html")
+	if !strings.Contains(html, "mouseChannel.binaryType = \"arraybuffer\";") {
+		t.Fatal("Expected mouseChannel.binaryType = \"arraybuffer\" in webapp.js")
+	}
+	if !strings.Contains(html, "controlChannel.binaryType = \"arraybuffer\";") {
+		t.Fatal("Expected controlChannel.binaryType = \"arraybuffer\" in webapp.js")
+	}
+}
+
+func TestPlayoutDelayControllerAndPrivateAddressCheck(t *testing.T) {
+	ctrl := NewPlayoutDelayController()
+	if ctrl.Mode() != PlayoutModeDisabled {
+		t.Fatalf("expected initial mode Disabled, got %d", ctrl.Mode())
+	}
+	if _, ok := ctrl.nextPayload(); ok {
+		t.Fatal("expected no extension payload while disabled")
+	}
+	// Disabled -> WAN stays disabled (no unnecessary reset burst)
+	ctrl.SetWAN()
+	if ctrl.Mode() != PlayoutModeDisabled {
+		t.Fatalf("expected Disabled->WAN to remain Disabled, got %d", ctrl.Mode())
+	}
+	// LAN emits [0, 0, 0]
+	ctrl.SetLANZero()
+	p, ok := ctrl.nextPayload()
+	if !ok || !bytes.Equal(p, []byte{0, 0, 0}) {
+		t.Fatalf("expected [0 0 0] in LANZero mode, got ok=%v payload=%v", ok, p)
+	}
+	// LAN -> WAN emits exactly 30 reset packets with max=100, then disables itself
+	ctrl.SetWAN()
+	for i := 0; i < int(playoutDelayWANResetPackets); i++ {
+		rp, rok := ctrl.nextPayload()
+		if !rok || !bytes.Equal(rp, playoutPayloadWANReset) {
+			t.Fatalf("reset packet %d mismatch: ok=%v payload=%v", i, rok, rp)
+		}
+	}
+	if ctrl.Mode() != PlayoutModeDisabled {
+		t.Fatalf("expected auto-transition to Disabled after 30 reset packets, got %d", ctrl.Mode())
+	}
+	if _, ok := ctrl.nextPayload(); ok {
+		t.Fatal("expected no payload after reset burst finished")
+	}
+
+	// Address privacy helper: global IPv6 and public IPv4 must NOT classify as LAN
+	for _, priv := range []string{"127.0.0.1", "10.0.0.5", "172.16.1.2", "192.168.1.10", "169.254.1.1", "::1", "fe80::1%eth0", "fd12:3456::1", "host.local"} {
+		if !isPrivateOrLocalAddressStr(priv) {
+			t.Fatalf("expected %q to be private/local", priv)
+		}
+	}
+	for _, pub := range []string{"8.8.8.8", "1.1.1.1", "2a00:1450:4001:828::200e", "2001:4860:4860::8888", ""} {
+		if isPrivateOrLocalAddressStr(pub) {
+			t.Fatalf("expected %q NOT to be private/local", pub)
+		}
 	}
 }
 

@@ -27,6 +27,34 @@ func IsPrivateIPv4(ip net.IP) bool {
 	return false
 }
 
+// IsPrivateOrLocalIP reports whether ip is strictly loopback, link-local,
+// RFC 1918 IPv4, or IPv6 ULA (fc00::/7). Global IPv6 (2000::/3) and public IPv4 return false.
+func IsPrivateOrLocalIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() {
+		return true
+	}
+	return IsPrivateIPv4(ip)
+}
+
+func isPrivateOrLocalAddressStr(addr string) bool {
+	s := strings.TrimSpace(addr)
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	if zoneIdx := strings.IndexByte(s, '%'); zoneIdx >= 0 {
+		s = s[:zoneIdx]
+	}
+	if s == "" {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(s), ".local") {
+		return true
+	}
+	return IsPrivateOrLocalIP(net.ParseIP(s))
+}
+
 // isVirtualInterfaceName checks if interface name belongs to common virtual/container adapters.
 func isVirtualInterfaceName(name string) bool {
 	lower := strings.ToLower(name)

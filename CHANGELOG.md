@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.21.0] - 2026-12-09
+
+### Added & Enhanced (Wave 1c — Адаптивный джиттер-буфер и два DataChannel)
+- **Адаптивный джиттер-буфер и управляемый `PlayoutDelayController` ([main.go](file:///c:/DeskRemote/main.go), [network_lan.go](file:///c:/DeskRemote/network_lan.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - На сервере добавлен `PlayoutDelayController` с тремя состояниями: `PlayoutModeDisabled` (дефолт — не подавляет NACK до подтверждения LAN и в WAN), `PlayoutModeLANZero` (`min=0, max=0`) и `PlayoutModeWANReset` (30 пакетов с `min=0, max=100` для сброса sticky `max=0` в Chromium при переходе LAN → WAN).
+  - Добавлена проверка приватности адресов `IsPrivateOrLocalIP` / `isPrivateOrLocalAddress` (исключает глобальный IPv6 `2000::/3`, публичный IPv4 и высоколатентные VPN с `RTT > 5 мс` из режима `0 ms`).
+  - На клиенте выбор активной пары идёт через `transport.selectedCandidatePairId`; на WAN видео-буфер рассчитывается как `clamp(25..80 мс, jitter * 2 + RTT)` с гистерезисом `≥ 5 мс` (поддерживается `localStorage.deskremote_jitter_mode = "auto"`), а аудио catch-up порог ослаблен с `0.04 с` (LAN) до `0.15 с` (WAN).
+- **Разделение DataChannel на два канала ([webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - `input-mouse` (`ordered: false, maxRetransmits: 0`) используется только для координат мыши `mm`/`mrel` (без Head-of-Line блокировки, с fallback на `control`).
+  - `control` (`ordered: true`) используется для кликов `md`/`mu`/`mw`, клавиатуры, макросов, шторки, качества, `jitter_mode`, телеметрии и всех ответов сервер → клиент (сохранена обратная совместимость с legacy-каналом `"input"`).
+  - Перед отправкой кнопок `md`/`mu` на виртуальном трекпаде принудительно сбрасывается накопленная дельта `flushTrackpadDelta()`.
+  - Обработка DataChannel на сервере унифицирована в `dispatchMouseDataChannelMessage` и `dispatchControlDataChannelMessage` (удалено ~220 строк дублирования между Service и Standalone).
+- **Тесты ([backend_test.go](file:///c:/DeskRemote/backend_test.go))**:
+  - Обновлены `TestIndexHTMLLowLatencyJitterBufferZero` и `TestFrontendBinaryInputAndAudioThreshold`, добавлен `TestPlayoutDelayControllerAndPrivateAddressCheck`.
+
 ## [2.20.3] - 2026-12-09
 
 ### Fixed & Enhanced (Wave 1b — Починка GCC ABR, Worker IPC и `captureLoop`)

@@ -147,6 +147,7 @@ type InputMessage struct {
 	Height    int     `json:"h_px,omitempty"`
 	Preset    string  `json:"preset,omitempty"`
 	Tier      string  `json:"tier,omitempty"`
+	Mode      string  `json:"mode,omitempty"`
 	DrawMouse *bool   `json:"draw_mouse,omitempty"`
 	Curtain   *bool   `json:"curtain,omitempty"`
 	Enabled   *bool   `json:"enabled,omitempty"`

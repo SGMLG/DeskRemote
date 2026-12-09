@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -504,26 +505,114 @@ func main() {
 // PlayoutDelayURI is the WebRTC experiment URI for setting min/max playout delay.
 const PlayoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 
+const (
+	// PlayoutModeDisabled omits the playout-delay extension so browsers keep their adaptive jitter buffer.
+	PlayoutModeDisabled int32 = 0
+	// PlayoutModeLANZero emits min=0, max=0 (0 ms) strictly for verified local LAN routes.
+	PlayoutModeLANZero int32 = 1
+	// PlayoutModeWANReset emits 30 packets with min=0, max=100 (1000 ms) to clear Chromium's sticky max=0.
+	PlayoutModeWANReset int32 = 2
+
+	playoutDelayWANResetPackets int32  = 30
+	playoutDelayWANResetMax     uint16 = 100 // 100 * 10 ms = 1000 ms upper bound
+)
+
+func packPlayoutDelay(minDelay, maxDelay uint16) []byte {
+	minVal := minDelay & 0x0FFF
+	maxVal := maxDelay & 0x0FFF
+	return []byte{
+		byte(minVal >> 4),
+		byte((minVal&0x0F)<<4 | (maxVal>>8)&0x0F),
+		byte(maxVal & 0xFF),
+	}
+}
+
+var (
+	playoutPayloadLANZero  = packPlayoutDelay(0, 0)
+	playoutPayloadWANReset = packPlayoutDelay(0, playoutDelayWANResetMax)
+)
+
+// PlayoutDelayController dynamically toggles RTP playout-delay extension emission per PeerConnection.
+type PlayoutDelayController struct {
+	mode           atomic.Int32
+	wanResetRemain atomic.Int32
+}
+
+// NewPlayoutDelayController creates a controller starting in PlayoutModeDisabled (WAN-safe default).
+func NewPlayoutDelayController() *PlayoutDelayController {
+	return &PlayoutDelayController{}
+}
+
+// Mode returns the current playout-delay mode constant.
+func (c *PlayoutDelayController) Mode() int32 {
+	return c.mode.Load()
+}
+
+// SetLANZero enables 0 ms playout-delay header injection for verified LAN sessions.
+func (c *PlayoutDelayController) SetLANZero() {
+	c.wanResetRemain.Store(0)
+	c.mode.Store(PlayoutModeLANZero)
+}
+
+// SetWAN restores adaptive browser buffering, emitting a short burst of max=1000 ms reset
+// headers when transitioning away from PlayoutModeLANZero.
+func (c *PlayoutDelayController) SetWAN() {
+	if c.mode.Load() == PlayoutModeLANZero {
+		// Store packet budget BEFORE publishing PlayoutModeWANReset so concurrent RTP writes never see 0.
+		c.wanResetRemain.Store(playoutDelayWANResetPackets)
+		if c.mode.CompareAndSwap(PlayoutModeLANZero, PlayoutModeWANReset) {
+			return
+		}
+	}
+	if c.mode.Load() == PlayoutModeWANReset {
+		return
+	}
+	c.wanResetRemain.Store(0)
+	c.mode.Store(PlayoutModeDisabled)
+}
+
+func (c *PlayoutDelayController) nextPayload() ([]byte, bool) {
+	switch c.mode.Load() {
+	case PlayoutModeLANZero:
+		return playoutPayloadLANZero, true
+	case PlayoutModeWANReset:
+		rem := c.wanResetRemain.Add(-1)
+		if rem >= 0 {
+			if rem == 0 {
+				c.mode.CompareAndSwap(PlayoutModeWANReset, PlayoutModeDisabled)
+			}
+			return playoutPayloadWANReset, true
+		}
+		c.mode.CompareAndSwap(PlayoutModeWANReset, PlayoutModeDisabled)
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
 // PlayoutDelayInterceptorFactory creates PlayoutDelayInterceptor instances for WebRTC streams.
 type PlayoutDelayInterceptorFactory struct {
-	MinDelay uint16
-	MaxDelay uint16
+	MinDelay   uint16
+	MaxDelay   uint16
+	Controller *PlayoutDelayController
 }
 
 // NewInterceptor constructs a PlayoutDelayInterceptor.
 func (f *PlayoutDelayInterceptorFactory) NewInterceptor(_ string) (interceptor.Interceptor, error) {
 	return &PlayoutDelayInterceptor{
-		minDelay: f.MinDelay,
-		maxDelay: f.MaxDelay,
+		minDelay:   f.MinDelay,
+		maxDelay:   f.MaxDelay,
+		controller: f.Controller,
 	}, nil
 }
 
-// PlayoutDelayInterceptor attaches the RFC playout-delay header extension to outgoing video RTP packets
-// with minDelay=0 and maxDelay=0 to disable internal jitter buffering in Chromium and Safari.
+// PlayoutDelayInterceptor attaches the RTP playout-delay header extension to outgoing video RTP packets.
+// When controller is nil, it statically injects minDelay/maxDelay (legacy/test mode).
 type PlayoutDelayInterceptor struct {
 	interceptor.NoOp
-	minDelay uint16
-	maxDelay uint16
+	minDelay   uint16
+	maxDelay   uint16
+	controller *PlayoutDelayController
 }
 
 // BindLocalStream intercepts outgoing RTP packets and injects the playout-delay header extension.
@@ -539,17 +628,18 @@ func (p *PlayoutDelayInterceptor) BindLocalStream(info *interceptor.StreamInfo, 
 		return writer
 	}
 
-	minVal := p.minDelay & 0x0FFF
-	maxVal := p.maxDelay & 0x0FFF
-	payload := []byte{
-		byte(minVal >> 4),
-		byte((minVal&0x0F)<<4 | (maxVal>>8)&0x0F),
-		byte(maxVal & 0xFF),
-	}
+	staticPayload := packPlayoutDelay(p.minDelay, p.maxDelay)
+	ctrl := p.controller
 
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, rtpPayload []byte, attributes interceptor.Attributes) (int, error) {
 		if header != nil {
-			_ = header.SetExtension(hdrExtID, payload)
+			if ctrl != nil {
+				if payload, ok := ctrl.nextPayload(); ok {
+					_ = header.SetExtension(hdrExtID, payload)
+				}
+			} else {
+				_ = header.SetExtension(hdrExtID, staticPayload)
+			}
 		}
 		return writer.Write(header, rtpPayload, attributes)
 	})

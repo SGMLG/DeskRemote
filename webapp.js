@@ -1213,7 +1213,7 @@
             }, { passive: false });
         }
 
-        let pc, inputChannel, ws;
+        let pc, controlChannel, mouseChannel, ws;
         let pendingCandidates = [];
         let isRemoteSet = false;
         let wsHeartbeatInterval = null;
@@ -3448,6 +3448,9 @@
         }, { passive: true });
 
         function sendMouseButton(btn, isDown) {
+            if (typeof flushTrackpadDelta === 'function') {
+                flushTrackpadDelta();
+            }
             sendInput({ t: isDown ? "md" : "mu", b: btn });
         }
 
@@ -4465,7 +4468,34 @@
             initConnection(savedPin);
         }
 
-        /* ─── НИЗКАЯ ЗАДЕРЖКА И СИНХРОНИЗАЦИЯ С ЖИВЫМ ПОТОКОМ ─── */
+        /* ─── АДАПТИВНЫЙ ДЖИТТЕР-БУФЕР (LAN 0 MS / WAN NACK-SAFE) ─── */
+        let currentRouteMode = 'unknown'; // 'unknown' | 'lan' | 'wan'
+        let lastAppliedJitterTargetMs = null;
+        let lastSentJitterMode = null;
+        let jitterBufferPref = 'adaptive'; // 'adaptive' | 'auto'
+        try {
+            const savedJb = localStorage.getItem('deskremote_jitter_mode');
+            if (savedJb === 'auto' || savedJb === 'adaptive') {
+                jitterBufferPref = savedJb;
+            }
+        } catch(e) {}
+
+        function isPrivateOrLocalAddress(addr) {
+            if (!addr || typeof addr !== 'string') return false;
+            const s = addr.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+            if (!s) return false;
+            if (s.endsWith('.local') || s === 'localhost' || s === '::1') return true;
+            if (/^127\./.test(s) || /^10\./.test(s) || /^192\.168\./.test(s) || /^169\.254\./.test(s)) return true;
+            const m172 = s.match(/^172\.(\d{1,3})\./);
+            if (m172) {
+                const second = parseInt(m172[1], 10);
+                if (second >= 16 && second <= 31) return true;
+            }
+            // IPv6 link-local (fe80::/10) and ULA (fc00::/7); global IPv6 (2000::/3) returns false
+            if (/^fe[89ab][0-9a-f]:/.test(s) || /^f[cd][0-9a-f]{2}:/.test(s)) return true;
+            return false;
+        }
+
         function applyLowLatencyToReceiver(target) {
             if (!target) {
                 if (pc && typeof pc.getReceivers === 'function') {
@@ -4477,25 +4507,74 @@
             }
             const receiver = (target && target.receiver) ? target.receiver : target;
             if (!receiver) return;
-            try {
-                if ('playoutDelayHint' in receiver) {
-                    receiver.playoutDelayHint = 0;
-                }
-            } catch(e) {}
-            try {
+            const kind = receiver.track ? receiver.track.kind : '';
+            if (currentRouteMode === 'lan') {
+                try {
+                    if ('playoutDelayHint' in receiver) {
+                        receiver.playoutDelayHint = 0;
+                    }
+                } catch(e) {}
+                try {
+                    if ('jitterBufferTarget' in receiver) {
+                        receiver.jitterBufferTarget = 0;
+                    }
+                } catch(e) {}
+                return;
+            }
+            if (currentRouteMode === 'wan' && kind === 'video' && jitterBufferPref !== 'auto') {
+                const targetMs = (typeof lastAppliedJitterTargetMs === 'number') ? lastAppliedJitterTargetMs : 35;
                 if ('jitterBufferTarget' in receiver) {
-                    receiver.jitterBufferTarget = 0;
+                    try { receiver.jitterBufferTarget = targetMs; } catch(e) {}
+                    try { if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = null; } catch(e) {}
+                } else if ('playoutDelayHint' in receiver) {
+                    try { receiver.playoutDelayHint = targetMs / 1000; } catch(e) {}
                 }
-            } catch(e) {}
+                return;
+            }
+            // Route unknown (startup before stats), audio on WAN, or explicit 'auto' mode: keep browser adaptive buffering
+            try { if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = null; } catch(e) {}
+            try { if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = null; } catch(e) {}
+        }
+
+        function updateAdaptiveJitterBuffer(isTrueLan, rttMs, jitterMs) {
+            const nextMode = isTrueLan ? 'lan' : 'wan';
+            const modeChanged = (currentRouteMode !== nextMode);
+            currentRouteMode = nextMode;
+
+            if (nextMode === 'lan') {
+                if (modeChanged || lastAppliedJitterTargetMs !== 0) {
+                    lastAppliedJitterTargetMs = 0;
+                    applyLowLatencyToReceiver();
+                }
+            } else {
+                const nextTargetMs = (jitterBufferPref === 'auto')
+                    ? null
+                    : Math.max(25, Math.min(80, Math.round((jitterMs || 0) * 2 + (rttMs !== null && rttMs !== undefined ? rttMs : 30))));
+                const deltaChanged = (nextTargetMs === null) !== (lastAppliedJitterTargetMs === null) ||
+                    (nextTargetMs !== null && lastAppliedJitterTargetMs !== null && Math.abs(nextTargetMs - lastAppliedJitterTargetMs) >= 5);
+                if (modeChanged || deltaChanged) {
+                    lastAppliedJitterTargetMs = nextTargetMs;
+                    applyLowLatencyToReceiver();
+                }
+            }
+
+            if (lastSentJitterMode !== nextMode && controlChannel && controlChannel.readyState === 'open') {
+                lastSentJitterMode = nextMode;
+                sendInput({ t: 'jitter_mode', mode: nextMode });
+            }
         }
 
         /* ─── WEBRTC ПОТОК ─── */
         async function setupWebRTC() {
             try {
                 if (pc) {
-                    inputChannel = null;
+                    controlChannel = null;
+                    mouseChannel = null;
                     pc.close();
                 }
+                currentRouteMode = 'unknown';
+                lastAppliedJitterTargetMs = null;
+                lastSentJitterMode = null;
                 pc = new RTCPeerConnection(getPeerConnectionConfig());
                 window.pc = pc;
 
@@ -4561,7 +4640,8 @@
                             audioEl.addEventListener('timeupdate', () => {
                                 if (audioEl.buffered && audioEl.buffered.length > 0) {
                                     const end = audioEl.buffered.end(audioEl.buffered.length - 1);
-                                    if (end - audioEl.currentTime > 0.04) {
+                                    const audioCatchupThreshold = (currentRouteMode === 'lan') ? 0.04 : 0.15;
+                                    if (end - audioEl.currentTime > audioCatchupThreshold) {
                                         audioEl.currentTime = end;
                                     }
                                 }
@@ -4605,16 +4685,23 @@
                     }
                 };
 
-                inputChannel = pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
-                inputChannel.binaryType = "arraybuffer";
-                inputChannel.onopen = () => {
+                mouseChannel = pc.createDataChannel("input-mouse", { ordered: false, maxRetransmits: 0 });
+                mouseChannel.binaryType = "arraybuffer";
+                controlChannel = pc.createDataChannel("control", { ordered: true });
+                controlChannel.binaryType = "arraybuffer";
+                controlChannel.onopen = () => {
+                    lastSentJitterMode = null;
                     bindInputEvents();
                     sendInput({ t: "request_keyframe" });
                     sendInput({ t: "get_layout" });
                     sendInput({ t: "cursor", draw_mouse: isServerCursor });
                     sendInput({ t: "get_curtain" });
+                    if (currentRouteMode === 'lan' || currentRouteMode === 'wan') {
+                        lastSentJitterMode = currentRouteMode;
+                        sendInput({ t: "jitter_mode", mode: currentRouteMode });
+                    }
                 };
-                inputChannel.onmessage = (event) => {
+                controlChannel.onmessage = (event) => {
                     try {
                         const msg = JSON.parse(event.data);
                         if (msg.t === 'stream_metrics') {
@@ -5051,11 +5138,15 @@
                 }
             }
 
-            // 5. Канал ввода DataChannel
-            if (inputChannel && inputChannel.readyState === 'open') {
+            // 5. Каналы ввода DataChannel (control: reliable, input-mouse: unreliable)
+            const ctrlOpen = controlChannel && controlChannel.readyState === 'open';
+            const mouseOpen = mouseChannel && mouseChannel.readyState === 'open';
+            if (ctrlOpen) {
                 if (nodeInput) nodeInput.className = 'diag-node node-ok';
                 inputOk = true;
-                inputMsg = 'DataChannel открыт (бинарный ввод 0 мс)';
+                inputMsg = mouseOpen
+                    ? 'DataChannel открыты (control: надёжный, input-mouse: без задержек)'
+                    : 'Канал control открыт (мышь временно идёт через надёжный канал)';
             } else {
                 if (nodeInput) nodeInput.className = 'diag-node node-err';
                 inputMsg = 'Канал ввода закрыт: управление мышью и клавиатурой заблокировано';
@@ -5088,7 +5179,7 @@
             statsInterval = setInterval(async () => {
                 if (!pc || pc.connectionState !== 'connected') return;
                 try {
-                    if (inputChannel && inputChannel.readyState === 'open') {
+                    if (controlChannel && controlChannel.readyState === 'open') {
                         sendInput({ t: 'get_stream_metrics' });
                     }
 
@@ -5097,6 +5188,8 @@
                     let isLan = false;
                     let isRelay = false;
                     let isWanP2p = false;
+                    let transportSelectedPairId = null;
+                    let fallbackCandidatePair = null;
                     const now = performance.now();
 
                     // 1. Calculate WebCodecs FPS from Worker frame counter
@@ -5188,29 +5281,53 @@
                                 lastFramesDecoded = report.framesDecoded;
                             }
                         }
+                        if (report.type === 'transport' && report.selectedCandidatePairId) {
+                            transportSelectedPairId = report.selectedCandidatePairId;
+                        }
                         if (report.type === 'candidate-pair' && (report.state === 'succeeded' || report.nominated || report.selected)) {
-                            if (report.currentRoundTripTime !== undefined) {
-                                currentExactRtt = report.currentRoundTripTime * 1000;
-                            }
-                            const localCand = (report.localCandidateId && stats.get) ? stats.get(report.localCandidateId) : null;
-                            const remoteCand = (report.remoteCandidateId && stats.get) ? stats.get(report.remoteCandidateId) : null;
-                            if (localCand && remoteCand) {
-                                if (localCand.candidateType === 'relay' || remoteCand.candidateType === 'relay') {
-                                    isRelay = true;
-                                    isLan = false;
-                                } else if (localCand.candidateType === 'host' && remoteCand.candidateType === 'host') {
-                                    isLan = true;
-                                } else if (localCand.candidateType === 'srflx' || remoteCand.candidateType === 'srflx' ||
-                                           localCand.candidateType === 'prflx' || remoteCand.candidateType === 'prflx') {
-                                    isWanP2p = true;
-                                    isLan = false;
-                                }
-                            }
-                            if (!isRelay && currentExactRtt !== null && currentExactRtt <= 3) {
-                                isLan = true;
+                            if (!fallbackCandidatePair || (report.nominated && report.state === 'succeeded')) {
+                                fallbackCandidatePair = report;
                             }
                         }
                     });
+
+                    const report = (transportSelectedPairId && stats.get && stats.get(transportSelectedPairId)) || fallbackCandidatePair;
+                    if (report) {
+                        if (report.currentRoundTripTime !== undefined) {
+                            currentExactRtt = report.currentRoundTripTime * 1000;
+                        }
+                        const localCand = (report.localCandidateId && stats.get) ? stats.get(report.localCandidateId) : null;
+                        const remoteCand = (report.remoteCandidateId && stats.get) ? stats.get(report.remoteCandidateId) : null;
+                        let bothHostPrivate = false;
+                        if (localCand && remoteCand) {
+                            if (localCand.candidateType === 'relay' || remoteCand.candidateType === 'relay') {
+                                isRelay = true;
+                                isLan = false;
+                            } else if (localCand.candidateType === 'host' && remoteCand.candidateType === 'host') {
+                                const localAddr = localCand.address || localCand.ip || '';
+                                const remoteAddr = remoteCand.address || remoteCand.ip || '';
+                                bothHostPrivate = isPrivateOrLocalAddress(localAddr) && isPrivateOrLocalAddress(remoteAddr);
+                                isLan = bothHostPrivate;
+                                if (!bothHostPrivate) {
+                                    isWanP2p = true;
+                                }
+                            } else if (localCand.candidateType === 'srflx' || remoteCand.candidateType === 'srflx' ||
+                                       localCand.candidateType === 'prflx' || remoteCand.candidateType === 'prflx') {
+                                isWanP2p = true;
+                                isLan = false;
+                            }
+                        }
+                        // Strict LAN gate: protect global IPv6 WAN P2P and high-latency VPN/Tailscale from 0 ms buffering
+                        if (!isRelay && currentExactRtt !== null) {
+                            if (currentExactRtt <= 5) {
+                                isLan = true;
+                            } else {
+                                isLan = false;
+                                if (!isWanP2p) isWanP2p = true;
+                            }
+                        }
+                        updateAdaptiveJitterBuffer(isLan, currentExactRtt, currentJitterMs);
+                    }
 
                     if (currentExactRtt !== null) addTelemetrySample('rtt', currentExactRtt);
                     if (currentJitterBufferMs !== null && telemetryJitterBufferFresh) addTelemetrySample('jitterBuffer', currentJitterBufferMs);
@@ -5620,17 +5737,27 @@
         const _buf_mu2 = new Uint8Array(2);
         const _buf_mw = new Uint8Array(2);
 
+        function getMouseSendChannel() {
+            if (mouseChannel && mouseChannel.readyState === "open") return mouseChannel;
+            if (controlChannel && controlChannel.readyState === "open") return controlChannel;
+            return null;
+        }
+
+        function getControlSendChannel() {
+            if (controlChannel && controlChannel.readyState === "open") return controlChannel;
+            return null;
+        }
+
         function sendInput(data) {
             if (window.__inputListener) {
                 try { window.__inputListener(data); } catch(e) {}
-            }
-            if (!inputChannel || inputChannel.readyState !== "open") {
-                return;
             }
 
             if (data && typeof data === 'object') {
                 switch (data.t) {
                     case 'mm': {
+                        const ch = getMouseSendChannel();
+                        if (!ch) return;
                         if (typeof data.x === 'number' && typeof data.y === 'number') {
                             const normX = data.x > 1.0 ? data.x / (remoteCanvasWidth || 1920) : data.x;
                             const normY = data.y > 1.0 ? data.y / (remoteCanvasHeight || 1080) : data.y;
@@ -5642,12 +5769,14 @@
                             buf[2] = x & 0xff;
                             buf[3] = (y >> 8) & 0xff;
                             buf[4] = y & 0xff;
-                            inputChannel.send(buf);
+                            ch.send(buf);
                             return;
                         }
                         break;
                     }
                     case 'md': {
+                        const ch = getControlSendChannel();
+                        if (!ch) return;
                         const b = (data.b || 0) & 0xff;
                         if (typeof data.x === 'number' && typeof data.y === 'number') {
                             const normX = data.x > 1.0 ? data.x / (remoteCanvasWidth || 1920) : data.x;
@@ -5661,17 +5790,19 @@
                             buf[3] = x & 0xff;
                             buf[4] = (y >> 8) & 0xff;
                             buf[5] = y & 0xff;
-                            inputChannel.send(buf);
+                            ch.send(buf);
                             return;
                         } else {
                             const buf = _buf_md2;
                             buf[0] = 0x02;
                             buf[1] = b;
-                            inputChannel.send(buf);
+                            ch.send(buf);
                             return;
                         }
                     }
                     case 'mu': {
+                        const ch = getControlSendChannel();
+                        if (!ch) return;
                         const b = (data.b || 0) & 0xff;
                         if (typeof data.x === 'number' && typeof data.y === 'number') {
                             const normX = data.x > 1.0 ? data.x / (remoteCanvasWidth || 1920) : data.x;
@@ -5685,25 +5816,29 @@
                             buf[3] = x & 0xff;
                             buf[4] = (y >> 8) & 0xff;
                             buf[5] = y & 0xff;
-                            inputChannel.send(buf);
+                            ch.send(buf);
                             return;
                         } else {
                             const buf = _buf_mu2;
                             buf[0] = 0x03;
                             buf[1] = b;
-                            inputChannel.send(buf);
+                            ch.send(buf);
                             return;
                         }
                     }
                     case 'mw': {
+                        const ch = getControlSendChannel();
+                        if (!ch) return;
                         const w = Math.max(-128, Math.min(127, Math.round(data.wheel || 0)));
                         const buf = _buf_mw;
                         buf[0] = 0x04;
                         buf[1] = w & 0xff;
-                        inputChannel.send(buf);
+                        ch.send(buf);
                         return;
                     }
                     case 'mrel': {
+                        const ch = getMouseSendChannel();
+                        if (!ch) return;
                         const dx = Math.max(-32768, Math.min(32767, Math.round(data.dx || 0)));
                         const dy = Math.max(-32768, Math.min(32767, Math.round(data.dy || 0)));
                         const buf = _buf_mrel;
@@ -5712,12 +5847,14 @@
                         buf[2] = dx & 0xff;
                         buf[3] = (dy >> 8) & 0xff;
                         buf[4] = dy & 0xff;
-                        inputChannel.send(buf);
+                        ch.send(buf);
                         return;
                     }
                 }
             }
-            inputChannel.send(JSON.stringify(data));
+            const ctrl = getControlSendChannel();
+            if (!ctrl) return;
+            ctrl.send(JSON.stringify(data));
         }
         window.sendInput = sendInput;
 

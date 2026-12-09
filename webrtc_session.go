@@ -16,6 +16,200 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+func isSelectedICEPairPrivateLAN(sender *webrtc.RTPSender) bool {
+	if sender == nil || sender.Transport() == nil || sender.Transport().ICETransport() == nil {
+		return false
+	}
+	pair, err := sender.Transport().ICETransport().GetSelectedCandidatePair()
+	if err != nil || pair == nil || pair.Local == nil || pair.Remote == nil {
+		return false
+	}
+	if pair.Local.Typ != webrtc.ICECandidateTypeHost || pair.Remote.Typ != webrtc.ICECandidateTypeHost {
+		return false
+	}
+	return isPrivateOrLocalAddressStr(pair.Local.Address) && isPrivateOrLocalAddressStr(pair.Remote.Address)
+}
+
+func sendCurtainAck(dc *webrtc.DataChannel, opErr error) {
+	sActive, iActive := GetCurtainState()
+	ackMap := map[string]interface{}{
+		"t":       "curtain",
+		"type":    "curtain",
+		"enabled": sActive || iActive,
+		"screen":  sActive,
+		"input":   iActive,
+	}
+	if opErr != nil {
+		ackMap["error"] = opErr.Error()
+	}
+	ack, _ := json.Marshal(ackMap)
+	_ = dc.SendText(string(ack))
+}
+
+func dispatchMouseDataChannelMessage(data []byte) {
+	defer func() {
+		if r := recover(); r != nil {
+			logToFile(fmt.Sprintf("[WebRTC] Panic in mouse dc.OnMessage: %v", r))
+		}
+	}()
+	if len(data) == 0 {
+		return
+	}
+	broadcaster.RecordUserActivity()
+	if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+		if data[0] == 0x01 || data[0] == 0x05 {
+			_ = globalSessionMgr.SendInput(data)
+			return
+		}
+		var inputMsg InputMessage
+		if json.Unmarshal(data, &inputMsg) == nil && (inputMsg.Type == "mm" || inputMsg.Type == "mrel") {
+			_ = globalSessionMgr.SendInput(data)
+		}
+		return
+	}
+	if data[0] == 0x01 || data[0] == 0x05 {
+		if binMsg, ok := parseBinaryInput(data); ok {
+			handleInputEvent(binMsg)
+		}
+		return
+	}
+	var inputMsg InputMessage
+	if json.Unmarshal(data, &inputMsg) == nil && (inputMsg.Type == "mm" || inputMsg.Type == "mrel") {
+		handleInputEvent(inputMsg)
+	}
+}
+
+func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, cancelCurtainFailsafe func(), onJitterMode func(string)) {
+	defer func() {
+		if r := recover(); r != nil {
+			logToFile(fmt.Sprintf("[WebRTC] Panic in control dc.OnMessage: %v", r))
+		}
+	}()
+	useWorker := globalSessionMgr != nil && globalSessionMgr.IsConnected()
+
+	if len(data) > 0 && data[0] <= 0x05 {
+		broadcaster.RecordUserActivity()
+		if useWorker {
+			_ = globalSessionMgr.SendInput(data)
+			return
+		}
+		if binMsg, ok := parseBinaryInput(data); ok {
+			handleInputEvent(binMsg)
+		}
+		return
+	}
+
+	rawStr := strings.TrimSpace(string(data))
+	if rawStr == "request_keyframe" || rawStr == "force-keyframe" || rawStr == "force_keyframe" {
+		broadcaster.RecordUserActivity()
+		if useWorker {
+			_ = globalSessionMgr.RequestKeyframe()
+		} else {
+			broadcaster.RequestKeyframe()
+		}
+		_ = dc.SendText(`{"t":"keyframe_ack"}`)
+		return
+	}
+
+	var inputMsg InputMessage
+	if err := json.Unmarshal(data, &inputMsg); err != nil {
+		return
+	}
+	switch inputMsg.Type {
+	case "get_stream_metrics":
+		response := struct {
+			Type string `json:"t"`
+			VideoStreamTelemetry
+		}{Type: "stream_metrics", VideoStreamTelemetry: broadcaster.GetVideoStreamTelemetry()}
+		if respBytes, err := json.Marshal(response); err == nil {
+			_ = dc.SendText(string(respBytes))
+		}
+		return
+	case "jitter_mode":
+		if onJitterMode != nil {
+			onJitterMode(inputMsg.Mode)
+		}
+		return
+	}
+
+	broadcaster.RecordUserActivity()
+	switch inputMsg.Type {
+	case "curtain":
+		var opErr error
+		if inputMsg.Screen != nil || inputMsg.Input != nil {
+			if inputMsg.Screen != nil && inputMsg.Input != nil {
+				opErr = SetCurtainState(*inputMsg.Screen, *inputMsg.Input)
+			} else if inputMsg.Screen != nil {
+				opErr = SetScreenCurtain(*inputMsg.Screen)
+			} else if inputMsg.Input != nil {
+				opErr = SetInputBlock(*inputMsg.Input)
+			}
+			if useWorker {
+				s, i := GetCurtainState()
+				_ = globalSessionMgr.SendCurtainState(s, i)
+			}
+		} else {
+			enabled := true
+			if inputMsg.Enabled != nil {
+				enabled = *inputMsg.Enabled
+			} else if inputMsg.Curtain != nil {
+				enabled = *inputMsg.Curtain
+			}
+			opErr = SetCurtainMode(enabled)
+			if useWorker {
+				_ = globalSessionMgr.SendCurtain(enabled)
+			}
+		}
+		sendCurtainAck(dc, opErr)
+	case "get_curtain":
+		sendCurtainAck(dc, nil)
+	case "logout":
+		cancelCurtainFailsafe()
+		ResetCurtainModeFailsafe()
+	case "request_keyframe", "force-keyframe", "force_keyframe":
+		if useWorker {
+			_ = globalSessionMgr.RequestKeyframe()
+		} else {
+			broadcaster.RequestKeyframe()
+		}
+		_ = dc.SendText(`{"t":"keyframe_ack"}`)
+	case "get_layout":
+		curLang := getHostLayoutCode()
+		payload, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
+		_ = dc.SendText(string(payload))
+	case "quality":
+		applyQualityUpdate(inputMsg.Res, inputMsg.Width, inputMsg.Height, inputMsg.FPS, inputMsg.Preset, inputMsg.Tier)
+	case "cursor":
+		if inputMsg.DrawMouse != nil {
+			broadcaster.SetDrawMouse(*inputMsg.DrawMouse)
+		}
+	case "layout":
+		rawCopy := append([]byte(nil), data...)
+		msgCopy := inputMsg
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logToFile(fmt.Sprintf("[WebRTC] Panic in layout handler: %v", r))
+				}
+			}()
+			if useWorker {
+				_ = globalSessionMgr.SendInput(rawCopy)
+			} else {
+				handleInputEvent(msgCopy)
+			}
+			curLang := getHostLayoutCode()
+			payload, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
+			_ = dc.SendText(string(payload))
+		}()
+	default:
+		if useWorker {
+			_ = globalSessionMgr.SendInput(data)
+		} else {
+			handleInputEvent(inputMsg)
+		}
+	}
+}
+
 func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -195,8 +389,10 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		return
 	}
 
-	// 4. Inject playout-delay min=0, max=0 extension to force Chromium/Safari C++ Jitter Buffer to 0 ms
-	ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0})
+	// 4. Adaptive playout-delay controller: disabled by default (WAN-safe so NACK retransmits arrive);
+	// switched to min=0/max=0 only after verified private LAN confirmation, with a 30-packet reset burst on WAN return.
+	playoutDelayCtrl := NewPlayoutDelayController()
+	ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0, Controller: playoutDelayCtrl})
 
 	// Keep Pion's default receive MTU so incoming DTLS certificates and SCTP/STUN
 	// packets (>1200 bytes) are not truncated; outbound RTP tracks already packetize at 1200 bytes.
@@ -323,8 +519,8 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		}
 	}()
 
-	var currentDC *webrtc.DataChannel
-	var currentDCMu sync.Mutex
+	var controlDC *webrtc.DataChannel
+	var controlDCMu sync.Mutex
 
 	sendQualityNotification := func(msgType, res string, fps int, errMsg string) {
 		go func() {
@@ -341,9 +537,9 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 				Error: errMsg,
 			})
 
-			currentDCMu.Lock()
-			dc := currentDC
-			currentDCMu.Unlock()
+			controlDCMu.Lock()
+			dc := controlDC
+			controlDCMu.Unlock()
 			if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
 				ack, _ := json.Marshal(map[string]interface{}{
 					"t":     msgType,
@@ -443,270 +639,50 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		sendWS(SignalMessage{Type: "candidate", Candidate: &c})
 	})
 
-	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() != "input" {
-			return
+	handleJitterMode := func(mode string) {
+		switch strings.ToLower(strings.TrimSpace(mode)) {
+		case "lan":
+			if isSelectedICEPairPrivateLAN(rtpVideoSender) {
+				playoutDelayCtrl.SetLANZero()
+			} else {
+				playoutDelayCtrl.SetWAN()
+			}
+		case "wan":
+			playoutDelayCtrl.SetWAN()
 		}
-		currentDCMu.Lock()
-		currentDC = dc
-		currentDCMu.Unlock()
+	}
 
-		dc.OnOpen(func() {
-			cancelCurtainFailsafe()
-			curLang := getHostLayoutCode()
-			data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-			_ = dc.SendText(string(data))
-
-			// Синхронизация статуса шторки сразу при открытии канала
-			sActive, iActive := GetCurtainState()
-			curtainAck, _ := json.Marshal(map[string]interface{}{
-				"t":       "curtain",
-				"type":    "curtain",
-				"enabled": sActive || iActive,
-				"screen":  sActive,
-				"input":   iActive,
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		switch dc.Label() {
+		case "input-mouse":
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				dispatchMouseDataChannelMessage(msg.Data)
 			})
-			_ = dc.SendText(string(curtainAck))
-		})
-		dc.OnClose(func() {
-			currentDCMu.Lock()
-			if currentDC == dc {
-				currentDC = nil
-			}
-			currentDCMu.Unlock()
-			ReleaseAllKeys()
-			scheduleCurtainFailsafe()
-		})
-		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-			defer func() {
-				if r := recover(); r != nil {
-					logToFile(fmt.Sprintf("[WebRTC] Panic in dc.OnMessage: %v", r))
-				}
-			}()
-			var telemetryRequest InputMessage
-			if json.Unmarshal(msg.Data, &telemetryRequest) == nil && telemetryRequest.Type == "get_stream_metrics" {
-				response := struct {
-					Type string `json:"t"`
-					VideoStreamTelemetry
-				}{Type: "stream_metrics", VideoStreamTelemetry: broadcaster.GetVideoStreamTelemetry()}
-				if data, err := json.Marshal(response); err == nil {
-					_ = dc.SendText(string(data))
-				}
-				return
-			}
-			broadcaster.RecordUserActivity()
-			rawStr := strings.TrimSpace(string(msg.Data))
-			if rawStr == "request_keyframe" || rawStr == "force-keyframe" || rawStr == "force_keyframe" {
-				if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
-					_ = globalSessionMgr.RequestKeyframe()
-				} else {
-					broadcaster.RequestKeyframe()
-				}
-				_ = dc.SendText(`{"t":"keyframe_ack"}`)
-				return
-			}
-			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
-				if len(msg.Data) > 0 && msg.Data[0] <= 0x05 {
-					_ = globalSessionMgr.SendInput(msg.Data)
-					return
-				}
-				var inputMsg InputMessage
-				if err := json.Unmarshal(msg.Data, &inputMsg); err == nil {
-					if inputMsg.Type == "curtain" {
-						var opErr error
-						if inputMsg.Screen != nil || inputMsg.Input != nil {
-							if inputMsg.Screen != nil && inputMsg.Input != nil {
-								opErr = SetCurtainState(*inputMsg.Screen, *inputMsg.Input)
-							} else if inputMsg.Screen != nil {
-								opErr = SetScreenCurtain(*inputMsg.Screen)
-							} else if inputMsg.Input != nil {
-								opErr = SetInputBlock(*inputMsg.Input)
-							}
-							s, i := GetCurtainState()
-							if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
-								_ = globalSessionMgr.SendCurtainState(s, i)
-							}
-						} else {
-							enabled := true
-							if inputMsg.Enabled != nil {
-								enabled = *inputMsg.Enabled
-							} else if inputMsg.Curtain != nil {
-								enabled = *inputMsg.Curtain
-							}
-							opErr = SetCurtainMode(enabled)
-							if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
-								_ = globalSessionMgr.SendCurtain(enabled)
-							}
-						}
-						sActive, iActive := GetCurtainState()
-						ackMap := map[string]interface{}{
-							"t":       "curtain",
-							"type":    "curtain",
-							"enabled": sActive || iActive,
-							"screen":  sActive,
-							"input":   iActive,
-						}
-						if opErr != nil {
-							ackMap["error"] = opErr.Error()
-						}
-						ack, _ := json.Marshal(ackMap)
-						_ = dc.SendText(string(ack))
-						return
-					}
-					if inputMsg.Type == "get_curtain" {
-						sActive, iActive := GetCurtainState()
-						ack, _ := json.Marshal(map[string]interface{}{
-							"t":       "curtain",
-							"type":    "curtain",
-							"enabled": sActive || iActive,
-							"screen":  sActive,
-							"input":   iActive,
-						})
-						_ = dc.SendText(string(ack))
-						return
-					}
-					if inputMsg.Type == "logout" {
-						cancelCurtainFailsafe()
-						ResetCurtainModeFailsafe()
-						return
-					}
-					if inputMsg.Type == "request_keyframe" || inputMsg.Type == "force-keyframe" || inputMsg.Type == "force_keyframe" {
-						_ = globalSessionMgr.RequestKeyframe()
-						_ = dc.SendText(`{"t":"keyframe_ack"}`)
-						return
-					}
-					if inputMsg.Type == "get_layout" {
-						curLang := getHostLayoutCode()
-						data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-						_ = dc.SendText(string(data))
-						return
-					}
-					if inputMsg.Type == "quality" {
-						applyQualityUpdate(inputMsg.Res, inputMsg.Width, inputMsg.Height, inputMsg.FPS, inputMsg.Preset, inputMsg.Tier)
-						return
-					}
-					if inputMsg.Type == "cursor" {
-						if inputMsg.DrawMouse != nil {
-							broadcaster.SetDrawMouse(*inputMsg.DrawMouse)
-						}
-						return
-					}
-					if inputMsg.Type == "layout" {
-						go func() {
-							defer func() {
-								if r := recover(); r != nil {
-									logToFile(fmt.Sprintf("[WebRTC] Panic in layout handler: %v", r))
-								}
-							}()
-							_ = globalSessionMgr.SendInput(msg.Data)
-							curLang := getHostLayoutCode()
-							data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-							_ = dc.SendText(string(data))
-						}()
-						return
-					}
-					_ = globalSessionMgr.SendInput(msg.Data)
-					return
-				}
-			}
+		case "control", "input":
+			controlDCMu.Lock()
+			controlDC = dc
+			controlDCMu.Unlock()
 
-			if len(msg.Data) > 0 && msg.Data[0] <= 0x05 {
-				if binMsg, ok := parseBinaryInput(msg.Data); ok {
-					handleInputEvent(binMsg)
-					return
+			dc.OnOpen(func() {
+				cancelCurtainFailsafe()
+				curLang := getHostLayoutCode()
+				data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
+				_ = dc.SendText(string(data))
+				sendCurtainAck(dc, nil)
+			})
+			dc.OnClose(func() {
+				controlDCMu.Lock()
+				if controlDC == dc {
+					controlDC = nil
 				}
-			}
-			var inputMsg InputMessage
-			if err := json.Unmarshal(msg.Data, &inputMsg); err == nil {
-				if inputMsg.Type == "curtain" {
-					var opErr error
-					if inputMsg.Screen != nil || inputMsg.Input != nil {
-						if inputMsg.Screen != nil && inputMsg.Input != nil {
-							opErr = SetCurtainState(*inputMsg.Screen, *inputMsg.Input)
-						} else if inputMsg.Screen != nil {
-							opErr = SetScreenCurtain(*inputMsg.Screen)
-						} else if inputMsg.Input != nil {
-							opErr = SetInputBlock(*inputMsg.Input)
-						}
-					} else {
-						enabled := true
-						if inputMsg.Enabled != nil {
-							enabled = *inputMsg.Enabled
-						} else if inputMsg.Curtain != nil {
-							enabled = *inputMsg.Curtain
-						}
-						opErr = SetCurtainMode(enabled)
-					}
-					sActive, iActive := GetCurtainState()
-					ackMap := map[string]interface{}{
-						"t":       "curtain",
-						"type":    "curtain",
-						"enabled": sActive || iActive,
-						"screen":  sActive,
-						"input":   iActive,
-					}
-					if opErr != nil {
-						ackMap["error"] = opErr.Error()
-					}
-					ack, _ := json.Marshal(ackMap)
-					_ = dc.SendText(string(ack))
-					return
-				}
-				if inputMsg.Type == "get_curtain" {
-					sActive, iActive := GetCurtainState()
-					ack, _ := json.Marshal(map[string]interface{}{
-						"t":       "curtain",
-						"type":    "curtain",
-						"enabled": sActive || iActive,
-						"screen":  sActive,
-						"input":   iActive,
-					})
-					_ = dc.SendText(string(ack))
-					return
-				}
-				if inputMsg.Type == "logout" {
-					cancelCurtainFailsafe()
-					ResetCurtainModeFailsafe()
-					return
-				}
-				if inputMsg.Type == "request_keyframe" || inputMsg.Type == "force-keyframe" || inputMsg.Type == "force_keyframe" {
-					broadcaster.RequestKeyframe()
-					_ = dc.SendText(`{"t":"keyframe_ack"}`)
-					return
-				}
-				if inputMsg.Type == "get_layout" {
-					curLang := getHostLayoutCode()
-					data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-					_ = dc.SendText(string(data))
-					return
-				}
-				if inputMsg.Type == "quality" {
-					applyQualityUpdate(inputMsg.Res, inputMsg.Width, inputMsg.Height, inputMsg.FPS, inputMsg.Preset, inputMsg.Tier)
-					return
-				}
-				if inputMsg.Type == "cursor" {
-					if inputMsg.DrawMouse != nil {
-						broadcaster.SetDrawMouse(*inputMsg.DrawMouse)
-					}
-					return
-				}
-				if inputMsg.Type == "layout" {
-					go func() {
-						defer func() {
-							if r := recover(); r != nil {
-								logToFile(fmt.Sprintf("[WebRTC] Panic in layout handler: %v", r))
-							}
-						}()
-						handleInputEvent(inputMsg)
-						curLang := getHostLayoutCode()
-						data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-						_ = dc.SendText(string(data))
-					}()
-					return
-				}
-				handleInputEvent(inputMsg)
-			}
-		})
+				controlDCMu.Unlock()
+				ReleaseAllKeys()
+				scheduleCurtainFailsafe()
+			})
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				dispatchControlDataChannelMessage(dc, msg.Data, cancelCurtainFailsafe, handleJitterMode)
+			})
+		}
 	})
 
 	var remoteDescSet bool
