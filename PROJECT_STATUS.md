@@ -1,6 +1,6 @@
 # Состояние проекта DeskRemote
 
-Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.27.1**).
+Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.27.2**).
 
 ## Текущая структура
 
@@ -35,11 +35,12 @@
 
 Отчёты аудита от 9 и 13 сентября 2026 года перенесены в архив: `docs/archive/AUDIT_REPORT.md`, `docs/archive/AUDIT_REPORT_NEW.md`, `docs/archive/CODE_REVIEW_DEEP.md` и `docs/archive/audit_results.json`. Они отражают старые снимки кода и не являются подтверждением текущего состояния. Актуальный поэтапный план работ ведётся в [implementation_plan.md](implementation_plan.md) и [TASKS_150.md](TASKS_150.md).
 
-## Проверки этой итерации (v2.27.1, Phase 2–4 завершены)
+## Проверки этой итерации (v2.27.2, Go 1.26.12 + Phase 2–4 завершены)
 
 Выполнено и подтверждено:
 - `v2.24.1`–`v2.25.2` (`907ea56`, `d26fc7a`, `a031deb`, `b6f71cc`, `340bc8b` — Phase 2 и Phase 3): `go vet`, `go test -short`, GUI `go build` и headless Playwright smoke (`PASS`).
 - `v2.26.0` (`b0aa6af` — Phase 4a, выбор монитора `TASK-130`): ES-модуль `webapp.js` syntax check, `go vet ./...`, `go test -short -count=1 .` (`PASS`, `10.549s`), GUI `go build` (`PASS`).
 - `v2.27.0` (`5c6873a` — Phase 4b, TOTP 2FA + доверенные устройства 30 дн.): `webapp.js` + `web/copy-command.js` syntax check, `go mod verify`, `go vet ./...`, `go test -short -count=1 .` (`PASS`, `10.749s`), GUI `go build` (`PASS`), headless Playwright Chromium smoke (`CSP_VIOLATIONS = []`, `PAGE_ERRORS = []`, `CONSOLE_ERRORS = []`, QR SVG `220×220`, Invoker Commands copy `Скопировано`).
-- `v2.27.1` (Phase 4c — честный `keyframe_status` и синхронизация документации): `go vet ./...`, `go test -short -count=1 .`, GUI `go build`.
-- Аудит `govulncheck@v1.1.4 ./...` (`GOTOOLCHAIN=go1.25.0`, `v2.22.1`): 0 уязвимостей в `github.com/pion/*` и `github.com/gorilla/websocket`; 38 записей в `go1.25.0` stdlib (5 из них также `golang.org/x/net@v0.58.0`, требуют Go `>= 1.26.0` / `1.26.11+`).
+- `v2.27.1` (`77a6229` — Phase 4c, честный `keyframe_status` и синхронизация документации): `go vet ./...`, `go test -short -count=1 .` (`PASS`, `10.521s`), GUI `go build` (`PASS`).
+- `v2.27.2` (обновление toolchain Go `1.25.0 → 1.26.12` и `golang.org/x/*`): `go mod verify`, `go vet ./...`, `go test -short -count=1 .`, GUI `go build` (`PASS`).
+- Аудит `govulncheck@v1.10.0 ./...` (`GOTOOLCHAIN=go1.26.12`, `v2.27.2`): `No vulnerabilities found` (`exit 0`) — закрыты все 38 stdlib и 5 `golang.org/x/net` находок.

@@ -1,6 +1,6 @@
 module deskremote
 
-go 1.25.0
+go 1.26.12
 
 require (
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
@@ -11,7 +11,8 @@ require (
 	github.com/pion/stun/v4 v4.0.1
 	github.com/pion/transport/v5 v5.1.5
 	github.com/pion/webrtc/v4 v4.2.29
-	golang.org/x/sys v0.47.0
+	golang.org/x/sys v0.51.0
+	rsc.io/qr v0.2.0
 )
 
 require (
@@ -26,8 +27,7 @@ require (
 	github.com/pion/srtp/v3 v3.1.3 // indirect
 	github.com/pion/turn/v5 v5.1.3 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/crypto v0.55.0 // indirect
-	golang.org/x/net v0.58.0 // indirect
-	golang.org/x/time v0.14.0 // indirect
-	rsc.io/qr v0.2.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/time v0.16.0 // indirect
 )

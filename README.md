@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/WebRTC-Pion%20v4-FF6B6B?logo=webrtc&logoColor=white" alt="WebRTC" />
   <img src="https://img.shields.io/badge/Tunnel-Cloudflare-F38020?logo=cloudflare&logoColor=white" alt="Cloudflare" />
-  <img src="https://img.shields.io/badge/Language-Go%201.25-00ADD8?logo=go&logoColor=white" alt="Go" />
+  <img src="https://img.shields.io/badge/Language-Go%201.26-00ADD8?logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License" />
 </p>
 
@@ -44,7 +44,7 @@
 ## 🛠️ Сборка из исходников
 
 ### Требования:
-- [Go 1.25+](https://go.dev/dl/) (версия toolchain зафиксирована в `go.mod`)
+- [Go 1.26.12+](https://go.dev/dl/) (версия toolchain зафиксирована в `go.mod`)
 - Внешние бинарники `cloudflared.exe` и `ffmpeg.exe` (скачиваются автоматически скриптом сборки).
 
 ### Автоматическая сборка (1 клик):

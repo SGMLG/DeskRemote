@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.2] - 2026-12-09
+
+### Security & Dependencies (Go 1.26.12 + `golang.org/x/*` upgrade)
+- **Обновление Go toolchain (`go.mod`)**: базовая версия переведена с `go 1.25.0` на `go 1.26.12` (CI в `.github/workflows/ci.yml` подхватывает версию автоматически через `go-version-file: go.mod`).
+- **Обновление зависимостей `golang.org/x/*` (`go.mod`, `go.sum`)**:
+  - `golang.org/x/net`: `v0.58.0` → `v0.64.0`
+  - `golang.org/x/crypto`: `v0.55.0` → `v0.60.0`
+  - `golang.org/x/sys`: `v0.47.0` → `v0.51.0`
+  - `golang.org/x/time`: `v0.14.0` → `v0.16.0`
+- **Аудит уязвимостей (`govulncheck@v1.10.0 ./...`)**: `No vulnerabilities found` (`exit 0`) — закрыты все 38 ранее выявлявшихся находок в stdlib `go1.25.0` и 5 уязвимостей в `golang.org/x/net@v0.58.0`.
+- **Документация**: актуализированы `README.md`, `BUILDING.md`, `GEMINI.md` и `PROJECT_STATUS.md`.
+
 ## [2.27.1] - 2026-12-09
 
 ### Changed (Phase 4c — Честный статус `keyframe_status` и синхронизация документации)

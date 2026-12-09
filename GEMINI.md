@@ -6,7 +6,7 @@ DeskRemote — это высокопроизводительный, легков
 
 ## 1. Стек технологий и архитектура
 
-* **Backend**: Go 1.25
+* **Backend**: Go 1.26
   * WebRTC: `github.com/pion/webrtc/v4` (H.264 видеопоток + Opus 48kHz стерео аудиопоток + DataChannel для ввода/телеметрии).
   * Системная интеграция: Windows Win32 API (`user32.dll`, `kernel32.dll`) для эмуляции мыши, клавиатуры, трея и управления питанием.
   * Захват экрана и звука: `ffmpeg.exe` (аппаратное ускорение NVIDIA NVENC `h264_nvenc`, Intel QuickSync `h264_qsv`, AMD AMF `h264_amf`, либо fallback на `libx264`; захват звука через DirectShow).
