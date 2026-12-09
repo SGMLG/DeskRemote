@@ -251,3 +251,45 @@ drainKF2:
 		t.Fatalf("pipe.Stop() deadlocked / timed out after 2s")
 	}
 }
+
+func TestNativeFramePacerAndLongGOP(t *testing.T) {
+	// 1. NativeVideoPipeline uses 5s GOP clamped to [120, 600]
+	_, _, _, gop60 := computeNativeBitrates(1920, 1080, 60, "h264", "balanced", 0)
+	if gop60 != 300 {
+		t.Fatalf("computeNativeBitrates(1080p60) gop = %d, want 300", gop60)
+	}
+	_, _, _, gop15 := computeNativeBitrates(1920, 1080, 15, "h264", "fast", 0)
+	if gop15 != 120 {
+		t.Fatalf("computeNativeBitrates(15fps) gop = %d, want 120 (min clamp)", gop15)
+	}
+	_, _, _, gop165 := computeNativeBitrates(1920, 1080, 165, "hevc", "quality", 0)
+	if gop165 != 600 {
+		t.Fatalf("computeNativeBitrates(165fps) gop = %d, want 600 (max clamp)", gop165)
+	}
+
+	// 2. Monotonic frame pacer spacing, stall re-anchoring, and reset
+	p := newNativeFramePacer(60)
+	base := time.Unix(1000, 0)
+	if w := p.waitDuration(base); w != 0 {
+		t.Fatalf("initial waitDuration = %v, want 0", w)
+	}
+	p.markFrame(base)
+	if w := p.waitDuration(base.Add(5 * time.Millisecond)); w <= 10*time.Millisecond || w > p.interval {
+		t.Fatalf("mid-interval waitDuration = %v, want (~11.67ms, <= %v)", w, p.interval)
+	}
+	if w := p.waitDuration(base.Add(p.interval)); w != 0 {
+		t.Fatalf("at-slot waitDuration = %v, want 0", w)
+	}
+
+	// Stall > 2*interval re-anchors nextSlot without catching up in a burst
+	stalledAt := base.Add(100 * time.Millisecond)
+	p.markFrame(stalledAt)
+	if w := p.waitDuration(stalledAt.Add(2 * time.Millisecond)); w <= 10*time.Millisecond {
+		t.Fatalf("post-stall waitDuration = %v, expected re-anchored interval", w)
+	}
+
+	p.reset()
+	if w := p.waitDuration(stalledAt.Add(3 * time.Millisecond)); w != 0 {
+		t.Fatalf("post-reset waitDuration = %v, want 0", w)
+	}
+}

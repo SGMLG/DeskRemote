@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -97,7 +98,7 @@ func dispatchMouseDataChannelMessage(data []byte) {
 	}
 }
 
-func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, cancelCurtainFailsafe func(), onJitterMode func(string)) {
+func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, cancelCurtainFailsafe func(), onJitterMode func(string), onDecoderMode func(string)) {
 	defer func() {
 		if r := recover(); r != nil {
 			logToFile(fmt.Sprintf("[WebRTC] Panic in control dc.OnMessage: %v", r))
@@ -149,6 +150,11 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 	case "jitter_mode":
 		if onJitterMode != nil {
 			onJitterMode(inputMsg.Mode)
+		}
+		return
+	case "decoder_mode":
+		if onDecoderMode != nil {
+			onDecoderMode(inputMsg.Mode)
 		}
 		return
 	case "get_monitors":
@@ -293,11 +299,26 @@ type peerSession struct {
 	audioTrack           *webrtc.TrackLocalStaticSample
 	rtpVideoSender       *webrtc.RTPSender
 	playoutDelayCtrl     *PlayoutDelayController
+	webCodecsActive      atomic.Bool
 	mu                   sync.Mutex
 	tracksRegistered     bool
 	closed               bool
 	disconnectGraceTimer *time.Timer
 	controlDC            *webrtc.DataChannel
+}
+
+func (s *peerSession) SetDecoderMode(mode string) {
+	if s == nil {
+		return
+	}
+	s.webCodecsActive.Store(strings.EqualFold(strings.TrimSpace(mode), "webcodecs"))
+}
+
+func (s *peerSession) IsWebCodecsActive() bool {
+	if s == nil {
+		return false
+	}
+	return s.webCodecsActive.Load()
 }
 
 func (s *peerSession) registerTracks() {

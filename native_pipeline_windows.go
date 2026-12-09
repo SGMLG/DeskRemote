@@ -171,7 +171,53 @@ func computeNativeBitrates(width, height, fps int, codec, preset string, overrid
 		kbps = overrideKbps
 		maxKbps = kbps * 5 / 4
 	}
-	return kbps, maxKbps, br.BufsizeKbps, br.GOP
+	// NativeVideoPipeline uses NACK + explicit ForceIDR, so a 5s GOP avoids periodic IDR bursts.
+	nativeGOP := fps * 5
+	if nativeGOP < 120 {
+		nativeGOP = 120
+	} else if nativeGOP > 600 {
+		nativeGOP = 600
+	}
+	return kbps, maxKbps, br.BufsizeKbps, nativeGOP
+}
+
+type nativeFramePacer struct {
+	interval time.Duration
+	nextSlot time.Time
+}
+
+func newNativeFramePacer(fps int) *nativeFramePacer {
+	return &nativeFramePacer{
+		interval: calculateSampleDuration(fps),
+	}
+}
+
+func (p *nativeFramePacer) waitDuration(now time.Time) time.Duration {
+	if p == nil || p.interval <= 0 || p.nextSlot.IsZero() || !now.Before(p.nextSlot) {
+		return 0
+	}
+	d := p.nextSlot.Sub(now)
+	if d > p.interval {
+		d = p.interval
+	}
+	return d
+}
+
+func (p *nativeFramePacer) markFrame(now time.Time) {
+	if p == nil || p.interval <= 0 {
+		return
+	}
+	if p.nextSlot.IsZero() || now.Sub(p.nextSlot) > 2*p.interval {
+		p.nextSlot = now.Add(p.interval)
+		return
+	}
+	p.nextSlot = p.nextSlot.Add(p.interval)
+}
+
+func (p *nativeFramePacer) reset() {
+	if p != nil {
+		p.nextSlot = time.Time{}
+	}
 }
 
 // Start initializes DXGI Desktop Duplication and Media Foundation hardware encoding on a locked OS thread.
@@ -361,9 +407,10 @@ func (p *NativeVideoPipeline) runThreadLoop(
 	initErrCh <- nil
 
 	var (
-		finalErr  error
-		tdrRetry  bool
-		loopStart = time.Now()
+		finalErr   error
+		tdrRetry   bool
+		loopStart  = time.Now()
+		framePacer = newNativeFramePacer(cfg.FPS)
 	)
 	timeoutMs := uint32(1000 / cfg.FPS)
 	if timeoutMs < 8 {
@@ -394,6 +441,22 @@ func (p *NativeVideoPipeline) runThreadLoop(
 		if !p.firstFrameSeen.Load() && time.Since(loopStart) > 2*time.Second {
 			finalErr = errors.New("native MFT watchdog: no encoded frame within 2s")
 			return
+		}
+
+		if !p.forceIDRReq.Load() {
+			if wait := framePacer.waitDuration(time.Now()); wait > 500*time.Microsecond {
+				waitTimer := time.NewTimer(wait)
+				select {
+				case <-loopCtx.Done():
+					waitTimer.Stop()
+					finalErr = loopCtx.Err()
+					return
+				case <-p.wakeCh:
+					waitTimer.Stop()
+					framePacer.reset()
+				case <-waitTimer.C:
+				}
+			}
 		}
 
 		tex, _, timedOut, acqErr := capDev.AcquireFrameNV12(timeoutMs, p.drawMouse.Load())
@@ -459,6 +522,7 @@ func (p *NativeVideoPipeline) runThreadLoop(
 						p.OnTelemetry(p.Telemetry())
 					}
 				}
+				framePacer.reset()
 				continue
 			}
 
@@ -502,6 +566,7 @@ func (p *NativeVideoPipeline) runThreadLoop(
 				p.telemetry.Encoder = newTel.Encoder
 				p.telemetry.EncoderName = newTel.EncoderName
 				p.mu.Unlock()
+				framePacer.reset()
 				continue
 			}
 
@@ -528,14 +593,18 @@ func (p *NativeVideoPipeline) runThreadLoop(
 							finalErr = subErr
 							return
 						}
-					} else if cfr && !forced {
-						p.mu.Lock()
-						p.dupFrames++
-						p.mu.Unlock()
+					} else {
+						framePacer.markFrame(time.Now())
+						if cfr && !forced {
+							p.mu.Lock()
+							p.dupFrames++
+							p.mu.Unlock()
+						}
 					}
 					continue
 				}
 			}
+			framePacer.reset()
 			timer := time.NewTimer(baseFrameDur)
 			select {
 			case <-loopCtx.Done():
@@ -565,6 +634,7 @@ func (p *NativeVideoPipeline) runThreadLoop(
 					return
 				}
 			}
+			framePacer.markFrame(time.Now())
 		}
 	}
 }

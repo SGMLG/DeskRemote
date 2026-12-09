@@ -74,6 +74,7 @@ type SignalMessage struct {
 	LANHTTPSURL       string                   `json:"lan_https_url,omitempty"`
 	QoS               string                   `json:"qos,omitempty"`
 	Codec             string                   `json:"codec,omitempty"`
+	DecoderMode       string                   `json:"decoder_mode,omitempty"`
 	ICEServers        []ICEServerInfo          `json:"ice_servers,omitempty"`
 	NATInfo           *HostNATInfo             `json:"nat_info,omitempty"`
 	Monitors          []MonitorInfo            `json:"monitors,omitempty"`

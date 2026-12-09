@@ -307,6 +307,9 @@ func TestWebGPUWebGL2PipelineGuards(t *testing.T) {
 		"encodedStreamMode",
 		"controller.enqueue(encodedFrame)",
 		"'avc1.4d002a'",
+		"syncDecoderModeToServer",
+		"decoder_mode",
+		"meta.dependencies",
 	} {
 		if !strings.Contains(appSrc, needle) {
 			t.Errorf("webapp.js missing WebCodecs stream router / H264 level guard %q", needle)

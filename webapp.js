@@ -51,11 +51,26 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
         let workerReady = false;
         let encodedStreamMode = 'worker'; // 'worker' | 'video'
         let encodedStreamActive = false;
+        let lastSentDecoderMode = null;
+        let seenFrameIds = new Set();
+        let seenFrameOrder = [];
+        let lastDepLossKeyframeAt = 0;
         let lastDecoderConfig = null;
         let workerConsecutiveErrors = 0;
 
+        function syncDecoderModeToServer(force = false) {
+            const mode = (currentDecoderBackend === 'video' || encodedStreamMode === 'video') ? 'video' : 'webcodecs';
+            if (!force && lastSentDecoderMode === mode) return;
+            if (controlChannel && controlChannel.readyState === 'open') {
+                lastSentDecoderMode = mode;
+                sendInput({ t: 'decoder_mode', mode });
+            }
+        }
+
         function recreateCanvasElement() {
             workerReady = false;
+            seenFrameIds.clear();
+            seenFrameOrder.length = 0;
             if (renderWorker) {
                 try { renderWorker.terminate(); } catch(e) {}
                 renderWorker = null;
@@ -182,6 +197,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             encodedStreamMode = 'video';
             workerReady = false;
             currentDecoderBackend = 'video';
+            syncDecoderModeToServer();
             if (!isTransient) {
                 try {
                     localStorage.setItem('deskremote_decoder_backend', 'video');
@@ -368,6 +384,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             }
             encodedStreamMode = 'worker';
             recreateCanvasElement();
+            syncDecoderModeToServer();
             if (!canvas) return false;
             canvas.classList.remove('surface-hidden');
             canvas.classList.add('surface-visible');
@@ -455,6 +472,8 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
 
         // Сброс Worker-декодера при ошибках
         function resetWorkerDecoder() {
+            seenFrameIds.clear();
+            seenFrameOrder.length = 0;
             if (renderWorker) {
                 try { renderWorker.postMessage({ type: 'reset' }); } catch(e) {}
             }
@@ -674,6 +693,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 lastDecoderConfig = decoderConfig;
                 encodedStreamMode = 'worker';
                 workerReady = false;
+                syncDecoderModeToServer();
 
                 const videoEl = document.getElementById('remoteVideo');
                 if (videoEl) {
@@ -727,7 +747,34 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                         const isKey = encodedFrame.type ? (encodedFrame.type === 'key') : isKeyFrame(encodedFrame.data);
                         if (isKey) {
                             hasReceivedKeyFrame = true;
+                            seenFrameIds.clear();
+                            seenFrameOrder.length = 0;
                         }
+                        try {
+                            const meta = (typeof encodedFrame.getMetadata === 'function') ? encodedFrame.getMetadata() : null;
+                            if (meta && typeof meta.frameId === 'number') {
+                                if (!isKey && hasReceivedKeyFrame && Array.isArray(meta.dependencies) && meta.dependencies.length > 0) {
+                                    for (let i = 0; i < meta.dependencies.length; i++) {
+                                        if (!seenFrameIds.has(meta.dependencies[i])) {
+                                            const nowMs = performance.now();
+                                            if (nowMs - lastDepLossKeyframeAt >= 600) {
+                                                lastDepLossKeyframeAt = nowMs;
+                                                requestKeyframe();
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!seenFrameIds.has(meta.frameId)) {
+                                    seenFrameIds.add(meta.frameId);
+                                    seenFrameOrder.push(meta.frameId);
+                                    if (seenFrameOrder.length > 64) {
+                                        const evictedId = seenFrameOrder.shift();
+                                        seenFrameIds.delete(evictedId);
+                                    }
+                                }
+                            }
+                        } catch (metaErr) {}
                         if (hasReceivedKeyFrame) {
                             try {
                                 const buffer = encodedFrame.data;
@@ -812,6 +859,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             clearIceRecoveryTimers();
             encodedStreamActive = false;
             encodedStreamMode = 'worker';
+            lastSentDecoderMode = null;
             if (renderWorker || workerOffscreenTransferred) {
                 recreateCanvasElement();
             } else {
@@ -4562,7 +4610,11 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                     }, 15000);
 
                     const savedSession = safeStorageGet('deskremote_pin');
-                    const authPayload = { type: "auth", codec: getPreferredCodec() };
+                    const authPayload = {
+                        type: "auth",
+                        codec: getPreferredCodec(),
+                        decoder_mode: (currentDecoderBackend !== 'video' && isWebCodecsSupported()) ? 'webcodecs' : 'video'
+                    };
                     if (pendingLoginTok) {
                         authPayload.login_token = pendingLoginTok;
                         pendingLoginTok = null;
@@ -4967,6 +5019,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 currentRouteMode = 'unknown';
                 lastAppliedJitterTargetMs = null;
                 lastSentJitterMode = null;
+                lastSentDecoderMode = null;
                 const myPC = new RTCPeerConnection(getPeerConnectionConfig());
                 pc = myPC;
                 window.pc = myPC;
@@ -5105,7 +5158,9 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 controlChannel.onopen = () => {
                     if (pc !== myPC) return;
                     lastSentJitterMode = null;
+                    lastSentDecoderMode = null;
                     bindInputEvents();
+                    syncDecoderModeToServer(true);
                     sendInput({ t: "request_keyframe" });
                     sendInput({ t: "get_layout" });
                     sendInput({ t: "cursor", draw_mouse: isServerCursor });

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-10
+
+### Added & Optimized (Wave 2: Zero-PLI Storm, BoundedPacer, Frame Pacer & Long GOP)
+- **Подавление шторма ложных `RTCP PLI/FIR` в режиме WebCodecs ([main.go](file:///c:/DeskRemote/main.go), [webrtc_datachannel.go](file:///c:/DeskRemote/webrtc_datachannel.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - Клиент сообщает активный режим декодера (`decoder_mode: "webcodecs" | "video"`) при аутентификации, при открытии DataChannel и при горячем переключении.
+  - В режиме `webcodecs` сервер игнорирует ложные RTCP PLI от внутреннего приёмника Chromium (который при `encodedInsertableStreams` видит `framesDecoded=0` и слал по 2–3 PLI в секунду даже при 0% потерь), полагаясь на явный DataChannel `request_keyframe` от `render-worker.js` и новый детектор пропущенных `meta.dependencies` в `webapp.js`.
+- **Ограниченный WebRTC-пэйсер `BoundedPacer` ([pacer.go](file:///c:/DeskRemote/pacer.go), [pacer_test.go](file:///c:/DeskRemote/pacer_test.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Заменил безлимитный `gcc.NewLeakyBucketPacer` с дробным учётом байтов (без потери sub-ms бюджета на 5 мс тике) и жёстким вытеснением пакетов старше `150 мс` или сверх `512` пакетов + троттленный запрос `ForceIDR()` при сбросе затора.
+- **Пейсер захвата и длинный GOP 5 с в `NativeVideoPipeline` ([native_pipeline_windows.go](file:///c:/DeskRemote/native_pipeline_windows.go), [native_pipeline_test.go](file:///c:/DeskRemote/native_pipeline_test.go))**:
+  - Добавлен монотонный `nativeFramePacer` под целевой FPS (мониторы >60 Гц и игры с разблокированным FPS больше не перегружают CBR 60 FPS энкодер лишними кадрами).
+  - Увеличен GOP нативного конвейера до 5 с (`fps * 5`, диапазон `[120, 600]`), убирая лишние регулярные IDR-всплески при наличии NACK и `ForceIDR`.
+
 ## [3.1.0] - 2026-12-10
 
 ### Added & Fixed (WAN FHD@60 Gaming Optimization & WebGPU/WebGL2 Reliability)

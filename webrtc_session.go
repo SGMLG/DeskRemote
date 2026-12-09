@@ -200,6 +200,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	if useHEVC {
 		activeCodecStr = "hevc"
 	}
+	initialWebCodecs := strings.EqualFold(strings.TrimSpace(authMsg.DecoderMode), "webcodecs")
 
 	primaryLAN := GetPrimaryLocalIP()
 	lanURL := fmt.Sprintf("http://%s:%d", primaryLAN, cfg.GetHTTPPort())
@@ -364,7 +365,16 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 				gcc.SendSideBWEInitialBitrate(8_000_000),
 				gcc.SendSideBWEMinBitrate(1_500_000),
 				gcc.SendSideBWEMaxBitrate(30_000_000),
-				gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(9_000_000)),
+				gcc.SendSideBWEPacer(NewBoundedPacer(9_000_000, func() {
+					if isCurrentGen(gen) {
+						logToFile("[WebRTC-Pacer] Сброс устаревших RTP-пакетов при заторе WAN: запрос свежего IDR...")
+						if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+							_ = globalSessionMgr.RequestKeyframe()
+						} else {
+							broadcaster.RequestKeyframe()
+						}
+					}
+				})),
 			)
 		})
 		if err != nil {
@@ -496,6 +506,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 			rtpVideoSender:   rtpVideoSender,
 			playoutDelayCtrl: playoutDelayCtrl,
 		}
+		sess.webCodecsActive.Store(initialWebCodecs)
 
 		go func() {
 			defer func() {
@@ -515,8 +526,15 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 				for _, pkt := range pkts {
 					switch pkt.(type) {
 					case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+						if sess.IsWebCodecsActive() {
+							// Chromium's internal WebRTC receiver reports 0 decoded frames when
+							// WebCodecs encodedInsertableStreams consumes frames in a worker,
+							// emitting spurious RTCP PLI every 0.5-3s even with 0% loss.
+							// Real IDR requests arrive explicitly via DataChannel ("request_keyframe").
+							continue
+						}
 						now := time.Now()
-						if now.Sub(lastKeyframeReq) >= 200*time.Millisecond {
+						if now.Sub(lastKeyframeReq) >= 500*time.Millisecond {
 							lastKeyframeReq = now
 							logToFile("[WebRTC] Получен запрос RTCP PLI/FIR: генерация ключевого кадра...")
 							broadcaster.RequestKeyframe()
@@ -598,6 +616,13 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 			}
 		}
 
+		handleDecoderMode := func(mode string) {
+			if !isCurrentGen(gen) {
+				return
+			}
+			sess.SetDecoderMode(mode)
+		}
+
 		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 			if !isCurrentGen(gen) {
 				return
@@ -634,7 +659,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 					if !isCurrentGen(gen) {
 						return
 					}
-					dispatchControlDataChannelMessage(dc, msg.Data, cancelCurtainFailsafe, handleJitterMode)
+					dispatchControlDataChannelMessage(dc, msg.Data, cancelCurtainFailsafe, handleJitterMode, handleDecoderMode)
 				})
 			}
 		})

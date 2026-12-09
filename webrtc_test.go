@@ -1030,3 +1030,34 @@ func TestSignalMessageQoSField(t *testing.T) {
 		t.Fatalf("expected QoS label in SignalMessage JSON, got %s", string(raw))
 	}
 }
+
+func TestPeerSessionDecoderModeAndPLISuppression(t *testing.T) {
+	sess := &peerSession{}
+	if sess.IsWebCodecsActive() {
+		t.Fatal("expected initial IsWebCodecsActive() == false")
+	}
+	sess.SetDecoderMode("webcodecs")
+	if !sess.IsWebCodecsActive() {
+		t.Fatal("expected IsWebCodecsActive() == true after SetDecoderMode('webcodecs')")
+	}
+	sess.SetDecoderMode("video")
+	if sess.IsWebCodecsActive() {
+		t.Fatal("expected IsWebCodecsActive() == false after SetDecoderMode('video')")
+	}
+
+	var gotMode string
+	dispatchControlDataChannelMessage(nil, []byte(`{"t":"decoder_mode","mode":"webcodecs"}`), nil, nil, func(mode string) {
+		gotMode = mode
+	})
+	if gotMode != "webcodecs" {
+		t.Fatalf("dispatchControlDataChannelMessage decoder_mode = %q, want 'webcodecs'", gotMode)
+	}
+
+	raw, err := json.Marshal(SignalMessage{Type: "auth", DecoderMode: "webcodecs"})
+	if err != nil {
+		t.Fatalf("marshal SignalMessage DecoderMode failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"decoder_mode":"webcodecs"`) {
+		t.Fatalf("expected decoder_mode in SignalMessage JSON, got %s", string(raw))
+	}
+}
