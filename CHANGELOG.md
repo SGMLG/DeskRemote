@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.21.2] - 2026-12-09
+
+### Security (Phase 1a — DPAPI шифрование `config.json`, NTFS ACL и глобальный backoff PIN)
+- **Шифрование секретов `config.json` через Windows DPAPI (TASK-135, [dpapi_windows.go](file:///c:/DeskRemote/dpapi_windows.go), [config.go](file:///c:/DeskRemote/config.go))**:
+  - Токен Cloudflare (`tunnel_token`), токен Telegram-бота (`telegram_bot_token`) и пароль TURN (`turn_password`) при сохранении автоматически шифруются через `CryptProtectData` (`CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN` с энтропией `DeskRemote-DPAPI-v1`, префикс `dpapi:`), оставаясь доступными как в интерактивной сессии, так и в Windows Service (`LocalSystem`) на том же ПК.
+  - Существующие открытые значения прозрачно мигрируют в DPAPI при загрузке `loadConfig()`; повреждённые/чужие DPAPI-блоки сбрасываются в пустую строку (fail-closed) без утечки шифротекста.
+  - Добавлен хелпер `restrictFileACLToPrivileged(path)` (SDDL с отключением наследования: доступ только для `LocalSystem`, `BUILTIN\Administrators` и SID текущего пользователя), применяемый к `config.json`.
+- **Глобальный прогрессивный backoff для внешних попыток PIN (TASK-143, [auth.go](file:///c:/DeskRemote/auth.go))**:
+  - После 3 неверных попыток ввода PIN с любых внешних (не локальных / не LAN) IP включается нарастающая задержка (`1s → 2s → 4s → 8s → 16s → cap 30s`) без постоянной блокировки владельца и с затуханием через 15 минут.
+  - `localhost` и приватные LAN-подсети полностью исключены из глобального backoff.
+- **Тесты ([auth_test.go](file:///c:/DeskRemote/auth_test.go))**:
+  - Добавлены `TestGlobalExternalPINBackoff` и `TestDPAPIConfigSecretEncryptionAndACL`.
+
 ## [2.21.1] - 2026-12-09
 
 ### Fixed & Enhanced (Wave 1d — Живучий реконнект ICE Restart, `reset_pc` и WS Backoff)

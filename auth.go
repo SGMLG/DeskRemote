@@ -12,8 +12,13 @@ import (
 	"time"
 )
 
-const sessionLifetime = 12 * time.Hour
-const maxLiveSessions = 128
+const (
+	sessionLifetime           = 12 * time.Hour
+	maxLiveSessions           = 128
+	globalExtBackoffThreshold = 3
+	globalExtFailDecay        = 15 * time.Minute
+	globalExtMaxBackoff       = 30 * time.Second
+)
 
 func validPIN(pin string) bool {
 	if len(pin) < 6 || len(pin) > 16 {
@@ -33,10 +38,42 @@ var sessionTokens = struct {
 }{expires: make(map[string]time.Time)}
 
 type PinRateLimiter struct {
-	mu           sync.Mutex
-	attempts     map[string]int
-	attemptTimes map[string]time.Time
-	lockouts     map[string]time.Time
+	mu                   sync.Mutex
+	attempts             map[string]int
+	attemptTimes         map[string]time.Time
+	lockouts             map[string]time.Time
+	globalExtFails       int
+	globalExtLastFail    time.Time
+	globalExtNextAllowed time.Time
+	nowFunc              func() time.Time
+}
+
+func (limiter *PinRateLimiter) now() time.Time {
+	if limiter.nowFunc != nil {
+		return limiter.nowFunc()
+	}
+	return time.Now()
+}
+
+// calcGlobalPINBackoff returns progressive cooldown duration (1s -> 2s -> 4s -> 8s -> 16s -> cap 30s)
+// for failed external PIN attempts across all non-LAN IP addresses without imposing permanent lockout.
+func calcGlobalPINBackoff(fails int) time.Duration {
+	if fails < globalExtBackoffThreshold {
+		return 0
+	}
+	shift := fails - globalExtBackoffThreshold
+	if shift > 5 {
+		shift = 5
+	}
+	d := time.Duration(1<<shift) * time.Second
+	if d > globalExtMaxBackoff {
+		return globalExtMaxBackoff
+	}
+	return d
+}
+
+func isExternalAuthIP(ip string) bool {
+	return !isPrivateOrLocalAddressStr(ip)
 }
 
 var rateLimiter = &PinRateLimiter{
@@ -69,6 +106,11 @@ func init() {
 						delete(rateLimiter.attemptTimes, ip)
 					}
 				}
+			}
+			if rateLimiter.globalExtFails > 0 && now.Sub(rateLimiter.globalExtLastFail) > globalExtFailDecay {
+				rateLimiter.globalExtFails = 0
+				rateLimiter.globalExtLastFail = time.Time{}
+				rateLimiter.globalExtNextAllowed = time.Time{}
 			}
 			rateLimiter.mu.Unlock()
 		}
@@ -106,19 +148,43 @@ func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expe
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
 
+	if limiter.attempts == nil {
+		limiter.attempts = make(map[string]int)
+	}
 	if limiter.attemptTimes == nil {
 		limiter.attemptTimes = make(map[string]time.Time)
 	}
+	if limiter.lockouts == nil {
+		limiter.lockouts = make(map[string]time.Time)
+	}
 
-	now := time.Now()
+	now := limiter.now()
+	external := isExternalAuthIP(ip)
 	if lockUntil, locked := limiter.lockouts[ip]; locked {
 		if now.Before(lockUntil) {
-			remaining := int(time.Until(lockUntil).Seconds())
+			remaining := int(lockUntil.Sub(now).Seconds())
+			if remaining < 1 {
+				remaining = 1
+			}
 			return false, fmt.Sprintf("Слишком много неверных попыток. IP заблокирован на %d сек.", remaining)
 		}
 		delete(limiter.lockouts, ip)
 		delete(limiter.attempts, ip)
 		delete(limiter.attemptTimes, ip)
+	}
+
+	// Global progressive backoff across all external (non-LAN / non-loopback) IPs to slow distributed
+	// brute-force attacks over public tunnels without permanently locking out or impacting local/LAN access.
+	if external {
+		if limiter.globalExtFails > 0 && now.Sub(limiter.globalExtLastFail) > globalExtFailDecay {
+			limiter.globalExtFails = 0
+			limiter.globalExtLastFail = time.Time{}
+			limiter.globalExtNextAllowed = time.Time{}
+		}
+		if now.Before(limiter.globalExtNextAllowed) {
+			remaining := int(limiter.globalExtNextAllowed.Sub(now).Seconds()) + 1
+			return false, fmt.Sprintf("Слишком много неверных попыток с внешних адресов. Подождите %d сек.", remaining)
+		}
 	}
 
 	if t, exists := limiter.attemptTimes[ip]; exists {
@@ -133,6 +199,13 @@ func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expe
 		limiter.attempts[ip]++
 		limiter.attemptTimes[ip] = now
 		count := limiter.attempts[ip]
+		if external {
+			limiter.globalExtFails++
+			limiter.globalExtLastFail = now
+			if wait := calcGlobalPINBackoff(limiter.globalExtFails); wait > 0 {
+				limiter.globalExtNextAllowed = now.Add(wait)
+			}
+		}
 		if count >= 5 {
 			limiter.lockouts[ip] = now.Add(5 * time.Minute)
 			logToFile(fmt.Sprintf("[Security] IP %s заблокирован на 5 минут после %d неудачных попыток ввода PIN", ip, count))
@@ -144,16 +217,24 @@ func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expe
 
 	delete(limiter.attempts, ip)
 	delete(limiter.attemptTimes, ip)
+	if external {
+		limiter.globalExtFails = 0
+		limiter.globalExtLastFail = time.Time{}
+		limiter.globalExtNextAllowed = time.Time{}
+	}
 	return true, ""
 }
 
-// ResetAll clears all recorded failed attempts and active IP lockouts.
+// ResetAll clears all recorded failed attempts, active IP lockouts, and global external backoff state.
 func (limiter *PinRateLimiter) ResetAll() {
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
 	limiter.attempts = make(map[string]int)
 	limiter.attemptTimes = make(map[string]time.Time)
 	limiter.lockouts = make(map[string]time.Time)
+	limiter.globalExtFails = 0
+	limiter.globalExtLastFail = time.Time{}
+	limiter.globalExtNextAllowed = time.Time{}
 }
 
 func issueSessionToken() (string, error) {

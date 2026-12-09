@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -353,13 +354,7 @@ func TestRESTAPIRateLimiting(t *testing.T) {
 	// Test HIGH-01: verify 5 incorrect attempts triggers lockout on REST API
 	testIP := "192.0.2.99"
 	defer func() {
-		rateLimiter.mu.Lock()
-		delete(rateLimiter.attempts, testIP)
-		delete(rateLimiter.lockouts, testIP)
-		if rateLimiter.attemptTimes != nil {
-			delete(rateLimiter.attemptTimes, testIP)
-		}
-		rateLimiter.mu.Unlock()
+		rateLimiter.ResetAll()
 	}()
 
 	for i := 1; i <= 5; i++ {
@@ -493,5 +488,106 @@ func TestPINAuthAndRateLimiterFixes(t *testing.T) {
 	var sigMsg SignalMessage
 	if err := json.Unmarshal(resp, &sigMsg); err != nil || sigMsg.Type != "session_expired" {
 		t.Fatalf("Expected session_expired message type, got: %s", string(resp))
+	}
+}
+
+func TestGlobalExternalPINBackoff(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	limiter := &PinRateLimiter{
+		nowFunc: func() time.Time { return now },
+	}
+
+	// 3 failed attempts from 3 DIFFERENT external IPs trigger global 1s backoff
+	for i, ip := range []string{"198.51.100.1:1000", "198.51.100.2:1000", "198.51.100.3:1000"} {
+		req := httptest.NewRequest("GET", "/ws", nil)
+		req.RemoteAddr = ip
+		if ok, _ := limiter.CheckAndVerify(req, "000000", "654321"); ok {
+			t.Fatalf("attempt %d should fail", i+1)
+		}
+	}
+
+	// 4th external IP is throttled immediately even with the correct PIN (no permanent lockout)
+	extReq := httptest.NewRequest("GET", "/ws", nil)
+	extReq.RemoteAddr = "203.0.113.9:2000"
+	if ok, msg := limiter.CheckAndVerify(extReq, "654321", "654321"); ok || !strings.Contains(msg, "Подождите") {
+		t.Fatalf("expected global external backoff rejection, got ok=%v msg=%q", ok, msg)
+	}
+
+	// Localhost and private LAN clients are completely exempt from global external backoff
+	for _, localIP := range []string{"127.0.0.1:3000", "192.168.1.42:3000", "10.0.0.5:3000"} {
+		lanReq := httptest.NewRequest("GET", "/ws", nil)
+		lanReq.RemoteAddr = localIP
+		if ok, msg := limiter.CheckAndVerify(lanReq, "654321", "654321"); !ok {
+			t.Fatalf("expected %s to bypass global external backoff, got %q", localIP, msg)
+		}
+	}
+
+	// Advancing clock past 1s backoff allows external login and resets global failure counter
+	now = now.Add(1500 * time.Millisecond)
+	if ok, msg := limiter.CheckAndVerify(extReq, "654321", "654321"); !ok {
+		t.Fatalf("expected external login to succeed after backoff window, got %q", msg)
+	}
+	if limiter.globalExtFails != 0 {
+		t.Fatalf("expected globalExtFails reset to 0, got %d", limiter.globalExtFails)
+	}
+}
+
+func TestDPAPIConfigSecretEncryptionAndACL(t *testing.T) {
+	orig := Config{
+		PIN:              "654321",
+		TunnelToken:      "cf-secret-token-xyz",
+		TelegramBotToken: "123456:ABC-DEF-secret",
+		TURNPassword:     "turn-pass-secret",
+	}
+
+	enc, err := encryptConfigSecrets(orig)
+	if err != nil {
+		t.Fatalf("encryptConfigSecrets failed: %v", err)
+	}
+	for name, val := range map[string]string{
+		"tunnel_token":       enc.TunnelToken,
+		"telegram_bot_token": enc.TelegramBotToken,
+		"turn_password":      enc.TURNPassword,
+	} {
+		if !strings.HasPrefix(val, dpapiSecretPrefix) {
+			t.Fatalf("expected %s to have %q prefix, got %q", name, dpapiSecretPrefix, val)
+		}
+		if strings.Contains(val, "secret") {
+			t.Fatalf("expected %s ciphertext not to contain plaintext secret", name)
+		}
+	}
+
+	// Round-trip decrypt reports needsMigration=false when already encrypted
+	dec, needsMigration := decryptConfigSecrets(enc)
+	if needsMigration {
+		t.Fatal("expected needsMigration=false for DPAPI-encrypted config")
+	}
+	if dec.TunnelToken != orig.TunnelToken || dec.TelegramBotToken != orig.TelegramBotToken || dec.TURNPassword != orig.TURNPassword {
+		t.Fatalf("decrypted config mismatch: %+v", dec)
+	}
+
+	// Plaintext legacy config decrypts cleanly with needsMigration=true
+	plainDec, plainMigrate := decryptConfigSecrets(orig)
+	if !plainMigrate || plainDec.TunnelToken != orig.TunnelToken {
+		t.Fatalf("expected transparent plaintext migration, got migrate=%v cfg=%+v", plainMigrate, plainDec)
+	}
+
+	// Corrupted DPAPI blob fails closed (returns empty string, not raw ciphertext)
+	corrupt := Config{TunnelToken: dpapiSecretPrefix + "not-valid-base64!!!"}
+	corruptDec, _ := decryptConfigSecrets(corrupt)
+	if corruptDec.TunnelToken != "" {
+		t.Fatalf("expected empty secret for invalid DPAPI blob, got %q", corruptDec.TunnelToken)
+	}
+
+	// NTFS ACL restriction succeeds on a temp file and remains readable by current process
+	tmpFile := filepath.Join(t.TempDir(), "secret.dat")
+	if err := os.WriteFile(tmpFile, []byte("ok"), 0600); err != nil {
+		t.Fatalf("write temp file failed: %v", err)
+	}
+	if err := restrictFileACLToPrivileged(tmpFile); err != nil {
+		t.Fatalf("restrictFileACLToPrivileged failed: %v", err)
+	}
+	if got, err := os.ReadFile(tmpFile); err != nil || string(got) != "ok" {
+		t.Fatalf("owner could not read ACL-restricted file: data=%q err=%v", string(got), err)
 	}
 }

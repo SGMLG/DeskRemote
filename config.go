@@ -102,6 +102,10 @@ func loadConfig() Config {
 		logToFile(fmt.Sprintf("[Config] Предупреждение: ошибка парсинга config.json (%v), используются значения по умолчанию", err))
 	}
 
+	var migratedSecrets bool
+	cfg, migratedSecrets = decryptConfigSecrets(cfg)
+
+	pinRegenerated := false
 	if !validPIN(cfg.PIN) {
 		pin, pinErr := generateInitialPIN()
 		if pinErr != nil {
@@ -110,18 +114,67 @@ func loadConfig() Config {
 			cfg.PIN = pin
 		}
 		cfg.PINChangeRequired = false
-		saveConfig(cfg)
+		pinRegenerated = true
 	}
 	if cfg.QualityPreset == "" {
 		cfg.QualityPreset = "auto"
+	}
+	if pinRegenerated || migratedSecrets {
+		if migratedSecrets {
+			logToFile("[Config] Чувствительные токены в config.json автоматически зашифрованы через Windows DPAPI.")
+		}
+		_ = saveConfig(cfg)
 	}
 
 	return cfg
 }
 
+func encryptConfigSecrets(cfg Config) (Config, error) {
+	out := cfg
+	var err error
+	if out.TunnelToken, err = protectSecretString(cfg.TunnelToken); err != nil {
+		return cfg, fmt.Errorf("tunnel_token: %w", err)
+	}
+	if out.TelegramBotToken, err = protectSecretString(cfg.TelegramBotToken); err != nil {
+		return cfg, fmt.Errorf("telegram_bot_token: %w", err)
+	}
+	if out.TURNPassword, err = protectSecretString(cfg.TURNPassword); err != nil {
+		return cfg, fmt.Errorf("turn_password: %w", err)
+	}
+	return out, nil
+}
+
+func decryptConfigSecrets(cfg Config) (Config, bool) {
+	out := cfg
+	needsMigration := false
+	decryptField := func(name, val string) string {
+		if val == "" {
+			return ""
+		}
+		plain, wasEnc, err := unprotectSecretString(val)
+		if err != nil {
+			logToFile(fmt.Sprintf("[Config] Не удалось расшифровать %s через DPAPI (файл перенесён с другого ПК?): %v", name, err))
+			return ""
+		}
+		if !wasEnc {
+			needsMigration = true
+		}
+		return plain
+	}
+	out.TunnelToken = decryptField("tunnel_token", cfg.TunnelToken)
+	out.TelegramBotToken = decryptField("telegram_bot_token", cfg.TelegramBotToken)
+	out.TURNPassword = decryptField("turn_password", cfg.TURNPassword)
+	return out, needsMigration
+}
+
 func saveConfig(cfg Config) error {
 	path := getConfigPath()
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	diskCfg, encErr := encryptConfigSecrets(cfg)
+	if encErr != nil {
+		logToFile(fmt.Sprintf("[Config] Ошибка шифрования секретов через DPAPI: %v", encErr))
+		return encErr
+	}
+	data, err := json.MarshalIndent(diskCfg, "", "  ")
 	if err != nil {
 		logToFile(fmt.Sprintf("[Config] Ошибка маршалинга конфигурации: %v", err))
 		return err
@@ -151,8 +204,14 @@ func saveConfig(cfg Config) error {
 		}
 		_ = os.Remove(tmpPath)
 		_ = os.Remove(bakPath)
+		if aclErr := restrictFileACLToPrivileged(path); aclErr != nil {
+			logToFile(fmt.Sprintf("[Config] Предупреждение: не удалось ограничить ACL для config.json: %v", aclErr))
+		}
 		return nil
 	}
 	_ = os.Remove(bakPath)
+	if aclErr := restrictFileACLToPrivileged(path); aclErr != nil {
+		logToFile(fmt.Sprintf("[Config] Предупреждение: не удалось ограничить ACL для config.json: %v", aclErr))
+	}
 	return nil
 }
