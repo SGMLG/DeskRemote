@@ -73,6 +73,9 @@ type SignalMessage struct {
 	Codec             string                   `json:"codec,omitempty"`
 	ICEServers        []ICEServerInfo          `json:"ice_servers,omitempty"`
 	NATInfo           *HostNATInfo             `json:"nat_info,omitempty"`
+	Monitors          []MonitorInfo            `json:"monitors,omitempty"`
+	ActiveMonitor     *int                     `json:"active_monitor,omitempty"`
+	Monitor           *int                     `json:"monitor,omitempty"`
 	Message           string                   `json:"message,omitempty"`
 	Error             string                   `json:"error,omitempty"`
 }

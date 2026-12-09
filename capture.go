@@ -130,6 +130,9 @@ type ScreenBroadcaster struct {
 	nextListenerID         int
 	appliedListeners       map[int]func(res string, fps int)
 	nextAppliedID          int
+	monitorIndex           int
+	monitorListeners       map[int]func(monitors []MonitorInfo, activeIdx int)
+	nextMonitorID          int
 	zeroCopyDisabled       bool
 	gpuScaleDisabled       bool
 	forceDXGI              bool
@@ -439,6 +442,121 @@ func (b *ScreenBroadcaster) IsDupFrames() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.dupFrames
+}
+
+func aspectRatioDiffers(w1, h1, w2, h2 int) bool {
+	if w1 <= 0 || h1 <= 0 || w2 <= 0 || h2 <= 0 {
+		return false
+	}
+	r1 := float64(w1) / float64(h1)
+	r2 := float64(w2) / float64(h2)
+	return math.Abs(r1-r2)/math.Max(r1, r2) > 0.05
+}
+
+// GetMonitorIndex returns the currently selected 0-based monitor index.
+func (b *ScreenBroadcaster) GetMonitorIndex() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.monitorIndex
+}
+
+func (b *ScreenBroadcaster) setMonitorIndexQuiet(mon MonitorInfo) {
+	b.mu.Lock()
+	b.monitorIndex = mon.Index
+	b.mu.Unlock()
+	if b == broadcaster {
+		setActiveMonitorState(mon)
+	}
+}
+
+// SetMonitorIndex validates idx against the active display inventory and switches capture + pointer mapping to it.
+func (b *ScreenBroadcaster) SetMonitorIndex(idx int) (MonitorInfo, []MonitorInfo, error) {
+	if idx < 0 {
+		return MonitorInfo{}, nil, fmt.Errorf("некорректный индекс монитора: %d", idx)
+	}
+	list := RefreshMonitors()
+	var selected *MonitorInfo
+	for i := range list {
+		if list[i].Index == idx {
+			selected = &list[i]
+			break
+		}
+	}
+	if selected == nil {
+		return MonitorInfo{}, list, fmt.Errorf("монитор #%d не найден (доступно: %d)", idx+1, len(list))
+	}
+	mon := *selected
+
+	b.mu.Lock()
+	changed := b.monitorIndex != mon.Index
+	b.monitorIndex = mon.Index
+	if b == broadcaster {
+		setActiveMonitorState(mon)
+	}
+	if !changed {
+		b.mu.Unlock()
+		return mon, list, nil
+	}
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendMonitor(mon.Index)
+		}
+		logToFile(fmt.Sprintf("[Capture] Передача выбранного монитора в Worker IPC: %s (index=%d)", mon.Label, mon.Index))
+		b.notifyMonitors(list, mon.Index)
+		return mon, list, nil
+	}
+	b.vps = nil
+	b.sps = nil
+	b.pps = nil
+	b.lastIDR = nil
+	b.framesSinceIDR = 0
+	b.dynamicBitrateKbps = 0
+	if b.config.Width > 0 && b.config.Height > 0 && aspectRatioDiffers(b.config.Width, b.config.Height, mon.Width, mon.Height) {
+		b.config.Width = 0
+		b.config.Height = 0
+	}
+	if b.running || b.cmd != nil {
+		b.scheduleRestartLocked()
+	}
+	b.mu.Unlock()
+
+	logToFile(fmt.Sprintf("[Capture] Переключение активного монитора: %s (index=%d, ddagrab=%d, backend=%s)", mon.Label, mon.Index, mon.DDAGrabIndex, mon.CaptureBackend))
+	b.notifyMonitors(list, mon.Index)
+	return mon, list, nil
+}
+
+// AddMonitorListener registers a callback fired whenever the active monitor or display inventory updates.
+func (b *ScreenBroadcaster) AddMonitorListener(cb func(monitors []MonitorInfo, activeIdx int)) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.monitorListeners == nil {
+		b.monitorListeners = make(map[int]func(monitors []MonitorInfo, activeIdx int))
+	}
+	b.nextMonitorID++
+	id := b.nextMonitorID
+	b.monitorListeners[id] = cb
+	return id
+}
+
+// RemoveMonitorListener unregisters a previously registered monitor listener.
+func (b *ScreenBroadcaster) RemoveMonitorListener(id int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.monitorListeners, id)
+}
+
+func (b *ScreenBroadcaster) notifyMonitors(list []MonitorInfo, activeIdx int) {
+	b.mu.Lock()
+	listeners := make([]func([]MonitorInfo, int), 0, len(b.monitorListeners))
+	for _, cb := range b.monitorListeners {
+		listeners = append(listeners, cb)
+	}
+	b.mu.Unlock()
+	snapshot := cloneMonitors(list)
+	for _, cb := range listeners {
+		cb(snapshot, activeIdx)
+	}
 }
 
 // dynamicBitrateFloorLocked returns the codec- and resolution-aware minimum bitrate
@@ -1456,17 +1574,32 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	drawMouse := b.drawMouse
 	dupFrames := b.dupFrames
 	isGDI := b.isGdiActive
-	if isGDI {
+	requestedMonIdx := b.monitorIndex
+	b.mu.Unlock()
+
+	activeMon, monList, monFellBack := ResolveActiveMonitor(requestedMonIdx, true)
+	if monFellBack {
+		logToFile(fmt.Sprintf("[Capture] Монитор #%d отключён — откат на %s", requestedMonIdx+1, activeMon.Label))
+		b.setMonitorIndexQuiet(activeMon)
+		b.notifyMonitors(monList, activeMon.Index)
+	} else if b == broadcaster {
+		setActiveMonitorState(activeMon)
+	}
+
+	useGDIForSession := isGDI || activeMon.DDAGrabIndex < 0
+	if useGDIForSession {
 		dupFrames = true // GDI gdigrab has no duplicate-frame skipping; keep constant frame duplication
 	}
-	b.mu.Unlock()
 
 	targetFPS := cfg.FPS
 	if targetFPS <= 0 {
 		targetFPS = 60
 	}
 
-	pw, ph := getPrimaryScreenBounds()
+	pw, ph := activeMon.Width, activeMon.Height
+	if pw <= 0 || ph <= 0 {
+		pw, ph = getPrimaryScreenBounds()
+	}
 	effectiveW := cfg.Width
 	effectiveH := cfg.Height
 	if effectiveW <= 0 {
@@ -1519,17 +1652,17 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 
 	isHW := encoderConfig.Encoder == "h264_amf" || encoderConfig.Encoder == "h264_nvenc" || encoderConfig.Encoder == "h264_qsv" ||
 		encoderConfig.Encoder == "hevc_amf" || encoderConfig.Encoder == "hevc_nvenc" || encoderConfig.Encoder == "hevc_qsv"
-	useZeroCopy := isHW && !zeroCopyDisabled
-	useGPUScale := needsScale && !gpuScaleDisabled
+	useZeroCopy := !useGDIForSession && isHW && !zeroCopyDisabled
+	useGPUScale := !useGDIForSession && needsScale && !gpuScaleDisabled
 
 	// DXGI Desktop Duplication: Zero-Copy in VRAM when supported, with auto-fallback to hwdownload
-	filterComplex := BuildCaptureFilterEx(encoderConfig.Encoder, cfg.Width, cfg.Height, pw, ph, targetFPS, useZeroCopy, useGPUScale, drawMouse, dupFrames)
+	filterComplex := BuildCaptureFilterForMonitor(encoderConfig.Encoder, cfg.Width, cfg.Height, pw, ph, targetFPS, useZeroCopy, useGPUScale, drawMouse, dupFrames, activeMon.DDAGrabIndex)
 	isZeroCopyVRAM := useZeroCopy && !strings.Contains(filterComplex, "hwdownload")
 	modeDesc := "Zero-Copy VRAM"
 	if !isZeroCopyVRAM {
 		modeDesc = "hwdownload (RAM fallback)"
 	}
-	if isGDI {
+	if useGDIForSession {
 		modeDesc = "GDI RAM (fallback)"
 	}
 
@@ -1538,34 +1671,17 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		mouseModeStr = "серверный (draw_mouse=1)"
 	}
 
-	captureMethod := "DXGI ddagrab"
-	if isGDI {
-		captureMethod = "GDI gdigrab"
+	captureMethod := fmt.Sprintf("DXGI ddagrab[%d]", activeMon.DDAGrabIndex)
+	if useGDIForSession {
+		captureMethod = fmt.Sprintf("GDI gdigrab[%d:%d,%d]", activeMon.Index, activeMon.Left, activeMon.Top)
 	}
 
-	logToFile(fmt.Sprintf("[Capture] Запуск захвата экрана (%d FPS, %s, %s, кодек: %s, пресет: %s, курсор: %s, %dx%d, битрейт: %dk, энкодер: %s, %s)...",
-		targetFPS, captureMethod, modeDesc, activeCodec, currentPreset, mouseModeStr, effectiveW, effectiveH, bCfg.BitrateKbps, encoderConfig.Name, ffmpegPath))
+	logToFile(fmt.Sprintf("[Capture] Запуск захвата экрана (%d FPS, %s, %s, монитор: %s, кодек: %s, пресет: %s, курсор: %s, %dx%d, битрейт: %dk, энкодер: %s, %s)...",
+		targetFPS, captureMethod, modeDesc, activeMon.Label, activeCodec, currentPreset, mouseModeStr, effectiveW, effectiveH, bCfg.BitrateKbps, encoderConfig.Name, ffmpegPath))
 
 	var cmdArgs []string
-	if isGDI {
-		mouseVal := 0
-		if drawMouse {
-			mouseVal = 1
-		}
-		cmdArgs = []string{
-			"-hide_banner",
-			"-loglevel", "warning",
-			"-progress", "pipe:2",
-			"-fflags", "nobuffer",
-			"-flags", "low_delay",
-			"-max_delay", "0",
-			"-thread_queue_size", "2",
-			"-probesize", "4096",
-			"-f", "gdigrab",
-			"-framerate", strconv.Itoa(targetFPS),
-			"-draw_mouse", fmt.Sprintf("%d", mouseVal),
-			"-i", "desktop",
-		}
+	if useGDIForSession {
+		cmdArgs = buildGDICaptureInputArgs(activeMon, targetFPS, drawMouse)
 		if needsScale {
 			cmdArgs = append(cmdArgs, "-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", effectiveW, effectiveH))
 		}
@@ -1697,7 +1813,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 			b.zeroCopyDisabled = true
 			return true
 		}
-		if !b.isGdiActive && !b.forceDXGI {
+		if !useGDIForSession && !b.isGdiActive && !b.forceDXGI {
 			logToFile(fmt.Sprintf("[Capture] DXGI захват недоступен (%s). Авто-fallback на GDI захват (gdigrab)...", reason))
 			b.isGdiActive = true
 			return true

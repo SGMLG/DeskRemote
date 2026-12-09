@@ -539,6 +539,24 @@ func (sm *SessionManager) SendCodec(codec string) error {
 	return sm.safeWrite(ipcMsgCodec, []byte(codec))
 }
 
+// SendMonitor transmits the active 0-based monitor index to the interactive desktop worker.
+func (sm *SessionManager) SendMonitor(index int) error {
+	if sm == nil || index < 0 {
+		return nil
+	}
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[0:4], uint32(int32(index)))
+	return sm.safeWrite(ipcMsgSelectMonitor, buf[:])
+}
+
+// RequestMonitors asks the interactive desktop worker to push a refreshed display list.
+func (sm *SessionManager) RequestMonitors() error {
+	if sm == nil {
+		return nil
+	}
+	return sm.safeWrite(ipcMsgGetMonitors, nil)
+}
+
 // OnSessionEvent is invoked by the service Execute handler on Windows session change events.
 func (sm *SessionManager) OnSessionEvent(eventType uint32, _ uintptr) {
 	if sm == nil {
@@ -601,6 +619,7 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 		_ = sm.SendQuality(cfg.Width, cfg.Height, cfg.FPS)
 		_ = sm.SendCursor(broadcaster.IsDrawMouse())
 		_ = sm.SendDupFrames(broadcaster.IsDupFrames())
+		_ = sm.SendMonitor(broadcaster.GetMonitorIndex())
 		preset := broadcaster.GetQualityPreset()
 		if preset != "" {
 			_ = sm.SendPreset(preset)
@@ -645,6 +664,17 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 			if err := json.Unmarshal(payload, &metrics); err == nil {
 				broadcaster.SetExternalTelemetry(metrics)
 			}
+		case ipcMsgMonitors:
+			var list []MonitorInfo
+			if err := json.Unmarshal(payload, &list); err == nil && len(list) > 0 {
+				SetExternalMonitors(list)
+				mon, _, fellBack := resolveMonitorInList(list, broadcaster.GetMonitorIndex())
+				if fellBack {
+					broadcaster.setMonitorIndexQuiet(mon)
+					_ = sm.SendMonitor(mon.Index)
+				}
+				broadcaster.notifyMonitors(list, mon.Index)
+			}
 		case ipcMsgPing:
 			_ = sm.safeWrite(ipcMsgPong, nil)
 		case ipcMsgPong:
@@ -661,6 +691,7 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 	}
 	sm.mu.Unlock()
 	if clearedActive {
+		ClearExternalMonitors()
 		broadcaster.SetExternalTelemetry(VideoStreamTelemetry{Active: false})
 	}
 }

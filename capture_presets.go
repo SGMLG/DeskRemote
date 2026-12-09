@@ -322,6 +322,12 @@ func BuildCaptureFilterWithMouse(encoder string, targetW, targetH, screenW, scre
 // BuildCaptureFilterEx builds the FFmpeg filter complex string with configurable draw_mouse and dup_frames.
 // Setting dup_frames=false prevents redundant re-encoding of static frames and reduces unnecessary bus traffic.
 func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fps int, zeroCopy bool, gpuScale bool, drawMouse bool, dupFrames bool) string {
+	return BuildCaptureFilterForMonitor(encoder, targetW, targetH, screenW, screenH, fps, zeroCopy, gpuScale, drawMouse, dupFrames, 0)
+}
+
+// BuildCaptureFilterForMonitor builds the FFmpeg filter complex string targeting the given DXGI ddagrab output index.
+// For outputIdx <= 0 the output_idx option is omitted so the single-monitor filter stays byte-identical to default behavior.
+func BuildCaptureFilterForMonitor(encoder string, targetW, targetH, screenW, screenH, fps int, zeroCopy bool, gpuScale bool, drawMouse bool, dupFrames bool, outputIdx int) string {
 	mouseVal := 0
 	if drawMouse {
 		mouseVal = 1
@@ -330,7 +336,11 @@ func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fp
 	if !dupFrames {
 		dupStr = "false"
 	}
-	base := fmt.Sprintf("ddagrab=framerate=%d:draw_mouse=%d:dup_frames=%s", fps, mouseVal, dupStr)
+	outputOpt := ""
+	if outputIdx > 0 {
+		outputOpt = fmt.Sprintf("output_idx=%d:", outputIdx)
+	}
+	base := fmt.Sprintf("ddagrab=%sframerate=%d:draw_mouse=%d:dup_frames=%s", outputOpt, fps, mouseVal, dupStr)
 	needsScale := targetW > 0 && targetH > 0 && (targetW != screenW || targetH != screenH)
 
 	if !zeroCopy {

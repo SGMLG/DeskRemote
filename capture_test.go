@@ -2131,12 +2131,37 @@ func TestFFmpegPipelineContract(t *testing.T) {
 		adaptiveFPS: true,
 		dupFrames:   false,
 	}
+	origOverride := monitorEnumOverride
+	monitorStateMu.Lock()
+	monitorEnumOverride = func() []MonitorInfo {
+		return []MonitorInfo{
+			{Index: 0, DDAGrabIndex: 0, DeviceName: `\\.\DISPLAY1`, Width: 1920, Height: 1080, Primary: true, CaptureBackend: "dxgi"},
+			{Index: 1, DDAGrabIndex: 1, DeviceName: `\\.\DISPLAY2`, Left: 1920, Width: 1920, Height: 1080, CaptureBackend: "dxgi"},
+		}
+	}
+	monitorStateMu.Unlock()
+	defer func() {
+		monitorStateMu.Lock()
+		monitorEnumOverride = origOverride
+		cachedMonitors = nil
+		monitorStateMu.Unlock()
+	}()
+
 	var p VideoPipeline = NewFFmpegPipeline(b)
 	if err := p.SetMonitor(0); err != nil {
 		t.Fatalf("expected primary monitor 0 to be accepted, got %v", err)
 	}
-	if err := p.SetMonitor(1); err == nil {
-		t.Fatal("expected non-zero monitor index to return an error on FFmpegPipeline")
+	if err := p.SetMonitor(1); err != nil {
+		t.Fatalf("expected attached secondary monitor 1 to be accepted on FFmpegPipeline, got %v", err)
+	}
+	if b.GetMonitorIndex() != 1 {
+		t.Fatalf("expected broadcaster monitorIndex=1, got %d", b.GetMonitorIndex())
+	}
+	if err := p.SetMonitor(-1); err == nil {
+		t.Fatal("expected negative monitor index to return an error on FFmpegPipeline")
+	}
+	if err := p.SetMonitor(9); err == nil {
+		t.Fatal("expected out-of-range monitor index to return an error on FFmpegPipeline")
 	}
 	_ = p.SetDrawMouse(true)
 	if !b.IsDrawMouse() {

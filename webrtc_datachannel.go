@@ -124,6 +124,41 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 			onJitterMode(inputMsg.Mode)
 		}
 		return
+	case "get_monitors":
+		if useWorker {
+			_ = globalSessionMgr.RequestMonitors()
+		}
+		list := RefreshMonitors()
+		mon, _, fellBack := resolveMonitorInList(list, broadcaster.GetMonitorIndex())
+		if fellBack {
+			broadcaster.setMonitorIndexQuiet(mon)
+		}
+		payload, _ := json.Marshal(map[string]interface{}{
+			"t":              "monitors",
+			"monitors":       list,
+			"active_monitor": mon.Index,
+		})
+		_ = dc.SendText(string(payload))
+		return
+	case "select_monitor":
+		if inputMsg.Monitor != nil {
+			mon, list, err := broadcaster.SetMonitorIndex(*inputMsg.Monitor)
+			if err != nil {
+				payload, _ := json.Marshal(map[string]interface{}{
+					"t":     "monitor_error",
+					"error": err.Error(),
+				})
+				_ = dc.SendText(string(payload))
+				return
+			}
+			payload, _ := json.Marshal(map[string]interface{}{
+				"t":              "monitors",
+				"monitors":       list,
+				"active_monitor": mon.Index,
+			})
+			_ = dc.SendText(string(payload))
+		}
+		return
 	}
 
 	broadcaster.RecordUserActivity()

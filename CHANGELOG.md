@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.26.0] - 2026-12-09
+
+### Added (Phase 4a — Выбор монитора на лету, TASK-130)
+- **Гибридное перечисление дисплеев ([monitors_windows.go](file:///c:/DeskRemote/monitors_windows.go))**:
+  - Реализовано сопоставление выходов первичного DXGI-адаптера (`CreateDXGIFactory1` → `EnumAdapters1(0)` → `EnumOutputs(i)` → `GetDesc`, переиспользуя `comCall` из `wasapi_windows.go`) с Win32 `EnumDisplayMonitors` / `GetMonitorInfoW` по `DeviceName`, чтобы `ddagrab=output_idx=N` точно совпадал с порядком FFmpeg.
+  - Дисплеи на вторичном GPU (отсутствующие на адаптере 0) автоматически маркируются `ddagrab_index = -1` (`capture_backend = "gdi"`) и захватываются областью через `gdigrab -offset_x -offset_y -video_size -i desktop`. Добавлен 2-секундный TTL-кэш, форс-обновление `RefreshMonitors()` и безопасный откат на основной экран при hot-unplug.
+- **Захват и маппинг указателя ([capture_presets.go](file:///c:/DeskRemote/capture_presets.go), [capture.go](file:///c:/DeskRemote/capture.go), [capture_pipeline.go](file:///c:/DeskRemote/capture_pipeline.go), [input_windows.go](file:///c:/DeskRemote/input_windows.go))**:
+  - Добавлен `BuildCaptureFilterForMonitor` (для `outputIdx <= 0` строка `ddagrab` остаётся байт-в-байт идентичной); `FFmpegPipeline.SetMonitor` подключён к `ScreenBroadcaster.SetMonitorIndex`. При смене монитора с другим соотношением сторон явный масштаб сбрасывается к нативному (`0×0`), сбрасываются `vps`/`sps`/`pps`/`lastIDR` и `dynamicBitrateKbps`.
+  - В `refreshScreenBounds()` исправлено знаковое расширение 32-битных возвратов `GetSystemMetrics` (`int(int32(vx))`, `int(int32(vy))`, `int(int32(vw))`, `int(int32(vh))`), устраняющее переполнение координат для мониторов слева/выше основного.
+  - Добавлены `mapCoordsToMonitor` и `mapCoordsToActiveMonitor` с clamping строго в границы выбранного дисплея и виртуального рабочего стола (`mapCoordsToPrimaryScreen` сохранён для обратной совместимости).
+- **Worker IPC и сигналинг ([worker_windows.go](file:///c:/DeskRemote/worker_windows.go), [service_windows.go](file:///c:/DeskRemote/service_windows.go), [main.go](file:///c:/DeskRemote/main.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [webrtc_datachannel.go](file:///c:/DeskRemote/webrtc_datachannel.go))**:
+  - Введены IPC-опкоды `ipcMsgMonitors` (`0x13`), `ipcMsgSelectMonitor` (`0x2B`) и `ipcMsgGetMonitors` (`0x2C`) с отправкой списка дисплеев из сессии пользователя и ресинхронизацией активного индекса при переподключении Worker.
+  - Актуальные `monitors` и `active_monitor` передаются в `auth_ok`, а команды `get_monitors` и `select_monitor` (плюс push при изменении/hot-unplug) работают по `control` DataChannel и WebSocket.
+- **Веб-интерфейс и тесты ([index.html](file:///c:/DeskRemote/index.html), [webapp.js](file:///c:/DeskRemote/webapp.js), [webapp.css](file:///c:/DeskRemote/webapp.css), [monitors_test.go](file:///c:/DeskRemote/monitors_test.go), [capture_test.go](file:///c:/DeskRemote/capture_test.go))**:
+  - Добавлен подраздел «Монитор» (`#settingsMonitorView`, `role="radiogroup"`) в карточке настроек с бейджами `Основной`/`GDI` и кнопкой обновления, а также контекстная кнопка `#pillMonitor` в нижнем доке (видна только при `monitors.length > 1`). При смене экрана вызывается `resetWorkerDecoder()`.
+  - Добавлены unit-тесты в `monitors_test.go` и обновлён `TestFFmpegPipelineContract`.
+
 ## [2.25.2] - 2026-12-09
 
 ### Refactored (Phase 3c — Декомпозиция `capture.go` и `webrtc_session.go`, интерфейс `VideoPipeline`, TASK-116)

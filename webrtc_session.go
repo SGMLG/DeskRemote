@@ -149,6 +149,12 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	}
 	staticVFR := !broadcaster.IsDupFrames()
 	cachedNAT := PeekCachedHostNATInfo()
+	monitors := EnumerateMonitors()
+	activeMon, _, fellBackMon := resolveMonitorInList(monitors, broadcaster.GetMonitorIndex())
+	if fellBackMon {
+		broadcaster.setMonitorIndexQuiet(activeMon)
+	}
+	activeMonIdx := activeMon.Index
 	sendWS(SignalMessage{
 		Type:              "auth_ok",
 		SessionToken:      sessionToken,
@@ -160,6 +166,8 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		Codec:             activeCodecStr,
 		ICEServers:        clientICEServers,
 		NATInfo:           cachedNAT,
+		Monitors:          monitors,
+		ActiveMonitor:     &activeMonIdx,
 	})
 	if cachedNAT == nil {
 		go func() {
@@ -228,6 +236,31 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	appliedListenerID := broadcaster.AddQualityAppliedListener(func(res string, fps int) {
 		sendQualityNotification("quality_applied", res, fps, "")
 	})
+	monitorListenerID := broadcaster.AddMonitorListener(func(list []MonitorInfo, activeIdx int) {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logToFile(fmt.Sprintf("[WebRTC] Panic in monitorListener: %v", r))
+				}
+			}()
+			idxCopy := activeIdx
+			sendWS(SignalMessage{
+				Type:          "monitors",
+				T:             "monitors",
+				Monitors:      list,
+				ActiveMonitor: &idxCopy,
+			})
+			dc := getActiveSession().getControlDC()
+			if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+				payload, _ := json.Marshal(map[string]interface{}{
+					"t":              "monitors",
+					"monitors":       list,
+					"active_monitor": activeIdx,
+				})
+				_ = dc.SendText(string(payload))
+			}
+		}()
+	})
 	defer func() {
 		activeGen.Add(1)
 		sessionMu.Lock()
@@ -237,6 +270,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		prev.close()
 		broadcaster.RemoveFallbackListener(fallbackListenerID)
 		broadcaster.RemoveQualityAppliedListener(appliedListenerID)
+		broadcaster.RemoveMonitorListener(monitorListenerID)
 	}()
 
 	scheduleCurtainFailsafe := func() {
@@ -647,6 +681,37 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		case "cursor":
 			if msg.DrawMouse != nil {
 				broadcaster.SetDrawMouse(*msg.DrawMouse)
+			}
+		case "get_monitors":
+			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+				_ = globalSessionMgr.RequestMonitors()
+			}
+			list := RefreshMonitors()
+			mon, _, fellBack := resolveMonitorInList(list, broadcaster.GetMonitorIndex())
+			if fellBack {
+				broadcaster.setMonitorIndexQuiet(mon)
+			}
+			idxCopy := mon.Index
+			sendWS(SignalMessage{
+				Type:          "monitors",
+				T:             "monitors",
+				Monitors:      list,
+				ActiveMonitor: &idxCopy,
+			})
+		case "select_monitor":
+			if msg.Monitor != nil {
+				mon, list, err := broadcaster.SetMonitorIndex(*msg.Monitor)
+				if err != nil {
+					sendWS(SignalMessage{Type: "monitor_error", T: "monitor_error", Error: err.Error()})
+				} else {
+					idxCopy := mon.Index
+					sendWS(SignalMessage{
+						Type:          "monitors",
+						T:             "monitors",
+						Monitors:      list,
+						ActiveMonitor: &idxCopy,
+					})
+				}
 			}
 		case "request_keyframe", "force-keyframe", "force_keyframe":
 			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {

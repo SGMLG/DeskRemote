@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="DeskRemote">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     <link rel="apple-touch-icon" href="/icon.svg">
-    <link rel="stylesheet" href="./webapp.css?v=2.25.2">
+    <link rel="stylesheet" href="./webapp.css?v=2.26.0">
     <script>
         (function() {
             var t = 'classic';
@@ -363,7 +363,7 @@
                             <span>DeskRemote</span>
                         </div>
                         <div class="settings-row-right">
-                            <span class="version-badge">v2.25.2</span>
+                            <span class="version-badge">v2.26.0</span>
                         </div>
                     </div>
 
@@ -375,6 +375,18 @@
                         </div>
                         <div class="settings-row-right">
                             <span id="settingsQualityVal">1920×1080, 60 FPS</span>
+                            <span class="settings-row-chevron">›</span>
+                        </div>
+                    </div>
+
+                    <!-- Раздел: Монитор (TASK-130) -->
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="monitor">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon icon-blue">🖥️</span>
+                            <span>Монитор</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span id="settingsMonitorVal">Монитор 1</span>
                             <span class="settings-row-chevron">›</span>
                         </div>
                     </div>
@@ -764,6 +776,25 @@
                 </div>
             </div>
 
+            <!-- Вид 2б: Выбор монитора (TASK-130) -->
+            <div id="settingsMonitorView" style="display: none;">
+                <div class="settings-subpage-header">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
+                        <span>‹</span> <span>Назад</span>
+                    </button>
+                    <span class="settings-subpage-title">Монитор</span>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">АКТИВНЫЙ ЭКРАН</div>
+                    <div id="monitorListContainer" class="monitor-list" role="radiogroup" aria-label="Выбор монитора"></div>
+                    <button type="button" class="monitor-refresh-btn" data-action="refreshMonitorsList">
+                        Обновить список дисплеев
+                    </button>
+                    <div id="monitorStatusHint" class="monitor-status-hint" role="status" aria-live="polite"></div>
+                </div>
+            </div>
+
             <!-- Вид 8: Выбор темы оформления -->
             <div id="settingsThemeView" style="display: none;">
                 <div class="settings-subpage-header">
@@ -1132,6 +1163,9 @@
                 <button type="button" id="pillWindows" class="dock-pill icon-only" title="Активные окна (Task Switcher)" data-action="toggleGenieCard" data-arg="windowsCard">
                     <span style="font-size: 15px;">🪟</span>
                 </button>
+                <button type="button" id="pillMonitor" class="dock-pill icon-only" title="Выбрать монитор" aria-label="Выбрать монитор" data-action="openMonitorPicker" style="display: none;">
+                    <span style="font-size: 15px;" aria-hidden="true">🖥️</span>
+                </button>
                 <button type="button" id="pillGameHUD" class="dock-pill icon-only" title="Игровой режим (HUD / Pointer Lock)" data-action="toggleGameMode">
                     <span style="font-size: 16px;">🎮</span>
                 </button>
@@ -1247,6 +1281,6 @@
         </div>
     </div>
 
-    <script type="module" src="./webapp.js?v=2.25.2"></script>
+    <script type="module" src="./webapp.js?v=2.26.0"></script>
 </body>
 </html>

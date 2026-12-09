@@ -22,6 +22,7 @@ const (
 	ipcMsgVideoSample    byte = 0x10 // Worker -> Service: [duration 8B] + [H.264/HEVC data]
 	ipcMsgAudioSample    byte = 0x11 // Worker -> Service: [duration 8B] + [Opus data]
 	ipcMsgTelemetry      byte = 0x12 // Worker -> Service: JSON VideoStreamTelemetry
+	ipcMsgMonitors       byte = 0x13 // Worker -> Service: JSON []MonitorInfo
 	ipcMsgInputData      byte = 0x20 // Service -> Worker: raw DataChannel message
 	ipcMsgCurtain        byte = 0x21 // Service -> Worker: [1B: 1 or 0]
 	ipcMsgKeyframeReq    byte = 0x22 // Service -> Worker: empty
@@ -31,6 +32,8 @@ const (
 	ipcMsgDynamicBitrate byte = 0x28 // Service -> Worker: [kbps 4B uint32]
 	ipcMsgDupFrames      byte = 0x29 // Service -> Worker: [1B: 1 (CFR dup) or 0 (VFR static)]
 	ipcMsgCodec          byte = 0x2A // Service -> Worker: [codec string: "h264"|"hevc"]
+	ipcMsgSelectMonitor  byte = 0x2B // Service -> Worker: [monitor index 4B int32]
+	ipcMsgGetMonitors    byte = 0x2C // Service -> Worker: empty (request fresh monitor list)
 	ipcMsgPing         byte = 0x30 // Ping
 	ipcMsgPong         byte = 0x31 // Pong
 )
@@ -208,11 +211,37 @@ func runSessionWorker(ipcAddr, token string, sessionID uint32) (err error) {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		wasActive := false
+		var lastMonitors []MonitorInfo
+		sendMonitorsIfChanged := func(force bool) bool {
+			list := RefreshMonitors()
+			if !force && monitorsEqual(lastMonitors, list) {
+				return true
+			}
+			lastMonitors = cloneMonitors(list)
+			if payload, err := json.Marshal(list); err == nil {
+				if err := safeWriteIPC(ipcMsgMonitors, payload); err != nil {
+					return false
+				}
+			}
+			return true
+		}
+		if !sendMonitorsIfChanged(true) {
+			cancel()
+			return
+		}
+		tickCount := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				tickCount++
+				if tickCount%5 == 0 {
+					if !sendMonitorsIfChanged(false) {
+						cancel()
+						return
+					}
+				}
 				metrics := broadcaster.GetVideoStreamTelemetry()
 				if !metrics.Active && !wasActive {
 					continue
@@ -291,6 +320,24 @@ func runSessionWorker(ipcAddr, token string, sessionID uint32) (err error) {
 			codec := string(payload)
 			logToFile(fmt.Sprintf("[Worker] Переключение видеокодека: %s", codec))
 			broadcaster.SetCodec(codec)
+
+		case ipcMsgSelectMonitor:
+			if len(payload) >= 4 {
+				idx := int(int32(binary.BigEndian.Uint32(payload[0:4])))
+				mon, _, err := broadcaster.SetMonitorIndex(idx)
+				if err != nil {
+					logToFile(fmt.Sprintf("[Worker] Ошибка переключения монитора #%d: %v", idx, err))
+				} else {
+					setActiveMonitorState(mon)
+					logToFile(fmt.Sprintf("[Worker] Активный монитор переключён: %s (index=%d, ddagrab=%d)", mon.Label, mon.Index, mon.DDAGrabIndex))
+				}
+			}
+
+		case ipcMsgGetMonitors:
+			list := RefreshMonitors()
+			if enc, err := json.Marshal(list); err == nil {
+				_ = safeWriteIPC(ipcMsgMonitors, enc)
+			}
 
 		case ipcMsgInputData:
 			broadcaster.RecordUserActivity()

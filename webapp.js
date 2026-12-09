@@ -2454,40 +2454,191 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
         function openSettingsSubpage(page) {
             const main = document.getElementById('settingsMainView');
             const quality = document.getElementById('settingsQualityView');
+            const monitor = document.getElementById('settingsMonitorView');
             const cursor = document.getElementById('settingsCursorView');
             const decoder = document.getElementById('settingsDecoderView');
             const curtain = document.getElementById('settingsCurtainView');
             const codec = document.getElementById('settingsCodecView');
             const tunnel = document.getElementById('settingsTunnelView');
+            const security = document.getElementById('settingsSecurityView');
             const theme = document.getElementById('settingsThemeView');
             if (main) main.style.display = 'none';
             if (quality) quality.style.display = page === 'quality' ? 'block' : 'none';
+            if (monitor) monitor.style.display = page === 'monitor' ? 'block' : 'none';
             if (cursor) cursor.style.display = page === 'cursor' ? 'block' : 'none';
             if (decoder) decoder.style.display = page === 'decoder' ? 'block' : 'none';
             if (curtain) curtain.style.display = page === 'curtain' ? 'block' : 'none';
             if (codec) codec.style.display = page === 'codec' ? 'block' : 'none';
             if (tunnel) tunnel.style.display = page === 'tunnel' ? 'block' : 'none';
+            if (security) security.style.display = page === 'security' ? 'block' : 'none';
             if (theme) theme.style.display = page === 'theme' ? 'block' : 'none';
             if (page === 'tunnel') loadTunnelSettings();
+            if (page === 'monitor') renderMonitorsList();
         }
 
         function showSettingsMainMenu() {
             const main = document.getElementById('settingsMainView');
             const quality = document.getElementById('settingsQualityView');
+            const monitor = document.getElementById('settingsMonitorView');
             const cursor = document.getElementById('settingsCursorView');
             const decoder = document.getElementById('settingsDecoderView');
             const curtain = document.getElementById('settingsCurtainView');
             const codec = document.getElementById('settingsCodecView');
             const tunnel = document.getElementById('settingsTunnelView');
+            const security = document.getElementById('settingsSecurityView');
             const theme = document.getElementById('settingsThemeView');
             if (quality) quality.style.display = 'none';
+            if (monitor) monitor.style.display = 'none';
             if (cursor) cursor.style.display = 'none';
             if (decoder) decoder.style.display = 'none';
             if (curtain) curtain.style.display = 'none';
             if (codec) codec.style.display = 'none';
             if (tunnel) tunnel.style.display = 'none';
+            if (security) security.style.display = 'none';
             if (theme) theme.style.display = 'none';
             if (main) main.style.display = 'block';
+        }
+
+        /* ─── ВЫБОР МОНИТОРА (TASK-130) ─── */
+        let availableMonitors = [];
+        let activeMonitorIndex = 0;
+
+        function updateMonitorsState(monitors, activeIdx) {
+            if (Array.isArray(monitors)) {
+                availableMonitors = monitors;
+            }
+            if (typeof activeIdx === 'number' && Number.isInteger(activeIdx) && activeIdx >= 0) {
+                activeMonitorIndex = activeIdx;
+            }
+            const summaryEl = document.getElementById('settingsMonitorVal');
+            const activeMon = availableMonitors.find((m) => m.index === activeMonitorIndex) || availableMonitors[0];
+            if (summaryEl) {
+                summaryEl.textContent = activeMon
+                    ? `Монитор ${activeMon.index + 1} · ${activeMon.width}×${activeMon.height}`
+                    : `Монитор ${activeMonitorIndex + 1}`;
+            }
+            const pill = document.getElementById('pillMonitor');
+            if (pill) {
+                if (availableMonitors.length > 1) {
+                    pill.style.display = '';
+                    pill.title = activeMon ? `Монитор: ${activeMon.label}` : 'Выбрать монитор';
+                } else {
+                    pill.style.display = 'none';
+                }
+            }
+            renderMonitorsList();
+        }
+
+        function renderMonitorsList() {
+            const listEl = document.getElementById('monitorListContainer');
+            if (!listEl) return;
+            listEl.replaceChildren();
+            if (!availableMonitors.length) {
+                const empty = document.createElement('div');
+                empty.className = 'monitor-empty-hint';
+                empty.textContent = 'Список мониторов появится после подключения.';
+                listEl.appendChild(empty);
+                return;
+            }
+            for (const mon of availableMonitors) {
+                const isSelected = mon.index === activeMonitorIndex;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = isSelected ? 'monitor-option-btn active' : 'monitor-option-btn';
+                btn.setAttribute('role', 'radio');
+                btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+                btn.dataset.action = 'selectMonitor';
+                btn.dataset.arg = String(mon.index);
+
+                const info = document.createElement('div');
+                info.className = 'monitor-option-info';
+
+                const titleRow = document.createElement('div');
+                titleRow.className = 'monitor-option-title';
+                const titleSpan = document.createElement('span');
+                titleSpan.textContent = `Монитор ${mon.index + 1}`;
+                titleRow.appendChild(titleSpan);
+
+                if (mon.primary) {
+                    const badge = document.createElement('span');
+                    badge.className = 'monitor-badge primary';
+                    badge.textContent = 'Основной';
+                    titleRow.appendChild(badge);
+                }
+                if (mon.capture_backend === 'gdi') {
+                    const gdiBadge = document.createElement('span');
+                    gdiBadge.className = 'monitor-badge fallback';
+                    gdiBadge.textContent = 'GDI';
+                    titleRow.appendChild(gdiBadge);
+                }
+
+                const meta = document.createElement('div');
+                meta.className = 'monitor-option-meta';
+                const coords = `${mon.width}×${mon.height} · (${mon.left}, ${mon.top})`;
+                meta.textContent = mon.device_name ? `${coords} · ${mon.device_name}` : coords;
+
+                info.appendChild(titleRow);
+                info.appendChild(meta);
+                btn.appendChild(info);
+
+                const check = document.createElement('span');
+                check.className = 'monitor-option-check';
+                check.setAttribute('aria-hidden', 'true');
+                check.textContent = isSelected ? '✓' : '';
+                btn.appendChild(check);
+
+                listEl.appendChild(btn);
+            }
+        }
+
+        function refreshMonitorsList() {
+            const statusEl = document.getElementById('monitorStatusHint');
+            if (statusEl) statusEl.textContent = 'Обновление списка дисплеев...';
+            const ctrl = getControlSendChannel();
+            if (ctrl) {
+                sendInput({ t: 'get_monitors' });
+            } else if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'get_monitors' }));
+            }
+            setTimeout(() => {
+                if (statusEl && statusEl.textContent === 'Обновление списка дисплеев...') {
+                    statusEl.textContent = '';
+                }
+            }, 2500);
+        }
+
+        function selectMonitor(index) {
+            const idx = Number(index);
+            if (!Number.isInteger(idx) || idx < 0) return;
+            if (idx === activeMonitorIndex) return;
+            const targetMon = availableMonitors.find((m) => m.index === idx);
+            if (typeof resetWorkerDecoder === 'function') {
+                try { resetWorkerDecoder(); } catch (e) {}
+            }
+            const ctrl = getControlSendChannel();
+            if (ctrl) {
+                sendInput({ t: 'select_monitor', monitor: idx });
+            } else if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'select_monitor', monitor: idx }));
+            }
+            if (typeof showQualityToast === 'function') {
+                showQualityToast(`Переключение: ${targetMon ? targetMon.label : 'Монитор ' + (idx + 1)}`, 'info', 2600);
+            }
+        }
+
+        function openMonitorPicker(triggerEl) {
+            const card = document.getElementById('settingsCard');
+            const isAlreadyOpen = card && card.classList.contains('open');
+            const monView = document.getElementById('settingsMonitorView');
+            if (isAlreadyOpen && monView && monView.style.display === 'block') {
+                closeActiveCard();
+                return;
+            }
+            if (!isAlreadyOpen) {
+                toggleGenieCard('settingsCard', triggerEl);
+            }
+            openSettingsSubpage('monitor');
+            refreshMonitorsList();
         }
 
         /* ─── УПРАВЛЕНИЕ ДИЗАЙН-ТЕМАТИКОЙ ─── */
@@ -4090,6 +4241,9 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                                 hostNatInfo = msg.nat_info;
                                 updateNatDiagnosticsUI();
                             }
+                            if (Array.isArray(msg.monitors)) {
+                                updateMonitorsState(msg.monitors, typeof msg.active_monitor === 'number' ? msg.active_monitor : 0);
+                            }
                             setupWebRTC();
                             startSessionTimer();
                             return;
@@ -4098,6 +4252,21 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                             if (msg.nat_info) {
                                 hostNatInfo = msg.nat_info;
                                 updateNatDiagnosticsUI();
+                            }
+                            return;
+                        }
+                        if (msg.type === "monitors" || msg.t === "monitors") {
+                            updateMonitorsState(msg.monitors, msg.active_monitor);
+                            const st = document.getElementById('monitorStatusHint');
+                            if (st) st.textContent = '';
+                            return;
+                        }
+                        if (msg.type === "monitor_error" || msg.t === "monitor_error") {
+                            const errText = msg.error || 'Не удалось переключить монитор';
+                            const st = document.getElementById('monitorStatusHint');
+                            if (st) st.textContent = errText;
+                            if (typeof showQualityToast === 'function') {
+                                showQualityToast(errText, 'warning', 3500);
                             }
                             return;
                         }
@@ -4532,6 +4701,17 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                             setTimeout(onQualityFrameRendered, 80);
                         } else if (msg.t === 'quality_fallback' || msg.type === 'quality_fallback') {
                             handleQualityFallback(msg.res, msg.fps, msg.error);
+                        } else if (msg.t === 'monitors' || msg.type === 'monitors') {
+                            updateMonitorsState(msg.monitors, msg.active_monitor);
+                            const st = document.getElementById('monitorStatusHint');
+                            if (st) st.textContent = '';
+                        } else if (msg.t === 'monitor_error' || msg.type === 'monitor_error') {
+                            const errText = msg.error || 'Не удалось переключить монитор';
+                            const st = document.getElementById('monitorStatusHint');
+                            if (st) st.textContent = errText;
+                            if (typeof showQualityToast === 'function') {
+                                showQualityToast(errText, 'warning', 3500);
+                            }
                         }
                     } catch(e) {}
                 };
@@ -6530,6 +6710,9 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 },
                 toggleAddMacroForm: (_el, _event, arg) => toggleAddMacroForm(arg === 'true'),
                 refreshWindowsList: (_el, _event, arg) => refreshWindowsList(arg === 'true'),
+                refreshMonitorsList: () => refreshMonitorsList(),
+                selectMonitor: (_el, _event, arg) => selectMonitor(arg),
+                openMonitorPicker: (el) => openMonitorPicker(el),
                 selectCursorMode: (_el, _event, arg) => selectCursorMode(arg === 'true'),
                 toggleGenieCard: (el, _event, arg) => toggleGenieCard(arg, el),
                 triggerMacro: (_el, _event, arg) => triggerMacro(arg),

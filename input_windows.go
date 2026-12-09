@@ -150,6 +150,7 @@ type InputMessage struct {
 	Mode      string  `json:"mode,omitempty"`
 	DrawMouse *bool   `json:"draw_mouse,omitempty"`
 	StaticVFR *bool   `json:"static_vfr,omitempty"`
+	Monitor   *int    `json:"monitor,omitempty"`
 	Curtain   *bool   `json:"curtain,omitempty"`
 	Enabled   *bool   `json:"enabled,omitempty"`
 	Screen    *bool   `json:"screen,omitempty"`
@@ -419,16 +420,17 @@ func refreshScreenBounds() *screenBoundsData {
 	w1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXSCREEN))
 	h1, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYSCREEN))
 
-	pw := int(w1)
-	ph := int(h1)
+	pw := int(int32(w1))
+	ph := int(int32(h1))
 	if pw <= 0 || ph <= 0 {
 		pw, ph = 1920, 1080
 	}
 
-	ivx := int(vx)
-	ivy := int(vy)
-	ivw := int(vw)
-	ivh := int(vh)
+	// Sign-extend 32-bit Win32 GetSystemMetrics results so monitors positioned left or above primary stay negative on amd64.
+	ivx := int(int32(vx))
+	ivy := int(int32(vy))
+	ivw := int(int32(vw))
+	ivh := int(int32(vh))
 	if ivw <= 0 || ivh <= 0 {
 		ivx, ivy = 0, 0
 		ivw, ivh = pw, ph
@@ -773,6 +775,55 @@ func mapCoordsToPrimaryScreen(msgX, msgY float64) (targetX, targetY, vx, vy, vw,
 	return
 }
 
+// mapCoordsToMonitor maps normalized [0..1] pointer coordinates onto the bounds of a specific display,
+// clamping both to the target monitor rectangle and to the Windows virtual desktop bounds.
+func mapCoordsToMonitor(msgX, msgY float64, mon MonitorInfo, vx, vy, vw, vh int) (targetX, targetY int) {
+	mw, mh := mon.Width, mon.Height
+	if mw <= 0 || mh <= 0 {
+		mw, mh = vw, vh
+	}
+	targetX = mon.Left + int(msgX*float64(mw))
+	targetY = mon.Top + int(msgY*float64(mh))
+
+	if targetX < mon.Left {
+		targetX = mon.Left
+	} else if mw > 0 && targetX >= mon.Left+mw {
+		targetX = mon.Left + mw - 1
+	}
+	if targetY < mon.Top {
+		targetY = mon.Top
+	} else if mh > 0 && targetY >= mon.Top+mh {
+		targetY = mon.Top + mh - 1
+	}
+
+	if vw > 0 {
+		if targetX < vx {
+			targetX = vx
+		} else if targetX >= vx+vw {
+			targetX = vx + vw - 1
+		}
+	}
+	if vh > 0 {
+		if targetY < vy {
+			targetY = vy
+		} else if targetY >= vy+vh {
+			targetY = vy + vh - 1
+		}
+	}
+	return targetX, targetY
+}
+
+func mapCoordsToActiveMonitor(msgX, msgY float64) (targetX, targetY, vx, vy, vw, vh int) {
+	b := getScreenBounds()
+	vx, vy, vw, vh = b.vx, b.vy, b.vw, b.vh
+	mon := getActiveMonitorFast()
+	if mon.Width <= 0 || mon.Height <= 0 {
+		mon = MonitorInfo{Left: 0, Top: 0, Width: b.pw, Height: b.ph, Primary: true}
+	}
+	targetX, targetY = mapCoordsToMonitor(msgX, msgY, mon, vx, vy, vw, vh)
+	return
+}
+
 func handleInputEvent(msg InputMessage) {
 	normX, normY := msg.X, msg.Y
 	if msg.IsBinary && (msg.HasCoords || msg.X > 0 || msg.Y > 0) {
@@ -782,7 +833,7 @@ func handleInputEvent(msg InputMessage) {
 
 	switch msg.Type {
 	case "mm":
-		targetX, targetY, _, _, _, _ := mapCoordsToPrimaryScreen(normX, normY)
+		targetX, targetY, _, _, _, _ := mapCoordsToActiveMonitor(normX, normY)
 		mouseBatcher.Do(startMouseBatcher)
 		mouseBatchMu.Lock()
 		mouseBatchX = targetX
@@ -797,7 +848,7 @@ func handleInputEvent(msg InputMessage) {
 	case "md":
 		flushMouseBatch()
 		if msg.HasCoords || msg.X > 0 || msg.Y > 0 {
-			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(normX, normY)
+			targetX, targetY, vx, vy, vw, vh := mapCoordsToActiveMonitor(normX, normY)
 			moveCursor(targetX, targetY, vx, vy, vw, vh)
 		}
 		var flag uint32
@@ -816,7 +867,7 @@ func handleInputEvent(msg InputMessage) {
 	case "mu":
 		flushMouseBatch()
 		if msg.HasCoords || msg.X > 0 || msg.Y > 0 {
-			targetX, targetY, vx, vy, vw, vh := mapCoordsToPrimaryScreen(normX, normY)
+			targetX, targetY, vx, vy, vw, vh := mapCoordsToActiveMonitor(normX, normY)
 			moveCursor(targetX, targetY, vx, vy, vw, vh)
 		}
 		var flag uint32

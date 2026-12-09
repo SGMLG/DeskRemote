@@ -132,10 +132,8 @@ func (p *FFmpegPipeline) SetStaticVFR(enabled bool) error {
 }
 
 func (p *FFmpegPipeline) SetMonitor(outputIdx int) error {
-	if outputIdx != 0 {
-		return fmt.Errorf("monitor index %d is not supported by FFmpegPipeline (requires native DXGI pipeline)", outputIdx)
-	}
-	return nil
+	_, _, err := p.broadcaster.SetMonitorIndex(outputIdx)
+	return err
 }
 
 func (p *FFmpegPipeline) Telemetry() VideoStreamTelemetry {
