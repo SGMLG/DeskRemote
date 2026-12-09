@@ -59,6 +59,7 @@ func gracefulKill(cmd *exec.Cmd, stdin io.WriteCloser) {
 		}()
 	}
 	time.AfterFunc(2*time.Second, func() {
+		defer func() { _ = recover() }()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
@@ -109,8 +110,7 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 		}
 
 		if amfProfile != "" {
-			logToFile(fmt.Sprintf("[Capture] Обнаружен аппаратный энкодер: AMD AMF (h264_amf, %s). Включаем аппаратное ускорение на GPU!", amfProfile))
-			broadcaster.zeroCopyDisabled = true
+			logToFile(fmt.Sprintf("[Capture] Обнаружен аппаратный энкодер: AMD AMF (h264_amf, %s). Включаем аппаратное ускорение на GPU (Zero-Copy VRAM)!", amfProfile))
 			detectedVideoConfig = VideoEncoderConfig{
 				Name:        "AMD AMF (Hardware)",
 				Encoder:     "h264_amf",
@@ -120,6 +120,8 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 					"-usage", "lowlatency",
 					"-quality", "speed",
 					"-rc", "cbr",
+					"-enforce_hrd", "1",
+					"-filler_data", "0",
 					"-b:v", "8M",
 					"-maxrate", "12M",
 					"-bufsize", "2M",
@@ -127,7 +129,6 @@ func detectBestVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 					"-bf", "0",
 					"-header_spacing", "1",
 					"-forced_idr", "1",
-					"-intra_refresh_mb", "136",
 					"-async_depth", "1",
 					"-latency", "1",
 					"-aud", "0",
@@ -252,8 +253,7 @@ func detectBestHEVCVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 
 		// 1. AMD AMF HEVC (Hardware)
 		if testEncoder(ffmpegPath, "hevc_amf", "-usage", "lowlatency") {
-			logToFile("[Capture] Обнаружен аппаратный энкодер: AMD AMF HEVC (hevc_amf). Включаем аппаратное H.265!")
-			broadcaster.zeroCopyDisabled = true
+			logToFile("[Capture] Обнаружен аппаратный энкодер: AMD AMF HEVC (hevc_amf). Включаем аппаратное H.265 (Zero-Copy VRAM)!")
 			detectedHEVCConfig = VideoEncoderConfig{
 				Name:        "AMD AMF HEVC (Hardware)",
 				Encoder:     "hevc_amf",
@@ -263,6 +263,8 @@ func detectBestHEVCVideoEncoder(ffmpegPath string) VideoEncoderConfig {
 					"-usage", "lowlatency",
 					"-quality", "speed",
 					"-rc", "cbr",
+					"-enforce_hrd", "1",
+					"-filler_data", "0",
 					"-b:v", "4500k",
 					"-maxrate", "6500k",
 					"-bufsize", "1M",

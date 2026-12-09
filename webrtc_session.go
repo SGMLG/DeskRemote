@@ -82,11 +82,13 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 
 	iceServers := []webrtc.ICEServer{
 		{URLs: []string{
-			"stun:stun.yandex.net:3478",
+			"stun:stun.cloudflare.com:3478",
 			"stun:stun.l.google.com:19302",
 			"stun:stun1.l.google.com:19302",
 			"stun:stun2.l.google.com:19302",
-			"stun:stun.cloudflare.com:3478",
+			"stun:stun3.l.google.com:19302",
+			"stun:stun4.l.google.com:19302",
+			"stun:stun.sipnet.ru:3478",
 		}},
 	}
 	if cfg.TURNServer != "" {
@@ -163,10 +165,10 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	// the transport-cc extension to the RTP header BEFORE GCC's feedback adapter reads it in OnSent.
 	ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
 		return gcc.NewSendSideBWE(
-			gcc.SendSideBWEInitialBitrate(2_500_000), // 2.5 Mbps initial (prevents Wi-Fi bufferbloat on startup)
-			gcc.SendSideBWEMinBitrate(600_000),       // 600 kbps minimum (adapts to congested university Wi-Fi without freeze)
+			gcc.SendSideBWEInitialBitrate(4_500_000), // 4.5 Mbps initial (prevents throttling 1080p on startup)
+			gcc.SendSideBWEMinBitrate(1_000_000),     // 1.0 Mbps minimum (preserves desktop text legibility under congestion)
 			gcc.SendSideBWEMaxBitrate(30_000_000),    // 30 Mbps maximum
-			gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(2_500_000)),
+			gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(4_500_000)),
 		)
 	})
 	if err != nil {
@@ -420,11 +422,20 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 				tracksRegistered = true
 			}
 			unregMu.Unlock()
+			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+				_ = globalSessionMgr.RequestKeyframe()
+			} else {
+				broadcaster.RequestKeyframe()
+			}
 		} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateDisconnected {
 			unregisterTracks()
 			ReleaseAllKeys()
 			scheduleCurtainFailsafe()
 		}
+	})
+
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		logToFile(fmt.Sprintf("[WebRTC-ICE] Состояние ICE: %s", state.String()))
 	})
 
 	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
@@ -487,6 +498,16 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 				return
 			}
 			broadcaster.RecordUserActivity()
+			rawStr := strings.TrimSpace(string(msg.Data))
+			if rawStr == "request_keyframe" || rawStr == "force-keyframe" || rawStr == "force_keyframe" {
+				if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+					_ = globalSessionMgr.RequestKeyframe()
+				} else {
+					broadcaster.RequestKeyframe()
+				}
+				_ = dc.SendText(`{"t":"keyframe_ack"}`)
+				return
+			}
 			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
 				if len(msg.Data) > 0 && msg.Data[0] <= 0x05 {
 					_ = globalSessionMgr.SendInput(msg.Data)
@@ -552,8 +573,9 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 						ResetCurtainModeFailsafe()
 						return
 					}
-					if inputMsg.Type == "request_keyframe" {
+					if inputMsg.Type == "request_keyframe" || inputMsg.Type == "force-keyframe" || inputMsg.Type == "force_keyframe" {
 						_ = globalSessionMgr.RequestKeyframe()
+						_ = dc.SendText(`{"t":"keyframe_ack"}`)
 						return
 					}
 					if inputMsg.Type == "get_layout" {
@@ -650,8 +672,9 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 					ResetCurtainModeFailsafe()
 					return
 				}
-				if inputMsg.Type == "request_keyframe" {
+				if inputMsg.Type == "request_keyframe" || inputMsg.Type == "force-keyframe" || inputMsg.Type == "force_keyframe" {
 					broadcaster.RequestKeyframe()
+					_ = dc.SendText(`{"t":"keyframe_ack"}`)
 					return
 				}
 				if inputMsg.Type == "get_layout" {
@@ -750,8 +773,12 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 			if msg.DrawMouse != nil {
 				broadcaster.SetDrawMouse(*msg.DrawMouse)
 			}
-		case "request_keyframe":
-			broadcaster.RequestKeyframe()
+		case "request_keyframe", "force-keyframe", "force_keyframe":
+			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+				_ = globalSessionMgr.RequestKeyframe()
+			} else {
+				broadcaster.RequestKeyframe()
+			}
 		case "logout":
 			revokeSessionToken(sessionToken)
 			cancelCurtainFailsafe()

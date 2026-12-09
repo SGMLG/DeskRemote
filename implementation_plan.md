@@ -1,35 +1,64 @@
-# Implementation Plan: Рефакторинг и декомпозиция кодовой базы DeskRemote
+# Implementation Plan: Интеграция темы GlassSurface (Vue Bits) в DeskRemote (v2.16.0)
 
-## Цель
-Устранить критический технический долг кодовой базы:
-1. Навести порядок в Git (исключить мусорные служебные артефакты агентов `.agents/`, скриншоты и бинарники).
-2. Выполнить декомпозицию монолита `capture.go` (3 249 строк) на модульные домены (`encoder_detect.go`, `capture_presets.go`, `capture_broadcaster.go`, `capture_audio.go`).
-3. Разбить монолитный файл тестов `backend_test.go` (5 991 строка, 140+ тестов) на предметные файлы (`auth_test.go`, `files_api_test.go`, `windows_mgr_test.go`, `curtain_test.go`, `capture_test.go`, `webrtc_test.go`, `frontend_test.go`).
-4. Подтвердить 100% стабильность через `go test -v .` и `go build -v .`.
-5. Инкрементировать версию до `2.15.2` (SemVer PATCH), обновить `VERSION`, `version.go`, `CHANGELOG.md`.
-6. Актуализировать граф знаний проекта в `codebase-memory`.
+## Цель задачи
+Добавить в настройки DeskRemote выбор новой оптической темы оформления **GlassSurface (Vue Bits)** («как есть» на основе компонента Vue Bits с хроматической аберрацией, displacement map, расщеплением RGB-каналов и глубокими oklch-тенями).
 
-## Порядок выполнения
+---
 
-### Шаг 1: Git-гигиена
-- Добавить `.agents/`, `*.docx`, `*.png` в `.gitignore`.
-- Снять лишние файлы со staging area (`git reset HEAD .agents/ iphone_*.png pc_swiftshader.png DeskRemote_Project_Brief.docx`).
-- Зафиксировать стабильное состояние в коммит `v2.15.1`.
+## 1. Изменения в кодовой базе
 
-### Шаг 2: Декомпозиция `capture.go`
-- `encoder_detect.go` — поиск FFmpeg, детекция аппаратных энкодеров (NVENC, AMF, QSV, libx264, HEVC).
-- `capture_presets.go` — пресеты качества, битрейты, параметры VBV, генерация фильтров.
-- `capture_broadcaster.go` — `ScreenBroadcaster`, цикл вещания, NALU парсинг, IDR запросы, RTP.
-- `capture_audio.go` — аудио-захват WASAPI и DirectShow.
+### A. `index.html`
+1. **SVG-фильтр преломления с хроматической дисперсией**:
+   - Добавить в блок `<svg ...><defs>` фильтр `<filter id="glassFilterVueBits">` с элементами:
+     - `<feImage id="glassFeImage">` для динамической карты смещения (displacement map).
+     - `<feDisplacementMap id="glassRedChannel">` + `<feColorMatrix>` (красный канал).
+     - `<feDisplacementMap id="glassGreenChannel">` + `<feColorMatrix>` (зеленый канал).
+     - `<feDisplacementMap id="glassBlueChannel">` + `<feColorMatrix>` (синий канал).
+     - `<feBlend mode="screen">` для объединения каналов (эффект хроматической аберрации).
+     - `<feGaussianBlur id="glassGaussianBlur" stdDeviation="0.7">`.
+2. **Кнопка переключения темы в подменю `#settingsThemeView`**:
+   - Добавить карточку выбора `btnThemeGlassSurface`:
+     - Название: **GlassSurface (Vue Bits)**.
+     - Описание: *Оптическое преломление с хроматической аберрацией RGB, displacement map и глубокими фасками oklch*.
+     - Цветовой превью-индикатор (RGB gradient) и галочка `checkThemeGlassSurface`.
+3. **Валидация темы в `<head>`**:
+   - Разрешить тему `'glass-surface'` в раннем скрипте предотвращения мигания темы (FOUC).
 
-### Шаг 3: Декомпозиция `backend_test.go`
-- Перенос соответствующих тестовых функций в отдельные `*_test.go` файлы по доменам.
-- Сохранение полной обратной совместимости: имя пакета `main`, все тесты запускаются через `go test -v .`.
+### B. `webapp.css`
+1. **Селектор `[data-theme="glass-surface"]`**:
+   - Задать CSS-переменные темы:
+     - `--theme-name: "GlassSurface (Vue Bits)";`
+     - `--surface-glass: hsl(0 0% 0% / 0.15);`
+     - `--surface-glass-border: rgba(255, 255, 255, 0.22);`
+     - `--surface-card: hsl(0 0% 0% / 0.25);`
+     - `--surface-blur: url(#glassFilterVueBits) saturate(1.2);`
+     - `--surface-specular` со спецификацией теней из Vue Bits (`color-mix(in oklch, ...)` inset тени и многослойное затенение).
+     - Радужный кант `--prism-border: linear-gradient(135deg, rgba(255, 0, 85, 0.5) 0%, rgba(0, 255, 170, 0.5) 50%, rgba(0, 119, 255, 0.5) 100%);`
+     - Стили для активных пилюль дока и кнопок настроек в фиолетово-призматической гамме.
+2. **Фоллбек для браузеров**:
+   - Graceful degradation через `@supports not (backdrop-filter: url(#test))` для Firefox/Safari на плотный CSS блюр `blur(12px) saturate(1.8) brightness(1.2)`.
 
-### Шаг 4: Верификация
-- Полный прогон `go test -v .`.
-- Компиляция `go build -v .`.
+### C. `webapp.js`
+1. **Словарь и логика переключения**:
+   - Добавить `'glass-surface': 'GlassSurface (Vue Bits)'` в `THEME_NAMES`.
+   - В функцию `applyTheme(themeKey)` добавить управление `btnThemeGlassSurface` и `checkThemeGlassSurface`.
+2. **Генератор карты смещения (Displacement Map)**:
+   - Реализовать функцию `generateVueBitsDisplacementMap(w, h)`: построение SVG с линейными градиентами (red/blue) в Data URI.
+   - Реализовать `updateVueBitsFilter(w, h)`: установка Data URI в `feImage`, настройка масштабов искажения `distortionScale: -180` со смещениями `redOffset: 0`, `greenOffset: 10`, `blueOffset: 20` и каналов `xChannelSelector="R"`, `yChannelSelector="G"`.
+   - Динамический пересчет размеров карты через `ResizeObserver` при открытии карточек и изменении окна.
 
-### Шаг 5: Версионирование и Граф
-- `2.15.2` в `VERSION`, `version.go`, `CHANGELOG.md`.
-- `index_repository` в `codebase-memory`.
+### D. `backend_test.go`
+1. **Расширение тестов `TestFrontendThemesIntegration`**:
+   - Добавить проверки наличия `data-theme="glass-surface"`, `id="btnThemeGlassSurface"`, `id="checkThemeGlassSurface"`, `id="glassFilterVueBits"`, `id="glassFeImage"`.
+
+### E. Версионирование
+1. **Инкремент SemVer**:
+   - Обновить версию с `2.15.4` до `2.16.0` (MINOR: добавление новой пользовательской темы и визуального модуля).
+   - Файлы: `VERSION`, `version.go`, `CHANGELOG.md`.
+
+---
+
+## 2. Верификация
+1. Компиляция проекта: `go build -v .`
+2. Запуск тестов бэкенда: `go test -v -run TestFrontendThemesIntegration .` и `go test -v .`
+3. Проверка запуска и переключения тем без регрессий.

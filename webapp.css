@@ -11,7 +11,7 @@
             --surface-glass-border: rgba(255, 255, 255, 0.12);
             --surface-glass-hover: rgba(30, 41, 59, 0.90);
             --surface-card: rgba(15, 23, 42, 0.92);
-            --surface-blur: blur(24px);
+            --surface-blur: none;
             --surface-specular: inset 0 1px 0 0 rgba(255, 255, 255, 0.10);
             --prism-border: none;
             --dispersion-opacity: 0;
@@ -34,6 +34,10 @@
             --accent-green: #10b981;
             --accent-red: #f43f5e;
             --accent-amber: #f59e0b;
+            --pipe-server: #38bdf8;
+            --pipe-network: #a855f7;
+            --pipe-decode: #34d399;
+            --pipe-render: #f59e0b;
             --text-main: #f8fafc;
             --text-muted: #94a3b8;
             --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -83,6 +87,10 @@
             --accent-green: #30D158;
             --accent-red: #FF453A;
             --accent-amber: #FF9F0A;
+            --pipe-server: #0A84FF;
+            --pipe-network: #BF5AF2;
+            --pipe-decode: #30D158;
+            --pipe-render: #FF9F0A;
             --text-main: #FFFFFF;
             --text-muted: rgba(235, 235, 245, 0.75);
             --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
@@ -97,11 +105,156 @@
             --mouse-y: 50%;
         }
 
+        /* 3. GlassSurface (Vue Bits) с хроматической аберрацией, displacement map и oklch тенями */
+        [data-theme="glass-surface"] {
+            --theme-name: "GlassSurface (Vue Bits)";
+            --bg-base: #05070c;
+            --surface-glass: rgba(0, 0, 0, 0.20);
+            --surface-glass-border: rgba(255, 255, 255, 0.20);
+            --surface-glass-hover: rgba(255, 255, 255, 0.24);
+            --surface-card: rgba(0, 0, 0, 0.25);
+            --surface-blur: url(#glassFilterVueBits) saturate(1.2);
+            --surface-specular: 
+                0 0 2px 1px color-mix(in oklch, white, transparent 65%) inset,
+                0 0 10px 4px color-mix(in oklch, white, transparent 85%) inset,
+                0px 4px 16px rgba(17, 17, 26, 0.05),
+                0px 8px 24px rgba(17, 17, 26, 0.05),
+                0px 16px 56px rgba(17, 17, 26, 0.05),
+                0px 4px 16px rgba(17, 17, 26, 0.05) inset,
+                0px 8px 24px rgba(17, 17, 26, 0.05) inset,
+                0px 16px 56px rgba(17, 17, 26, 0.05) inset;
+            --prism-border: linear-gradient(135deg, rgba(255, 0, 85, 0.55) 0%, rgba(0, 255, 170, 0.50) 50%, rgba(0, 119, 255, 0.55) 100%);
+            --dispersion-opacity: 0.65;
+            --glass-caustic-top: none;
+            --glass-sheen: none;
+            --pill-bg: rgba(255, 255, 255, 0.10);
+            --pill-bg-hover: rgba(255, 255, 255, 0.20);
+            --pill-border: rgba(255, 255, 255, 0.22);
+            --pill-border-hover: rgba(255, 255, 255, 0.40);
+            --pill-bg-image: none;
+            --pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.1);
+            --pill-shadow-hover: 0 0 12px rgba(167, 139, 250, 0.45);
+            --radius-dock: 24px;
+            --radius-card: 24px;
+            --radius-pill: 9999px;
+            --radius-btn: 14px;
+            --primary: #a78bfa;
+            --primary-glow: #c084fc;
+            --primary-gradient: linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%);
+            --accent-green: #34d399;
+            --accent-red: #f87171;
+            --accent-amber: #fbbf24;
+            --pipe-server: #818cf8;
+            --pipe-network: #c084fc;
+            --pipe-decode: #4ade80;
+            --pipe-render: #fbbf24;
+            --text-main: #FFFFFF;
+            --text-muted: rgba(243, 244, 246, 0.80);
+            --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+            --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+            --tracking-title: -0.020em;
+            --tracking-body: -0.008em;
+            --tracking-caption: 0.000em;
+            --shadow-card: 0 24px 60px -8px rgba(0, 0, 0, 0.75), 0 8px 24px -4px rgba(167, 139, 250, 0.25);
+            --shadow-dock: 0 16px 40px rgba(0, 0, 0, 0.65), 0 6px 18px rgba(167, 139, 250, 0.20);
+            --ease-interactive: cubic-bezier(0.25, 1, 0.5, 1);
+            --mouse-x: 50%;
+            --mouse-y: 50%;
+        }
+
+        /* 4. AMOLED Pure Black (TASK-012: Чистый черный #000000, 0% размытия карточек, максимальная энергоэффективность OLED) */
+        [data-theme="amoled"] {
+            --theme-name: "AMOLED Pure Black";
+            --bg-base: #000000;
+            --surface-glass: #000000;
+            --surface-glass-border: rgba(255, 255, 255, 0.15);
+            --surface-glass-hover: #111111;
+            --surface-card: #000000;
+            --surface-blur: none;
+            --surface-specular: none;
+            --prism-border: none;
+            --dispersion-opacity: 0;
+            --glass-caustic-top: none;
+            --glass-sheen: none;
+            --pill-bg: #0d0d0d;
+            --pill-bg-hover: #1a1a1a;
+            --pill-border: rgba(255, 255, 255, 0.15);
+            --pill-border-hover: rgba(255, 255, 255, 0.35);
+            --pill-bg-image: none;
+            --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+            --pill-shadow-hover: 0 0 8px rgba(255, 255, 255, 0.2);
+            --radius-dock: 16px;
+            --radius-card: 16px;
+            --radius-pill: 9999px;
+            --radius-btn: 10px;
+            --primary: #ffffff;
+            --primary-glow: #ffffff;
+            --primary-gradient: linear-gradient(135deg, #2a2a2a 0%, #141414 100%);
+            --accent-green: #22c55e;
+            --accent-red: #ef4444;
+            --accent-amber: #f59e0b;
+            --pipe-server: #3b82f6;
+            --pipe-network: #a855f7;
+            --pipe-decode: #22c55e;
+            --pipe-render: #f59e0b;
+            --text-main: #FFFFFF;
+            --text-muted: rgba(255, 255, 255, 0.65);
+            --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+            --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+            --tracking-title: -0.020em;
+            --tracking-body: -0.008em;
+            --tracking-caption: 0.000em;
+            --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.15);
+            --shadow-dock: 0 0 0 1px rgba(255, 255, 255, 0.15);
+            --ease-interactive: cubic-bezier(0.25, 1, 0.5, 1);
+            --mouse-x: 50%;
+            --mouse-y: 50%;
+        }
+
+        /* Отключение блюра, градиентов и псевдоэлементов дисперсии в теме AMOLED (TASK-012) */
+        [data-theme="amoled"] #container,
+        [data-theme="amoled"] #authModal,
+        [data-theme="amoled"] .connecting-overlay,
+        [data-theme="amoled"] #dropOverlay {
+            background: #000000 !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
+
+        [data-theme="amoled"] .auth-card,
+        [data-theme="amoled"] .flyout-card,
+        [data-theme="amoled"] #bottomDock,
+        [data-theme="amoled"] #topTelemetry,
+        [data-theme="amoled"] .dock-btn,
+        [data-theme="amoled"] .dock-pill,
+        [data-theme="amoled"] .glass-card,
+        [data-theme="amoled"] #keyboardCard,
+        [data-theme="amoled"] #gamepadCard,
+        [data-theme="amoled"] #windowsCard,
+        [data-theme="amoled"] .audio-volume-flyout {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+            background-color: #000000 !important;
+            background-image: none !important;
+            border: 1px solid rgba(255, 255, 255, 0.15) !important;
+        }
+
+        [data-theme="amoled"] .auth-card::before,
+        [data-theme="amoled"] .auth-card::after,
+        [data-theme="amoled"] .flyout-card::before,
+        [data-theme="amoled"] .flyout-card::after,
+        [data-theme="amoled"] #bottomDock::before,
+        [data-theme="amoled"] #bottomDock::after,
+        [data-theme="amoled"] #topTelemetry::before,
+        [data-theme="amoled"] #topTelemetry::after {
+            display: none !important;
+        }
+
         /* ═══════════════════════════════════════════════════════════════════
-           ОПТИЧЕСКАЯ РЕФРАКЦИЯ И ХРОМАТИЧЕСКАЯ АБЕРРАЦИЯ LIQUID GLASS
+           ОПТИЧЕСКАЯ РЕФРАКЦИЯ И ХРОМАТИЧЕСКАЯ АБЕРРАЦИЯ LIQUID GLASS & GLASS-SURFACE
            ═══════════════════════════════════════════════════════════════════ */
         
-        /* 1. Хроматическая дисперсия (призматический радужный контур линзы) только для liquid-glass */
+        /* 1. Хроматическая дисперсия (призматический радужный контур линзы) */
         [data-theme="liquid-glass"] .auth-card::before,
         [data-theme="liquid-glass"] .flyout-card::before,
         [data-theme="liquid-glass"] #bottomDock::before,
@@ -121,8 +274,27 @@
             z-index: 1;
         }
 
+        [data-theme="glass-surface"] .auth-card::before,
+        [data-theme="glass-surface"] .flyout-card::before,
+        [data-theme="glass-surface"] #bottomDock::before,
+        [data-theme="glass-surface"] #topTelemetry::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            padding: 1.5px;
+            background: var(--prism-border);
+            -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+            -webkit-mask-composite: xor;
+            mask-composite: exclude;
+            pointer-events: none;
+            opacity: var(--dispersion-opacity, 0.65);
+            transition: opacity 0.3s ease;
+            z-index: 1;
+        }
+
         /* Классический стиль: верхняя 2px полоса градиента на карточке авторизации */
-        :root:not([data-theme="liquid-glass"]) .auth-card::before,
+        :root:not([data-theme="liquid-glass"]):not([data-theme="glass-surface"]) .auth-card::before,
         [data-theme="classic"] .auth-card::before {
             content: '';
             position: absolute;
@@ -133,7 +305,7 @@
             z-index: 1;
         }
 
-        /* 2. Деликатный спекулярный блик за источником света (курсор / тач) только для liquid-glass */
+        /* 2. Деликатный спекулярный блик за источником света (курсор / тач) */
         [data-theme="liquid-glass"] .auth-card::after,
         [data-theme="liquid-glass"] .flyout-card::after,
         [data-theme="liquid-glass"] #bottomDock::after,
@@ -146,6 +318,26 @@
                 circle 240px at var(--mouse-x, 50%) var(--mouse-y, 50%),
                 rgba(255, 255, 255, 0.14) 0%,
                 rgba(100, 210, 255, 0.06) 40%,
+                transparent 70%
+            );
+            pointer-events: none;
+            mix-blend-mode: color-dodge;
+            transition: opacity 0.2s ease;
+            z-index: 2;
+        }
+
+        [data-theme="glass-surface"] .auth-card::after,
+        [data-theme="glass-surface"] .flyout-card::after,
+        [data-theme="glass-surface"] #bottomDock::after,
+        [data-theme="glass-surface"] #topTelemetry::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            background: radial-gradient(
+                circle 260px at var(--mouse-x, 50%) var(--mouse-y, 50%),
+                rgba(255, 255, 255, 0.16) 0%,
+                rgba(167, 139, 250, 0.08) 40%,
                 transparent 70%
             );
             pointer-events: none;
@@ -247,19 +439,18 @@
             box-shadow: 0 0 8px rgba(168, 85, 247, 0.35);
         }
 
-        #decoderBadge {
-            cursor: pointer;
-            user-select: none;
-            transition: all 0.2s ease;
+        .telemetry-tag.tag-curtain {
+            color: var(--accent-red, #fb7185);
+            font-weight: 700;
+            border-color: rgba(244, 63, 94, 0.4);
+            background: rgba(244, 63, 94, 0.15);
         }
 
-        #decoderBadge:hover {
-            transform: scale(1.06);
-            filter: brightness(1.2);
-        }
-
-        #decoderBadge:active {
-            transform: scale(0.95);
+        .telemetry-tag.tag-curtain-input {
+            color: var(--accent-amber, #f59e0b);
+            font-weight: 700;
+            border-color: rgba(245, 158, 11, 0.4);
+            background: rgba(245, 158, 11, 0.15);
         }
 
         /* ─── Верхний бейдж телеметрии (HUD Badge) ─── */
@@ -284,6 +475,7 @@
             border-radius: var(--radius-dock);
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), var(--surface-specular);
             overflow: hidden;
+            contain: layout style paint;
             transition: opacity 0.4s ease, transform 0.2s var(--ease-interactive), background 0.2s ease, border-color 0.2s ease, border-radius 0.25s ease;
             cursor: pointer;
             user-select: none;
@@ -415,6 +607,7 @@
             box-shadow: var(--shadow-dock), var(--surface-specular);
             max-width: calc(100vw - 24px);
             overflow: hidden;
+            contain: layout style paint;
             transition: opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s ease, border-radius 0.25s ease;
             user-select: none;
             -webkit-user-select: none;
@@ -428,6 +621,8 @@
         #bottomDock.hud-dimmed {
             opacity: 0.15;
             transform: translateX(-50%) translateY(8px);
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }
 
         #bottomDock:hover, #bottomDock:focus-within {
@@ -630,8 +825,8 @@
             left: 50%;
             transform: translateX(-50%);
             background: rgba(18, 18, 24, 0.85);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: var(--surface-blur);
+            -webkit-backdrop-filter: var(--surface-blur);
             border: 1px solid rgba(255, 255, 255, 0.16);
             border-radius: 9999px;
             padding: 8px 18px;
@@ -675,9 +870,13 @@
         .hud-dimmed {
             opacity: 0.2 !important;
             pointer-events: auto;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }
         .hud-dimmed:hover {
             opacity: 1 !important;
+            backdrop-filter: var(--surface-blur) !important;
+            -webkit-backdrop-filter: var(--surface-blur) !important;
         }
 
         /* ─── ВСПЛЫВАЮЩИЕ КАРТОЧКИ (Flyout Cards) ─── */
@@ -689,6 +888,7 @@
             -webkit-overflow-scrolling: touch;
             scrollbar-width: thin;
             z-index: 35;
+            contain: layout style paint;
             background-color: var(--surface-card);
             background-image: var(--glass-caustic-top), var(--glass-sheen);
             background-repeat: no-repeat;
@@ -704,6 +904,18 @@
             will-change: transform, opacity, clip-path;
             transform-origin: bottom center;
             transition: border-radius 0.25s ease;
+        }
+
+        /* Защита от переполнения экрана карточками в ландшафтном режиме мобильных устройств (TASK-031) */
+        @media (orientation: landscape) {
+            #macrosCard,
+            #filesCard,
+            #settingsCard,
+            #statsCard,
+            .flyout-card {
+                max-height: calc(100dvh - 56px) !important;
+                bottom: calc(max(8px, env(safe-area-inset-bottom)) + 44px) !important;
+            }
         }
 
         .flyout-card > * {
@@ -1096,6 +1308,10 @@
             background: var(--surface-glass-hover);
         }
 
+        .settings-logout-row:hover {
+            background: rgba(244, 63, 94, 0.15) !important;
+        }
+
         .settings-menu-row:active {
             transform: scale(0.985);
             background: rgba(255, 255, 255, 0.12);
@@ -1261,23 +1477,78 @@
             margin-bottom: 16px;
         }
 
-        /* Кнопки разрешения и FPS в точности по Фото 2 */
+        /* Компактные сегментированные горизонтальные селекторы разрешения и FPS (TASK-031, TASK-035) */
         .settings-grid-res {
             display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            gap: 8px;
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            background: rgba(0, 0, 0, 0.28);
+            border: 1px solid var(--surface-glass-border);
+            border-radius: 12px;
+            padding: 4px;
+            gap: 4px;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .settings-grid-res::-webkit-scrollbar {
+            display: none;
         }
 
         .settings-grid-res .settings-opt-btn {
-            flex: 1 1 calc(33.333% - 8px);
-            min-width: 95px;
+            flex: 1 0 auto;
+            min-width: fit-content;
+            padding: 8px 12px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+            background: transparent;
+            box-shadow: none;
+            white-space: nowrap;
+            font-size: 12px;
+            font-weight: 600;
         }
 
         .settings-grid-fps {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 8px;
+            display: flex;
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            background: rgba(0, 0, 0, 0.28);
+            border: 1px solid var(--surface-glass-border);
+            border-radius: 12px;
+            padding: 4px;
+            gap: 4px;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .settings-grid-fps::-webkit-scrollbar {
+            display: none;
+        }
+
+        .settings-grid-fps .settings-opt-btn {
+            flex: 1 0 auto;
+            min-width: 44px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+            background: transparent;
+            box-shadow: none;
+            white-space: nowrap;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .settings-custom-fps-wrap {
+            flex: 1 0 60px;
+            min-width: 60px;
+        }
+
+        .settings-custom-fps-wrap input {
+            padding: 8px 4px !important;
+            font-size: 12px !important;
+            border-radius: 8px !important;
+            background: rgba(255, 255, 255, 0.06) !important;
+            border: 1px solid var(--surface-glass-border) !important;
         }
 
         .settings-opt-btn {
@@ -1806,11 +2077,15 @@
             margin: 14px;
             border-radius: 24px;
             box-shadow: 0 0 50px rgba(56, 189, 248, 0.3), inset 0 0 40px rgba(2, 132, 199, 0.2);
-            animation: pulseGlow 1.5s infinite alternate;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            #dropOverlay.active {
+                animation: pulseGlow 1.5s infinite alternate;
+            }
         }
         @keyframes pulseGlow {
-            0% { border-color: rgba(56, 189, 248, 0.4); }
-            100% { border-color: rgba(56, 189, 248, 1); }
+            0% { opacity: 0.84; }
+            100% { opacity: 1; }
         }
         #dropOverlay.active {
             display: flex;
@@ -2120,8 +2395,8 @@
             top: max(56px, calc(env(safe-area-inset-top) + 48px));
             right: 16px;
             background: rgba(15, 23, 42, 0.88);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: var(--surface-blur);
+            -webkit-backdrop-filter: var(--surface-blur);
             border: 1px solid var(--primary-glow);
             border-radius: 20px;
             padding: 6px 12px;
@@ -2337,6 +2612,192 @@
             to { opacity: 1; transform: scale(1); }
         }
 
+        /* ─── ОВЕРЛЕЙ ПОДКЛЮЧЕНИЯ И СТАРТА ПОТОКА ─── */
+        .connecting-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: rgba(7, 11, 20, 0.88);
+            backdrop-filter: blur(28px) saturate(180%);
+            -webkit-backdrop-filter: blur(28px) saturate(180%);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+            transition: opacity 0.3s ease, visibility 0.3s ease;
+        }
+
+        .connecting-card {
+            background: var(--surface-card);
+            backdrop-filter: var(--surface-blur);
+            -webkit-backdrop-filter: var(--surface-blur);
+            border: 1px solid var(--surface-glass-border);
+            padding: 32px 28px;
+            border-radius: var(--radius-card, 20px);
+            box-shadow: var(--shadow-card);
+            text-align: center;
+            max-width: 400px;
+            width: calc(100% - 32px);
+            animation: fadeInScale 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+            box-sizing: border-box;
+            color: var(--text-main);
+        }
+
+        .connecting-icon-pulse {
+            width: 56px;
+            height: 56px;
+            margin: 0 auto 16px;
+            position: relative;
+        }
+
+        .connecting-spinner {
+            width: 100%;
+            height: 100%;
+            animation: connectSpin 1.2s linear infinite;
+        }
+
+        .spinner-track {
+            stroke: rgba(255, 255, 255, 0.12);
+        }
+
+        .spinner-head {
+            stroke: #0a84ff;
+            stroke-dasharray: 45, 150;
+            stroke-dashoffset: 0;
+            stroke-linecap: round;
+        }
+
+        @keyframes connectSpin {
+            100% { transform: rotate(360deg); }
+        }
+
+        .connecting-card h3 {
+            font-size: 19px;
+            font-weight: 600;
+            margin: 0 0 8px;
+            letter-spacing: -0.01em;
+            color: #ffffff;
+        }
+
+        .connecting-card p#connectingStatus {
+            font-size: 13.5px;
+            color: var(--text-muted);
+            margin: 0 0 16px;
+        }
+
+        .connecting-notice {
+            background: rgba(56, 189, 248, 0.08);
+            border: 1px solid rgba(56, 189, 248, 0.25);
+            border-radius: 12px;
+            padding: 12px;
+            margin-top: 14px;
+            text-align: left;
+            animation: fadeInScale 0.25s ease;
+        }
+
+        .connecting-notice-header {
+            font-size: 12px;
+            font-weight: 600;
+            color: #38bdf8;
+            margin-bottom: 4px;
+        }
+
+        .connecting-notice p {
+            font-size: 11.5px;
+            color: #94a3b8;
+            margin: 0 0 8px;
+            line-height: 1.4;
+        }
+
+        .connecting-lan-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .overlay-link-btn {
+            display: inline-block;
+            background: rgba(10, 132, 255, 0.2);
+            border: 1px solid rgba(10, 132, 255, 0.4);
+            color: #60a5fa;
+            text-decoration: none;
+            padding: 6px 10px;
+            border-radius: 8px;
+            font-size: 11px;
+            font-weight: 600;
+            font-family: var(--font-mono);
+            transition: all 0.15s ease;
+        }
+
+        .overlay-link-btn:hover {
+            background: rgba(10, 132, 255, 0.35);
+            color: #ffffff;
+            transform: translateY(-1px);
+        }
+
+        .connecting-error-box {
+            background: rgba(244, 63, 94, 0.1);
+            border: 1px solid rgba(244, 63, 94, 0.3);
+            border-radius: 12px;
+            padding: 14px;
+            margin-top: 14px;
+            text-align: left;
+            animation: fadeInScale 0.25s ease;
+        }
+
+        .connecting-error-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #fb7185;
+            margin-bottom: 6px;
+        }
+
+        .connecting-error-box p {
+            font-size: 12px;
+            color: #cbd5e1;
+            margin: 0 0 12px;
+            line-height: 1.4;
+        }
+
+        .connecting-actions {
+            display: flex;
+            gap: 8px;
+        }
+
+        .connecting-btn {
+            flex: 1;
+            padding: 9px 12px;
+            border-radius: 10px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            border: none;
+            transition: all 0.15s ease;
+        }
+
+        .connecting-btn.primary {
+            background: var(--primary-gradient);
+            color: #ffffff;
+            box-shadow: 0 4px 12px rgba(10, 132, 255, 0.3);
+        }
+
+        .connecting-btn.primary:hover {
+            opacity: 0.92;
+            transform: translateY(-1px);
+        }
+
+        .connecting-btn.secondary {
+            background: rgba(255, 255, 255, 0.08);
+            color: #e2e8f0;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
+        .connecting-btn.secondary:hover {
+            background: rgba(255, 255, 255, 0.14);
+        }
+
         /* ─── ИГРОВОЙ РЕЖИМ: АНИМАЦИИ И СТИЛИ ─── */
         /* Анимация сжатия на стике и плавного уезда тулбара вправо */
         #bottomDock.dock-game-exit {
@@ -2405,8 +2866,8 @@
             height: 44px;
             border-radius: 50%;
             background: rgba(15, 23, 42, 0.82);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: var(--surface-blur);
+            -webkit-backdrop-filter: var(--surface-blur);
             border: 1px solid var(--surface-glass-border);
             color: #fff;
             display: none;
@@ -2460,8 +2921,8 @@
             border-radius: 50%;
             background: radial-gradient(circle, rgba(30, 41, 59, 0.45) 0%, rgba(15, 23, 42, 0.7) 100%);
             border: 2px solid rgba(255, 255, 255, 0.15);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
+            backdrop-filter: var(--surface-blur);
+            -webkit-backdrop-filter: var(--surface-blur);
             position: relative;
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 0 15px rgba(2, 132, 199, 0.15);
         }
@@ -2526,8 +2987,8 @@
             border-radius: 50%;
             background: rgba(15, 23, 42, 0.65);
             border: 1.5px solid rgba(255, 255, 255, 0.18);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: var(--surface-blur);
+            -webkit-backdrop-filter: var(--surface-blur);
             color: #fff;
             font-weight: 700;
             font-size: 13px;
@@ -2612,9 +3073,56 @@
             #statusText {
                 max-width: 85px;
             }
-            #topTelemetry .lan-tag,
-            #topTelemetry #decoderBadge {
+        }
+
+        /* Десктоп с мышью: скрываем сенсорный трекпад и экранную клавиатуру */
+        @media (hover: hover) and (pointer: fine) {
+            #pillKeyboard, #pillTrackpad {
                 display: none !important;
+            }
+        }
+
+        /* Мобильный компактный док и телеметрия (< 480px) */
+        @media (max-width: 480px) {
+            #bottomDock {
+                gap: 4px;
+                padding: 4px 6px;
+                bottom: max(10px, env(safe-area-inset-bottom));
+            }
+            .dock-group {
+                gap: 3px;
+            }
+            .dock-pill {
+                padding: 6px;
+                font-size: 13px;
+            }
+            #logoutBtn {
+                display: none !important;
+            }
+            #topTelemetry {
+                gap: 2px;
+                padding: 3px 8px;
+                font-size: 10px;
+            }
+            #topTelemetry #resBadge {
+                display: none !important;
+            }
+            #topTelemetry .telemetry-tag {
+                padding: 1px 3px;
+                font-size: 10px;
+                background: transparent !important;
+                border: none !important;
+            }
+            #topTelemetry .telemetry-tag:not(:first-of-type):not(:empty)::before {
+                content: "·";
+                margin-right: 3px;
+                opacity: 0.6;
+            }
+            #statusText {
+                max-width: 65px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
             }
         }
 
@@ -2714,14 +3222,14 @@
         /* ─── ТЕМАТИЧЕСКИЕ ПЕРЕОПРЕДЕЛЕНИЯ (Theme Specific Nuances) ─── */
         /* 1. Классический стиль (Classic DeskRemote) */
         [data-theme="classic"] .dock-pill.active,
-        :root:not([data-theme="liquid-glass"]) .dock-pill.active {
+        :root:not([data-theme="liquid-glass"]):not([data-theme="glass-surface"]) .dock-pill.active {
             background: var(--primary-gradient) !important;
             border-color: rgba(255, 255, 255, 0.25) !important;
             color: #FFFFFF !important;
             box-shadow: 0 0 15px rgba(2, 132, 199, 0.5) !important;
         }
         [data-theme="classic"] .settings-opt-btn.active,
-        :root:not([data-theme="liquid-glass"]) .settings-opt-btn.active {
+        :root:not([data-theme="liquid-glass"]):not([data-theme="glass-surface"]) .settings-opt-btn.active {
             background: var(--primary-gradient) !important;
             border-color: var(--primary-glow) !important;
             color: #FFFFFF !important;
@@ -2741,5 +3249,495 @@
             color: #FFFFFF !important;
             box-shadow: 0 0 12px rgba(10, 132, 255, 0.3) !important;
         }
+
+        /* 3. GlassSurface (Vue Bits) */
+        [data-theme="glass-surface"] .dock-pill.active {
+            background: rgba(167, 139, 250, 0.35) !important;
+            border-color: rgba(192, 132, 252, 0.6) !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 16px rgba(167, 139, 250, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.3) !important;
+        }
+        [data-theme="glass-surface"] .settings-opt-btn.active {
+            background: rgba(167, 139, 250, 0.35) !important;
+            border-color: rgba(192, 132, 252, 0.6) !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 12px rgba(167, 139, 250, 0.4) !important;
+        }
+
+        /* ─── Drag-out контекстное меню файлов ─── */
+        .file-context-menu {
+            position: fixed;
+            z-index: 9999;
+            background: rgba(20, 24, 40, 0.97);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 14px;
+            padding: 6px;
+            min-width: 200px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+            animation: fadeInUp 0.15s ease;
+        }
+
+        .file-context-menu-btn {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            padding: 10px 12px;
+            background: none;
+            border: none;
+            border-radius: 10px;
+            color: #fff;
+            font-size: 13px;
+            cursor: pointer;
+            text-align: left;
+            transition: background 0.15s ease;
+        }
+
+        .file-context-menu-btn:hover {
+            background: rgba(56, 189, 248, 0.15);
+        }
+
+        .file-context-menu-btn.cancel {
+            color: var(--text-muted);
+        }
+
+        .file-context-menu-btn.cancel:hover {
+            background: rgba(255, 255, 255, 0.06);
+        }
+
+        /* Сегменты и маркеры этапов задержки */
+        .pipeline-bar-wrapper {
+            margin-top: 8px;
+            display: flex;
+            height: 10px;
+            border-radius: 5px;
+            overflow: hidden;
+            background: rgba(255, 255, 255, 0.06);
+            gap: 2px;
+        }
+
+        .pipe-seg {
+            width: 25%;
+            transition: width 0.3s;
+        }
+        .pipe-seg-server { background: var(--pipe-server); }
+        .pipe-seg-network { background: var(--pipe-network); }
+        .pipe-seg-decode { background: var(--pipe-decode); }
+        .pipe-seg-render { background: var(--pipe-render); }
+
+        .pipe-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .pipe-dot-server { background: var(--pipe-server); }
+        .pipe-dot-network { background: var(--pipe-network); }
+        .pipe-dot-decode { background: var(--pipe-decode); }
+        .pipe-dot-render { background: var(--pipe-render); }
+
+        .pipeline-bottleneck-val {
+            color: var(--accent-green);
+            font-weight: 600;
+        }
+
+        .settings-check {
+            color: var(--primary);
+            font-size: 16px;
+            font-weight: bold;
+        }
+
+        .btn-save-tunnel {
+            width: 100%;
+            padding: 13px;
+            background: var(--primary-gradient);
+            border: none;
+            border-radius: 12px;
+            color: #fff;
+            font-weight: 600;
+            font-size: 14px;
+            cursor: pointer;
+            box-shadow: var(--shadow-dock);
+            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .btn-save-tunnel:hover {
+            transform: translateY(-1px);
+            filter: brightness(1.08);
+        }
+        .btn-save-tunnel:active {
+            transform: scale(0.985);
+        }
+
+        /* ─── КАТЕГОРИЯ D: НОВАЯ ФУНКЦИОНАЛЬНОСТЬ, МУЛЬТИМЕДИА И СИСТЕМНОЕ УПРАВЛЕНИЕ ─── */
+        /* 1. Аудио: Микро-слайдер громкости и мини-эквалайзер (#pillAudio) */
+        .audio-pill-wrapper {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+        }
+
+        .audio-eq-bars {
+            display: inline-flex;
+            align-items: flex-end;
+            gap: 2px;
+            height: 13px;
+            margin-left: 2px;
+        }
+
+        .audio-eq-bars .eq-bar {
+            width: 2px;
+            background: var(--accent-green, #34d399);
+            border-radius: 1px;
+            animation: eqAnim 0.75s ease-in-out infinite alternate;
+        }
+
+        .audio-eq-bars .bar-1 { height: 35%; animation-delay: 0.1s; }
+        .audio-eq-bars .bar-2 { height: 85%; animation-delay: 0.3s; }
+        .audio-eq-bars .bar-3 { height: 55%; animation-delay: 0.2s; }
+
+        @keyframes eqAnim {
+            0% { height: 25%; }
+            50% { height: 90%; }
+            100% { height: 40%; }
+        }
+
+        .audio-volume-flyout {
+            position: absolute;
+            bottom: calc(100% + 10px);
+            left: 50%;
+            transform: translateX(-50%) translateY(8px) scale(0.95);
+            background: var(--surface-glass-bg);
+            backdrop-filter: var(--glass-blur);
+            -webkit-backdrop-filter: var(--glass-blur);
+            border: 1px solid var(--surface-glass-border);
+            border-radius: 14px;
+            padding: 8px 6px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+            z-index: 1000;
+            width: 38px;
+        }
+
+        /* Hover bridge: bridges the 10px gap between #pillAudio and the flyout so :hover is not lost when moving cursor up */
+        .audio-volume-flyout::after {
+            content: '';
+            position: absolute;
+            bottom: -14px;
+            left: 0;
+            right: 0;
+            height: 14px;
+            background: transparent;
+        }
+
+        .audio-pill-wrapper:hover .audio-volume-flyout,
+        .audio-pill-wrapper.show-volume .audio-volume-flyout {
+            opacity: 1;
+            pointer-events: auto;
+            transform: translateX(-50%) translateY(0) scale(1);
+        }
+
+        .audio-vol-header {
+            font-size: 10px;
+            font-weight: 700;
+            color: var(--text-main);
+            letter-spacing: -0.5px;
+            text-align: center;
+        }
+
+        .audio-slider-track {
+            height: 70px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .audio-range-slider {
+            -webkit-appearance: slider-vertical;
+            appearance: slider-vertical;
+            writing-mode: vertical-lr;
+            direction: rtl;
+            width: 6px;
+            height: 65px;
+            background: rgba(255, 255, 255, 0.15);
+            border-radius: 4px;
+            outline: none;
+            cursor: pointer;
+            accent-color: var(--primary, #38bdf8);
+        }
+
+        /* 2. Макросы: Пользовательские макросы в localStorage (#macrosCard) */
+        .macros-section-header {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+            padding: 0 2px;
+        }
+
+        .macros-section-title {
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: var(--text-muted);
+        }
+
+        .custom-macros-header {
+            margin-top: 14px;
+            justify-content: space-between;
+        }
+
+        .btn-add-macro {
+            background: rgba(2, 132, 199, 0.2);
+            border: 1px solid var(--primary-glow);
+            color: var(--primary);
+            border-radius: 8px;
+            padding: 3px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+
+        .btn-add-macro:hover {
+            background: var(--primary);
+            color: #fff;
+        }
+
+        .add-macro-form {
+            background: rgba(15, 23, 42, 0.6);
+            border: 1px solid var(--surface-glass-border);
+            border-radius: 12px;
+            padding: 10px;
+            margin-bottom: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .macro-form-fields {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .macro-form-input, .macro-form-select {
+            background: rgba(30, 41, 59, 0.8);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 8px;
+            color: var(--text-main);
+            padding: 7px 10px;
+            font-size: 12px;
+            outline: none;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        .macro-form-input:focus, .macro-form-select:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.3);
+        }
+
+        .macro-form-btns {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 2px;
+        }
+
+        .macro-btn-secondary {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-muted);
+            border-radius: 8px;
+            padding: 5px 12px;
+            font-size: 11px;
+            cursor: pointer;
+        }
+
+        .macro-btn-primary {
+            background: var(--primary-gradient);
+            border: none;
+            color: #fff;
+            font-weight: 600;
+            border-radius: 8px;
+            padding: 5px 14px;
+            font-size: 11px;
+            cursor: pointer;
+        }
+
+        .custom-macro-card {
+            position: relative;
+        }
+
+        .macro-delete-btn {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            background: rgba(239, 68, 68, 0.2);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            color: #f87171;
+            border-radius: 50%;
+            width: 18px;
+            height: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            cursor: pointer;
+            opacity: 0.6;
+            transition: opacity 0.15s ease, transform 0.15s ease;
+        }
+
+        .custom-macro-card:hover .macro-delete-btn {
+            opacity: 1;
+        }
+
+        .macro-delete-btn:hover {
+            transform: scale(1.15);
+            background: #ef4444;
+            color: #fff;
+        }
+
+        /* 3. Живой график телеметрии (SVG Sparkline за 30 секунд в #statsCard) */
+        .stats-sparkline-card {
+            background: rgba(15, 23, 42, 0.65);
+            border: 1px solid var(--surface-glass-border);
+            border-radius: 14px;
+            padding: 10px 12px;
+            margin-bottom: 12px;
+        }
+
+        .sparkline-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 6px;
+        }
+
+        .sparkline-title {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-main);
+        }
+
+        .sparkline-legend-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 10px;
+        }
+
+        .sparkline-legend-tag {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            color: var(--text-muted);
+        }
+
+        .legend-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+        }
+
+        .dot-rtt {
+            background: #a855f7;
+            box-shadow: 0 0 6px rgba(168, 85, 247, 0.6);
+        }
+
+        .dot-bitrate {
+            background: #38bdf8;
+            box-shadow: 0 0 6px rgba(56, 189, 248, 0.6);
+        }
+
+        .sparkline-svg-box {
+            width: 100%;
+            height: 60px;
+            overflow: hidden;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, 0.25);
+        }
+
+        .sparkline-svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* 4. Поиск файлов в проводнике (#filesCard) */
+        .files-search-wrap {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 8px;
+            padding: 4px 8px;
+            margin: 6px 0 8px 0;
+        }
+
+        .files-search-icon {
+            font-size: 12px;
+            opacity: 0.7;
+        }
+
+        .files-search-input {
+            flex: 1;
+            background: transparent;
+            border: none;
+            outline: none;
+            color: var(--text-main);
+            font-size: 12px;
+            box-sizing: border-box;
+        }
+
+        .files-search-input::placeholder {
+            color: var(--text-muted);
+            opacity: 0.7;
+        }
+
+        .files-search-clear {
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            cursor: pointer;
+            font-size: 12px;
+            padding: 0 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .files-search-clear:hover {
+            color: #fff;
+        }
+
+        /* 5. Трекпад: подсказка жестов */
+        .trackpad-hint-box {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            text-align: center;
+            pointer-events: none;
+            user-select: none;
+        }
+
+        .trackpad-gesture-hint {
+            font-size: 10.5px;
+            color: var(--text-muted);
+            opacity: 0.75;
+        }
+
 
     

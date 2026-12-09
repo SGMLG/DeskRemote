@@ -270,7 +270,7 @@ func runSessionWorker(ipcAddr, token string, sessionID uint32) (err error) {
 					}
 					continue
 				}
-				if inputMsg.Type == "request_keyframe" {
+				if inputMsg.Type == "request_keyframe" || inputMsg.Type == "force-keyframe" || inputMsg.Type == "force_keyframe" {
 					broadcaster.RequestKeyframe()
 					continue
 				}

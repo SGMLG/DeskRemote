@@ -41,3 +41,9 @@ audit_screenshots/
 deskremote.log.old
 *.sdp
 
+# Local self-signed TLS certificates and private keys
+*.pem
+*.crt
+*.key
+
+

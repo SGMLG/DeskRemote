@@ -417,3 +417,61 @@ func TestIPCSafeWriteConcurrency(t *testing.T) {
 	}
 	t.Log("IPCSafeWriteConcurrency verified: 100 concurrent safeWrite frames read without corruption")
 }
+
+func TestWindowManagerCachingAndParallelism(t *testing.T) {
+	wins := ListActiveWindows()
+	if len(wins) == 0 {
+		t.Skip("No active windows found to test thumbnail caching")
+	}
+
+	// 1. Verify globalIconCache caching and negative caching
+	testNonexistent := "C:\\nonexistent_test_app_42.exe"
+	res1 := ExtractAppIconAsPNG(testNonexistent)
+	if res1 != "" {
+		t.Fatalf("Expected empty string for non-existent exe, got %s", res1)
+	}
+	globalIconCacheMu.RLock()
+	cachedVal, exists := globalIconCache[testNonexistent]
+	globalIconCacheMu.RUnlock()
+	if !exists || cachedVal != "" {
+		t.Fatalf("Expected negative cache entry in globalIconCache, exists=%v, val=%q", exists, cachedVal)
+	}
+	res2 := ExtractAppIconAsPNG(testNonexistent)
+	if res2 != "" {
+		t.Fatalf("Expected cached empty string, got %s", res2)
+	}
+
+	for _, w := range wins {
+		if w.Process != "" && len(w.Icon) > 0 {
+			globalIconCacheMu.RLock()
+			cacheSize := len(globalIconCache)
+			globalIconCacheMu.RUnlock()
+			if cacheSize > 0 {
+				t.Logf("globalIconCache contains %d icons", cacheSize)
+				break
+			}
+		}
+	}
+
+	// 2. Verify thumbnail caching
+	targetHwnd := uintptr(wins[0].HWND)
+	thumb1, err1 := CaptureWindowThumbnail(targetHwnd, 300)
+	if err1 != nil {
+		t.Skipf("CaptureWindowThumbnail failed for HWND %v: %v", targetHwnd, err1)
+	}
+	thumb2, err2 := CaptureWindowThumbnail(targetHwnd, 300)
+	if err2 != nil {
+		t.Fatalf("Second CaptureWindowThumbnail failed: %v", err2)
+	}
+	if !bytes.Equal(thumb1, thumb2) {
+		t.Fatal("Expected second thumbnail call to return identical cached data")
+	}
+
+	// 3. Verify parallel thumbnail captures
+	hwnds := make([]uintptr, 0, len(wins))
+	for _, w := range wins {
+		hwnds = append(hwnds, uintptr(w.HWND))
+	}
+	parallelResults := CaptureWindowThumbnailsParallel(hwnds, 200)
+	t.Logf("CaptureWindowThumbnailsParallel captured %d/%d thumbnails concurrently", len(parallelResults), len(hwnds))
+}

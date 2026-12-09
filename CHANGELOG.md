@@ -5,6 +5,176 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.20.0] - 2026-11-24
+
+### Added & Enhanced (Архитектурные оптимизации, производительность и AMOLED)
+- **Динамическая генерация ключевых кадров IDR по запросу клиента (TASK-121)**:
+  - В обработчик DataChannel (`webrtc_session.go`, `capture.go`, `worker_windows.go`) добавлена поддержка строковых и JSON-команд `{"type": "request_keyframe"}` и `force-keyframe` / `force_keyframe`.
+  - Устранена необходимость перезапуска конвейера FFmpeg при запросе ключевого кадра: cached parameter sets (SPS/PPS для H.264, VPS/SPS/PPS для HEVC) внедряются непосредственно в поток данных без прерывания видеосеанса и без черного экрана.
+  - Устранено дублирование SPS/PPS параметров на всех последующих P-кадрах: флаг `keyframeRequested` сбрасывается атомарно (`CompareAndSwap`) сразу после инжекции в первый же кадр.
+  - Клиенту отправляется мгновенный ACK подтверждения через DataChannel (`keyframe_ack`).
+  - Добавлены методы `ForceKeyframe()` на `*ScreenBroadcaster` и `*SessionManager`.
+- **Кэширование GDI дескрипторов и оптимизация диспетчера окон (TASK-127, TASK-128)**:
+  - В `windows_mgr.go` реализовано персистентное кэширование иконок приложений `globalIconCache` с блокировками чтения/записи `sync.RWMutex` и негативным кэшированием, исключающее повторные обращения к Win32 GDI и утечки дескрипторов `HICON`, `HDC` и `HBITMAP`.
+  - Внедрен семафор пула воркеров `thumbnailSem` (до 4 параллельных захватов) и LRU/TTL кэш миниатюр окон `thumbnailCache` (TTL 1.5 с) для защиты пула GDI и мгновенного отображения попапа Task Switcher.
+  - Добавлена функция параллельного захвата миниатюр нескольких окон `CaptureWindowThumbnailsParallel`.
+  - Исправлен даунскейлинг в `CaptureWindowThumbnail`: исключено растяжение миниатюр при ширине окна менее 360 пикселей.
+- **Тема оформления «AMOLED Pure Black» (TASK-012)**:
+  - Добавлена новая тема `amoled` («AMOLED Pure Black») в `webapp.css`, `index.html` и `webapp.js`.
+  - Чистый черный фон `#000000`, нулевое размытие карточек (`backdrop-filter: none !important`), контрастные тонкие границы `1px solid rgba(255, 255, 255, 0.15)` для максимальной энергоэффективности OLED-дисплеев.
+  - Исправлены селекторы в `webapp.css`: чисто черный фон `#000000` и полное отключение блюра применены к `#container`, `#authModal`, `.connecting-overlay`, `#dropOverlay`, `#bottomDock`, `#windowsCard` и `.audio-volume-flyout`.
+  - Динамическое обновление системного цвета статус-бара `<meta name="theme-color">` до чистого `#000000`.
+- **Сегментированные горизонтальные селекторы и защита ландшафтного режима (TASK-031, TASK-035)**:
+  - В карточке настроек `#settingsCard` селекторы разрешения экрана (`.settings-grid-res`) и FPS (`.settings-grid-fps`) переведены в компактные горизонтальные сегментированные контролы со скроллом без полос прокрутки.
+  - Добавлена строгая защита от переполнения экрана по высоте в ландшафтном режиме мобильных устройств (`max-height: calc(100dvh - 56px) !important`) для всех всплывающих карточек (`#macrosCard`, `#filesCard`, `#settingsCard`, `#statsCard`, `.flyout-card`).
+- **Оптимизация SVG-фильтра преломления для мобильных GPU (TASK-014)**:
+  - В фильтре `#glassFilterVueBits` (`index.html`, `webapp.js`) радиус `feGaussianBlur` оптимизирован с 0.7 до 0.4.
+  - Масштаб смещения `distortionScale` снижен со 180 до 90, что предотвращает просадку FPS и разгружает мобильные GPU при декодировании видео 60 FPS.
+
+## [2.19.0] - 2026-11-24
+
+### Added & Enhanced (Category D: Новая функциональность, мультимедиа и системное управление)
+- **Управление громкостью звука и динамический визуализатор (TASK-071, TASK-072, TASK-022, TASK-073)**:
+  - Добавлен вертикальный стеклянный микро-слайдер громкости (`#audioVolumePopup`, `#audioVolumeSlider`) при наведении курсора на десктопе или длительном удержании (Touch Hold 350 мс) на мобильных устройствах кнопки `#pillAudio`.
+  - Реализован динамический 3-полосный визуализатор активности аудиопотока (`#audioEqualizer`) в кнопке дока при активном воспроизведении звука с ПК.
+  - Сохранение и восстановление предпочтительного уровня громкости в `localStorage` (`deskremote_audio_volume`).
+- **Пользовательские макросы в localStorage (TASK-074, TASK-075)**:
+  - В карточку `#macrosCard` добавлен раздел пользовательских макросов с кнопкой «+ Добавить» (`#btnAddMacro`) и интерактивной формой создания (`#addMacroForm`).
+  - Поддержка предустановленных сочетаний (Ctrl+S, Ctrl+Z, Ctrl+Y, Ctrl+A, Ctrl+W, Ctrl+Shift+T, Alt+F4, Win+R, Win+Tab, Win+Shift+S, Ctrl+F, F5, F11) и произвольных кодов клавиш.
+  - Постоянное сохранение пользовательских макросов в браузере (`localStorage`), возможность мгновенного вызова и быстрого удаления по кнопке `✕`.
+- **Живой график телеметрии Sparkline за 30 секунд (TASK-073, TASK-085)**:
+  - В карточку расширенной диагностики `#statsCard` добавлен анимированный SVG-график динамики (`#statsSparklineCard`, `#telemetrySparklineSvg`) с кольцевым 30-секундным буфером.
+  - Синхронное отображение трендов RTT-задержки (фиолетовый `#a855f7`) и принятого битрейта (голубой `#38bdf8`) с градиентной заливкой областей и адаптивной нормализацией осей.
+- **Поиск и живая фильтрация файлов в проводнике (TASK-078, TASK-080)**:
+  - В карточку `#filesCard` интегрирована строка мгновенного поиска файлов (`#filesSearchInput`) с иконкой и кнопкой быстрой очистки (`#filesSearchClearBtn`).
+  - Мгновенная клиентская фильтрация списка файлов и папок в текущей директории без дополнительных сетевых запросов с информативным сообщением при отсутствии совпадений.
+- **Жестовый скролл и клик на сенсорном трекпаде (TASK-075, TASK-042, TASK-047)**:
+  - В зону виртуального трекпада (`#trackpadZone`) добавлена поддержка двухпальцевых жестов:
+    - Вертикальный скролл двумя пальцами с эмуляцией колеса мыши (`mw`, WHEEL_DELTA).
+    - Быстрый тап двумя пальцами для правого клика мыши (RMB) с тактильной отдачей (Haptic Vibration).
+  - Добавлена визуальная подсказка жестов в интерфейс трекпада.
+
+## [2.18.1] - 2026-11-24
+
+### Fixed & Completed
+- **Phase 1: Окончательная ликвидация тестового артефакта и маршрута (TASK-062, TASK-063)**:
+  - Удален неавторизованный маршрут `/liquid-glass` из `http_routes.go` и исключен артефакт `liquid_glass_comparison.html` (80 КБ) из `//go:embed webAssets`, устраняя раздувание бинарника и неавторизованный доступ.
+  - Удален артефакт разработки `liquid_glass_comparison.html` из репозитория.
+  - Обновлен unit-тест `TestLiquidGlassComparisonRouteDecommissioned` в `backend_test.go` с проверкой возврата HTTP 404 и отсутствия файла в `webAssets`.
+  - Добавлена проверка `if r.URL.Path != "/"` в `handleIndexHTML` в `http_routes.go`, предотвращающая перехват несуществующих путей корневым обработчиком.
+  - Очищены оставшиеся неиспользуемые переменные (`windowToastTimer`, `langSwitchBtn` fallback) в `webapp.js`.
+
+- **Phase 2: Завершение нормализации CSS-классов настроек и задержки (TASK-005 – TASK-011)**:
+  - Создан универсальный селектор `.settings-check` для отметок графических декодеров и кодеков, удалены все разнородные инлайн-стили цветов и шрифтов.
+  - Вынесены стили кнопки сохранения туннеля в `.btn-save-tunnel` с градиентом активной темы.
+  - Реализованы структурированные CSS-классы `.pipeline-bar-wrapper`, `.pipe-seg`, `.pipe-dot`, `.pipeline-bottleneck-val` для конвейера Glass-to-Glass задержки вместо множественных инлайн-стилей.
+  - Устранены зашитые HEX-цвета в строках автоадаптации и LAN-рекомендаций, подключены семантические переменные `--primary-glow`, `--primary`, `--accent-green`.
+
+- **Phase 3: Доступность логаута на мобильных и комбинированная телеметрия (TASK-026 – TASK-030)**:
+  - Добавлена строка завершения сеанса (Отключиться) в карточку настроек `#settingsCard` (`#settingsLogoutBtn`), позволяющая пользователям мобильных устройств выходить из сеанса при скрытом `#logoutBtn` в доке.
+  - Внедрен стиль комбинированной капсулы телеметрии на экранах `< 480px`: теги пинга, битрейта и FPS визуально разделяются точками (`·`) в единую компактную строку без фоновых плашек.
+
+## [2.18.0] - 2026-11-24
+
+### Changed & Cleaned
+- **Phase 1: Очистка мертвого кода и рудиментов структуры (TASK-051 – TASK-070)**:
+  - Удален неиспользуемый SVG-оверлей виртуального указателя `#virtualCursor` из [index.html](file:///c:/DeskRemote/index.html) и заглушка `updateVirtualCursorTrackpad` в [webapp.js](file:///c:/DeskRemote/webapp.js).
+  - Устранены фантомные запросы `document.getElementById` к удаленным элементам HUD (`decoderBadge`, `codecBadge`, `lanBadge`, `dockLangLabel`) в [webapp.js](file:///c:/DeskRemote/webapp.js).
+  - Снята жесткая привязка версии в `TestFrontendV25Integration` ([backend_test.go:4322](file:///c:/DeskRemote/backend_test.go#L4322)) с автоматической сверкой против `AppVersion`.
+  - Синхронизирован бейдж версии в настройках [index.html:314](file:///c:/DeskRemote/index.html#L314) и кэш-бастинг ассетов `?v=2.18.0`.
+  - Удален устаревший лог-файл `deskremote.log.old` (10.4 МБ) из корня проекта.
+  - Обновлено правило 4 в [GEMINI.md](file:///c:/DeskRemote/GEMINI.md), отражающее структуру с `webapp.css` и `webapp.js`.
+  - Сохранен маршрут `/liquid-glass` и тестовый файл `liquid_glass_comparison.html` ввиду наличия активного обязательного unit-теста `TestLiquidGlassComparisonRoute`.
+
+- **Phase 2: Нормализация цветовых токенов под активные темы (TASK-001 – TASK-011)**:
+  - Заменены жестко зашитые инлайн HEX-цвета `#curtainBadge` и `#curtainInputBadge` на классы `.tag-curtain` и `.tag-curtain-input` с CSS-переменными `--accent-red` и `--accent-amber`.
+  - Прогресс-бар загрузки файлов переведен с `#38bdf8` на `var(--primary)` и `var(--primary-gradient)`.
+  - Бейджи кодека и эко-режима в настройках переведены на `--primary-glow` и `--accent-green`.
+  - Чекбоксы и подписи декодеров (WebGPU/WebGL2/Video) и кодеков (Auto/HEVC/H.264) нормализованы под токены тем.
+  - Кнопка сохранения настроек туннеля переведена на `var(--primary-gradient)`.
+  - Сегменты Glass-to-Glass задержки `#pipeSegServer`, `#pipeSegNetwork`, `#pipeSegDecode`, `#pipeSegRender` и маркеры этапов переведены на переменные `--pipe-server`, `--pipe-network`, `--pipe-decode`, `--pipe-render` с палитрами для `classic`, `liquid-glass` и `glass-surface`.
+  - Индикатор узкого места `#pipelineBottleneckVal` и блок LAN-рекомендаций переведены на тему оформления.
+
+- **Phase 3: Адаптивность и мобильный компактный док (TASK-026 – TASK-030)**:
+  - Добавлено медиа-правило `@media (hover: hover) and (pointer: fine)` для автоматического скрытия сенсорных кнопок трекпада (`#pillTrackpad`) и экранной клавиатуры (`#pillKeyboard`) на десктопах с мышью, высвобождая 88px ширины тулбара.
+  - Разработан адаптивный компактный режим дока для мобильных экранов (`@media (max-width: 480px)`): сжаты отступы кнопок, скрыта редко используемая кнопка логаута `#logoutBtn` (доступная в настройках).
+  - Оптимизирован бейдж телеметрии `#topTelemetry` на экранах `< 480px`: бейдж разрешения `#resBadge` скрыт по умолчанию для предотвращения горизонтального переполнения, бейджи пинга, битрейта и FPS отображаются в ультракомпактном формате.
+
+## [2.17.2] - 2026-11-14
+
+### Restored
+- **Полный эффект темы `GlassSurface (Vue Bits)` и спекулярного блика во время стрима ([webapp.css](file:///c:/DeskRemote/webapp.css), [webapp.js](file:///c:/DeskRemote/webapp.js), [index.html](file:///c:/DeskRemote/index.html))**:
+  - По запросу пользователя удалено правило `[data-theme="glass-surface"].stream-active`, чтобы 9-шаговый SVG-фильтр преломления `#glassFilterVueBits` (displacement map + хроматическая дисперсия RGB) и перерасчёт при ресайзе продолжали работать и поверх активного видеопотока.
+  - Восстановлен динамический спекулярный блик `updateLightSpecular` для тем `liquid-glass` и `glass-surface` во время стрима с сохранением оптимизированного `requestAnimationFrame`-батчинга и разделения DOM reads/writes.
+  - Обновлена версия ассетов до `?v=2.17.2` и проверка в [backend_test.go](file:///c:/DeskRemote/backend_test.go).
+
+## [2.17.1] - 2026-11-14
+
+### Fixed
+- **Доработка размытия наложенного HUD поверх видео ([webapp.css](file:///c:/DeskRemote/webapp.css), [index.html](file:///c:/DeskRemote/index.html))**:
+  - Плавающие элементы поверх активного 60 FPS видеопотока (`.quality-toast`, `.zoom-badge`, `#gameHUDExitBtn`, `.dpad-base`, `.game-btn`) переведены с жёсткого `blur(16px)`/`blur(12px)` на `--surface-blur`: в теме `classic` размытие полностью отключено (`none`), а в `liquid-glass` и `glass-surface.stream-active` ограничено `8px`.
+  - Обновлён параметр кэш-бастинга ассетов до `?v=2.17.1` в `index.html` и добавлена регрессионная проверка в `TestOptimizationStagesOneToThree` ([backend_test.go](file:///c:/DeskRemote/backend_test.go)).
+
+## [2.17.0] - 2026-11-14
+
+### Added & Changed (Оптимизация по 3 этапам)
+- **Этап 1 — Видеопоток и сеть ([encoder_detect.go](file:///c:/DeskRemote/encoder_detect.go), [capture_presets.go](file:///c:/DeskRemote/capture_presets.go), [capture.go](file:///c:/DeskRemote/capture.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Включён **Zero-Copy VRAM** на AMD AMF (`h264_amf`, `hevc_amf`) с сохранением автоматического fallback в `capture.go` при ошибке драйвера; несуществующий фильтр `scale_amf` заменён на реальный `vpp_amf=w=...:h=...`.
+  - В `h264_amf` и `hevc_amf` добавлены `-enforce_hrd 1` и `-filler_data 0` для строгого соблюдения целевого битрейта и устранения всплесков CBR.
+  - Внедрён адаптивный порог минимального битрейта `dynamicBitrateFloorLocked()` (`1200 kbps` для 1080p+, `800 kbps` для 720p+, `600 kbps` ниже) и подняты пороги GCC (`SendSideBWEInitialBitrate` до `4.5 Mbps`, `SendSideBWEMinBitrate` до `1.0 Mbps`) для сохранения читаемости текста под нагрузкой.
+  - Увеличен гистерезис и кулдаун перезапуска `ffmpeg` в `queueBitrateReconfigureLocked` (`+30% / -25%`, дебаунс `4s`, кулдаун `25s`, общий helper `shouldReconfigureBitrate`), что сокращает лишние переинициализации захвата при джиттере сети.
+- **Этап 2 — Клиентский рендеринг и ввод ([webapp.css](file:///c:/DeskRemote/webapp.css), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - Отключён дорогостоящий `backdrop-filter: blur(24px)` в базовой теме `classic` (`--surface-blur: none`) и при авто-затухании `.hud-dimmed`; в `glass-surface` во время стрима (`.stream-active`) тяжёлый SVG-фильтр переключается на лёгкий `blur(8px) saturate(1.2)`. Добавлена изоляция слоёв `contain: layout style paint`, а анимация `#dropOverlay` переведена на композитируемый `opacity` с поддержкой `prefers-reduced-motion`.
+  - Декодирующий поток `createEncodedStreams()` перенесён напрямую в Render Worker (`msg.type === 'streams'` через Transferable Streams с fallback на main thread), снижая джиттер доставки кадров.
+  - Подключён суб-vsync ввод `pointerrawupdate` (в `isSecureContext` для обычной мыши и Pointer Lock) с кэшированием `getBoundingClientRect()` через `ResizeObserver`, а блики Liquid Glass батчатся в `requestAnimationFrame` и отключаются во время стрима.
+  - Удалён ежесекундный вызов `applyLowLatencyToReceiver()` из `startTelemetryMonitoring()`, а обновление скрытых полей `#statsCard` выполняется только при открытой карточке статистики.
+- **Этап 3 — Доставка ассетов и чистота репозитория ([http_routes.go](file:///c:/DeskRemote/http_routes.go), [index.html](file:///c:/DeskRemote/index.html))**:
+  - Для `/webapp.css` и `/webapp.js` реализованы предсжатие `gzip.BestCompression`, вычисление SHA-256 `ETag`, ответы `304 Not Modified` по `If-None-Match` и `Cache-Control: immutable` для версионированных запросов (`?v=2.17.0`); у `handleIndexHTML` снят `no-store` для поддержки `bfcache`.
+  - Удалены временные отладочные файлы и дампы из корня проекта; добавлен комплексный тест `TestOptimizationStagesOneToThree` в [backend_test.go](file:///c:/DeskRemote/backend_test.go).
+
+## [2.16.2] - 2026-11-13
+
+### Fixed & Changed
+- **Архитектура инициализации и фоллбэков WebGPU / WebGL 2.0 ([webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - **Безопасная инициализация WebGPU без блокировки `OffscreenCanvas`**: `canvas.getContext('webgpu')` теперь вызывается только после успешного создания `GPUDevice`, шейдеров и `RenderPipeline`. При отказе WebGPU `OffscreenCanvas` остаётся свободным для чистого переключения на WebGL 2.0.
+  - **Отбор аппаратного GPU-адаптера и защита от кросс-GPU копий**: сначала запрашивается системный адаптер по умолчанию (совпадающий с аппаратным `VideoDecoder` на ноутбуках), затем `high-performance`; программные эмуляторы (`isFallbackAdapter`, SwiftShader, llvmpipe, Microsoft Basic Render Driver) отклоняются, чтобы исключить CPU-фризы.
+  - **Каскадная инициализация и low-latency конвейер WebGL 2.0**: добавлен каскад параметров `getContext('webgl2', ...)` (от `{ alpha: false, desynchronized: true, ... }` до базового `{ alpha: false }`) для совместимости с разными драйверами; отключены `BLEND`/`DEPTH_TEST`/`CULL_FACE`; закэшированы `u_texture`/VAO/программа; добавлен однократный fallback на `texImage2D` (`glUseTexImageFallback`) и перехват `webglcontextlost`.
+  - **Горячее переключение без разрыва WebRTC и автоэскалация**: `switchWorkerCanvasAndBackend()` переключает `WebGPU <-> WebGL 2.0` через свежий `<canvas>` и запрос IDR без вызова `setupWebRTC()`, а `backend_render_failed` автоматически переводит рендер `WebGPU -> WebGL 2.0 -> временный HTML5 <video>` без перезаписи настройки пользователя.
+  - **Перепривязка ввода при пересоздании `<canvas>`**: `bindInputEvents()` отслеживает привязку на каждом элементе (`surface._inputBound`), сохраняя работу мыши, тача и колеса после смены бэкенда.
+  - Добавлен тест `TestWebGPUWebGL2InitializationAndFallback` в [backend_test.go](file:///c:/DeskRemote/backend_test.go).
+
+## [2.16.1] - 2026-11-13
+
+### Fixed
+- **Устранение визуальных артефактов при прогрузке экрана и во время работы**:
+  - **Отключение `-intra_refresh_mb` для `h264_amf`** ([encoder_detect.go](file:///c:/DeskRemote/encoder_detect.go)): эмпирическая проверка битового потока показала, что `-intra_refresh_mb 136` отключает генерацию периодических IDR на AMD AMF (только 1 IDR на кадре `0`). Теперь энкодер формирует регулярные свежие IDR по `-g` (`1.0–2.0с`).
+  - **Запрет переотправки устаревшего `lastIDR` и пост-кодировочного выброса P-кадров** ([capture.go](file:///c:/DeskRemote/capture.go)): добавлен счётчик `framesSinceIDR` — старый `lastIDR` больше не отправляется после того, как ушли последующие P-кадры; удалено отбрасывание уже закодированных P-кадров (`AdaptiveFPS`), разрывавшее опорную цепочку `frame_num`; добавлена атомарная упаковка `SPS`/`PPS`/`VPS` + slice в единый Annex-B `Sample` через `buildAnnexBSample`.
+  - **Исправление цепочки опорных кадров и восстановления в WebCodecs Worker** ([webapp.js](file:///c:/DeskRemote/webapp.js)): при сбросе delta-кадра на переполнении очереди сбрасывается `workerHasKeyFrame = false` (без декодирования «битых» P-кадров); `isKeyFrame()` больше не принимает SPS (`nalType === 7`) на P-кадрах с `-header_spacing 1` за ключевой кадр; `msg.type === 'reset'` переконфигурирует `VideoDecoder`; единичная ошибка декодера восстанавливается запросом IDR вместо мгновенного постоянного отката на HTML5 `<video>`.
+  - Добавлен модульный тест `TestArtifactPreventionKeyframeAndDecoderSafety` в [backend_test.go](file:///c:/DeskRemote/backend_test.go).
+
+## [2.16.0] - 2026-11-05
+
+### Added
+- **Новая тема оформления GlassSurface (Vue Bits) с оптической дисперсией**:
+  - Интегрирован оптический SVG-фильтр `#glassFilterVueBits` в `index.html` с расщеплением каналов R, G, B (`feColorMatrix`), смещением каналов (`feDisplacementMap`), склеиванием через `feBlend mode="screen"` и динамическим блюром (`feGaussianBlur`).
+  - Добавлена новая опция темы `GlassSurface (Vue Bits)` в меню выбора тем (`#settingsThemeView`, `btnThemeGlassSurface`, `checkThemeGlassSurface`) с градиентным превью-индикатором RGB.
+  - Реализован генератор динамической карты смещения (`generateVueBitsDisplacementMap`) в `webapp.js`, вычисляющий SVG Displacement Map в Data-URL в зависимости от реальных геометрических размеров активных карточек интерфейса и дока.
+  - Настроены CSS-переменные темы `[data-theme="glass-surface"]` в `webapp.css` с многослойными oklch-тенями, глубокими фасками (`--surface-specular`), радужным контуром дисперсии (`--prism-border`) и стилями активных пилюль дока.
+  - Добавлены проверки целостности новой темы в автоматические тесты `TestFrontendThemesIntegration` в `backend_test.go`.
+
+## [2.15.4] - 2026-10-30
+
+### Fixed
+- **Устранение синего экрана после ввода PIN-кода (Stream Startup & WebRTC P2P)**:
+  - Реализован Liquid Glass **Connecting & Diagnostics Overlay** (`#connectingOverlay`) в [`index.html`](file:///C:/DeskRemote/index.html) и [`webapp.css`](file:///C:/DeskRemote/webapp.css), предотвращающий отображение пустого синего фона контейнера во время WebRTC-рукопожатия и ожидания первого кадра.
+  - Интерактивная карточка подключения в [`webapp.js`](file:///C:/DeskRemote/webapp.js) с неоновым спиннером, живыми статусами согласования и автоматическим плавным скрытием сразу после декодирования первого видеокадра (`firstFrameDecoded` или `video.onloadeddata`).
+  - Таймер помощи (3.5 сек): при задержке P2P-пакетов через интернет пользователю автоматически выводятся кнопки прямого перехода по локальной сети LAN (`HTTPS :8443` / `HTTP :8080`) со сверхнизкой задержкой (1–2 мс).
+  - Информативная диагностика ошибок (`failed` / `disconnected`): при блокировке прямого P2P брандмауэром/NAT отображаются кнопки «Повторить попытку», «Открыть по LAN» и «Ввести PIN заново» вместо пустого экрана.
+  - Автоматический откат на HTML5 Video (`activateVideoFallback`): при сбое воркера WebCodecs (`init_failed` / `error`) видеопоток автоматически переключается на встроенный плеер.
+  - Немедленный запрос ключевого кадра IDR (`broadcaster.RequestKeyframe()` и `requestKeyframe(true)`) сразу при установлении WebRTC-соединения (`connected`), ускоряющий появление картинки на клиенте.
+  - Актуализация списка STUN-серверов в [`webrtc_session.go`](file:///C:/DeskRemote/webrtc_session.go) и [`webapp.js`](file:///C:/DeskRemote/webapp.js): удален нерезолвящийся `stun.yandex.net`, добавлены быстрые и стабильные серверы Google, Cloudflare и Sipnet.
+  - Улучшены уведомления Telegram-бота ([`bot.go`](file:///C:/DeskRemote/bot.go)): четкое разделение ссылок для домашнего Wi-Fi (LAN) и интернета (Cloudflare Tunnel).
+
 ## [2.15.3] - 2026-10-15
 
 ### Added

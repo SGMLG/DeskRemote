@@ -172,19 +172,26 @@ func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string, l
 	}
 
 	lanLine := ""
-	if lanURL != "" {
-		lanLine += fmt.Sprintf("\n🏠 <b>LAN (HTTP):</b> %s", html.EscapeString(lanURL))
+	if httpsURL != "" || lanURL != "" {
+		lanLine = "\n\n🏠 <b>В одной сети Wi-Fi (без задержек NAT, 1-2 мс):</b>"
+		if httpsURL != "" {
+			lanLine += fmt.Sprintf("\n🔒 <b>LAN (HTTPS):</b> %s", html.EscapeString(httpsURL))
+		}
+		if lanURL != "" {
+			lanLine += fmt.Sprintf("\n🌐 <b>LAN (HTTP):</b> %s", html.EscapeString(lanURL))
+		}
 	}
-	if httpsURL != "" {
-		lanLine += fmt.Sprintf("\n🔒 <b>LAN (HTTPS):</b> %s", html.EscapeString(httpsURL))
+
+	wanLine := ""
+	if url != "" {
+		wanLine = fmt.Sprintf("\n🌍 <b>Вне дома (через Интернет):</b>\n%s", html.EscapeString(url))
 	}
 
 	msg := fmt.Sprintf(
 		"🟢 <b>DeskRemote готов к подключению!</b>\n\n"+
-			"🔗 <b>Ссылка:</b> %s%s\n"+
-			"🔑 <b>PIN-код:</b> <code>%s</code>\n"+
-			"⏱ <i>Сервер запущен и транслирует экран в реальном времени.</i>",
-		html.EscapeString(url), lanLine, html.EscapeString(pin),
+			"🔑 <b>PIN-код:</b> <code>%s</code>%s%s\n\n"+
+			"💡 <i>Если вы дома в одной Wi-Fi сети — открывайте локальную ссылку LAN для мгновенного отклика.</i>",
+		html.EscapeString(pin), wanLine, lanLine,
 	)
 
 	_ = b.sendMessage(b.allowedChatID, msg, b.mainKeyboard())
@@ -342,15 +349,18 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 			_ = b.sendMessage(chatID, "⏳ Туннель и сеть инициализируются, подождите пару секунд...", b.mainKeyboard())
 			return
 		}
-		reply := "🔗 <b>Актуальные ссылки DeskRemote:</b>\n"
+		reply := "🔗 <b>Актуальные адреса подключения DeskRemote:</b>\n"
+		if lanHTTPS != "" || lanURL != "" {
+			reply += "\n🏠 <b>В одной сети Wi-Fi (1-2 мс):</b>\n"
+			if lanHTTPS != "" {
+				reply += fmt.Sprintf("🔒 <b>LAN (HTTPS):</b> %s\n", html.EscapeString(lanHTTPS))
+			}
+			if lanURL != "" {
+				reply += fmt.Sprintf("🌐 <b>LAN (HTTP):</b> %s\n", html.EscapeString(lanURL))
+			}
+		}
 		if url != "" {
-			reply += fmt.Sprintf("🌐 <b>Туннель:</b> %s\n", html.EscapeString(url))
-		}
-		if lanURL != "" {
-			reply += fmt.Sprintf("🏠 <b>LAN (HTTP):</b> %s\n", html.EscapeString(lanURL))
-		}
-		if lanHTTPS != "" {
-			reply += fmt.Sprintf("🔒 <b>LAN (HTTPS):</b> %s\n", html.EscapeString(lanHTTPS))
+			reply += fmt.Sprintf("\n🌍 <b>Вне дома (через Интернет):</b>\n%s\n", html.EscapeString(url))
 		}
 		reply += fmt.Sprintf("\n🔑 <b>PIN-код:</b> <code>%s</code>", html.EscapeString(b.getActivePIN()))
 		_ = b.sendMessage(chatID, reply, b.mainKeyboard())

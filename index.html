@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="DeskRemote">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     <link rel="apple-touch-icon" href="/icon.svg">
-    <link rel="stylesheet" href="./webapp.css">
+    <link rel="stylesheet" href="./webapp.css?v=2.20.0">
     <script>
         (function() {
             var t = 'classic';
@@ -26,7 +26,7 @@
     </script>
 </head>
 <body>
-    <!-- SVG Фильтр оптического преломления Liquid Glass -->
+    <!-- SVG Фильтры оптического преломления Liquid Glass и GlassSurface (Vue Bits) -->
     <svg style="position: absolute; width: 0; height: 0; pointer-events: none;" aria-hidden="true">
         <defs>
             <filter id="lensRefraction" x="-20%" y="-20%" width="140%" height="140%" filterUnits="objectBoundingBox">
@@ -35,6 +35,48 @@
                 <feMerge>
                     <feMergeNode in="distorted" />
                 </feMerge>
+            </filter>
+
+            <!-- Фильтр GlassSurface (Vue Bits): расщепление RGB каналов + Displacement Map + дисперсия -->
+            <filter id="glassFilterVueBits" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%">
+                <feImage id="glassFeImage" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map" />
+
+                <feDisplacementMap id="glassRedChannel" in="SourceGraphic" in2="map" result="dispRed" />
+                <feColorMatrix
+                    in="dispRed"
+                    type="matrix"
+                    values="1 0 0 0 0
+                            0 0 0 0 0
+                            0 0 0 0 0
+                            0 0 0 1 0"
+                    result="red"
+                />
+
+                <feDisplacementMap id="glassGreenChannel" in="SourceGraphic" in2="map" result="dispGreen" />
+                <feColorMatrix
+                    in="dispGreen"
+                    type="matrix"
+                    values="0 0 0 0 0
+                            0 1 0 0 0
+                            0 0 0 0 0
+                            0 0 0 1 0"
+                    result="green"
+                />
+
+                <feDisplacementMap id="glassBlueChannel" in="SourceGraphic" in2="map" result="dispBlue" />
+                <feColorMatrix
+                    in="dispBlue"
+                    type="matrix"
+                    values="0 0 0 0 0
+                            0 0 0 0 0
+                            0 0 1 0 0
+                            0 0 0 1 0"
+                    result="blue"
+                />
+
+                <feBlend in="red" in2="green" mode="screen" result="rg" />
+                <feBlend in="rg" in2="blue" mode="screen" result="output" />
+                <feGaussianBlur id="glassGaussianBlur" in="output" stdDeviation="0.4" />
             </filter>
         </defs>
     </svg>
@@ -57,6 +99,40 @@
         </form>
     </div>
 
+    <!-- Оверлей подключения и запуска видеопотока -->
+    <div id="connectingOverlay" class="connecting-overlay" style="display: none;">
+        <div class="connecting-card">
+            <div class="connecting-icon-pulse">
+                <svg viewBox="0 0 24 24" class="connecting-spinner">
+                    <circle class="spinner-track" cx="12" cy="12" r="10" fill="none" stroke-width="2.5"></circle>
+                    <circle class="spinner-head" cx="12" cy="12" r="10" fill="none" stroke-width="2.5"></circle>
+                </svg>
+            </div>
+            <h3 id="connectingTitle">Подключение к рабочему столу</h3>
+            <p id="connectingStatus">Инициализация WebRTC потока...</p>
+
+            <!-- Блок подсказки при задержке P2P через интернет -->
+            <div id="connectingNotice" class="connecting-notice" style="display: none;">
+                <div class="connecting-notice-header">💡 Если вы в одной сети Wi-Fi с компьютером:</div>
+                <p>Для прямого соединения без задержек NAT перейдите по локальной ссылке:</p>
+                <div class="connecting-lan-links">
+                    <a id="overlayLanHttps" href="#" class="overlay-link-btn" style="display: none;">LAN HTTPS (8443)</a>
+                    <a id="overlayLanHttp" href="#" class="overlay-link-btn" style="display: none;">LAN HTTP (8080)</a>
+                </div>
+            </div>
+
+            <!-- Блок ошибки WebRTC -->
+            <div id="connectingErrorBox" class="connecting-error-box" style="display: none;">
+                <div class="connecting-error-title">⚠️ Не удалось подключиться к видеопотоку</div>
+                <p id="connectingErrorMsg">Прямое P2P-соединение заблокировано сетью или NAT.</p>
+                <div class="connecting-actions">
+                    <button type="button" class="connecting-btn primary" onclick="retryConnection()">Повторить попытку</button>
+                    <button type="button" class="connecting-btn secondary" onclick="returnToPinAuth()">Ввести PIN заново</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Основной рабочий контейнер -->
     <div id="container">
 
@@ -68,8 +144,8 @@
             <span class="telemetry-tag bitrate-badge" id="bitrateBadge" style="display:none;">-- Mbps</span>
             <span class="telemetry-tag fps-badge" id="fpsBadge" style="display:none;">-- FPS</span>
             <span class="hd-tag" id="resBadge" style="display:none;">--</span>
-            <span class="telemetry-tag" id="curtainBadge" style="display:none; color:#fb7185; font-weight:700; border-color: rgba(244,63,94,0.4); background: rgba(244,63,94,0.15);">[ШТОРКА]</span>
-            <span class="telemetry-tag" id="curtainInputBadge" style="display:none; color:#f59e0b; font-weight:700; border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.15);">[ВВОД ЗАБЛОКИРОВАН]</span>
+            <span class="telemetry-tag tag-curtain" id="curtainBadge" style="display:none;">[ШТОРКА]</span>
+            <span class="telemetry-tag tag-curtain-input" id="curtainInputBadge" style="display:none;">[ВВОД ЗАБЛОКИРОВАН]</span>
         </div>
 
         <!-- Тост динамического переключения качества -->
@@ -89,11 +165,7 @@
             <canvas id="remoteCanvas" class="surface-visible"></canvas>
             <video id="remoteVideo" autoplay playsinline webkit-playsinline x5-playsinline muted class="surface-hidden"></video>
             <audio id="remoteAudio" autoplay playsinline style="display:none;"></audio>
-            <div id="virtualCursor" style="display:none !important; position:absolute; pointer-events:none; z-index:100; transform:translate(0, 0); filter:drop-shadow(0 2px 4px rgba(0,0,0,0.6)); transition:opacity 0.2s ease;">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                    <path d="M4 3L18 13.5L11.5 14.5L8.5 21L5.5 19.5L8.5 13.5L4 3Z" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
-                </svg>
-            </div>
+            <div id="virtualCursor" style="display:none;"></div>
         </div>
 
         <!-- ==================== ВСПЛЫВАЮЩИЕ GENIE КАРТОЧКИ ==================== -->
@@ -102,6 +174,9 @@
 
         <!-- 1. Карточка ⚡ Макросы -->
         <div id="macrosCard" class="flyout-card">
+            <div class="macros-section-header">
+                <span class="macros-section-title">СТАНДАРТНЫЕ ШОРТКАТЫ</span>
+            </div>
             <div class="macros-grid">
                 <button type="button" class="macro-btn" onclick="triggerMacro('desktop')">
                     <div class="macro-label">Свернуть всё</div>
@@ -148,6 +223,48 @@
                     <div class="macro-key">В буфер ПК</div>
                 </button>
             </div>
+
+            <!-- Раздел: Пользовательские макросы (localStorage) -->
+            <div class="macros-section-header custom-macros-header">
+                <span class="macros-section-title">ПОЛЬЗОВАТЕЛЬСКИЕ МАКРОСЫ</span>
+                <button type="button" id="btnAddMacro" class="btn-add-macro" onclick="toggleAddMacroForm(true)" title="Добавить свой макрос">+ Добавить</button>
+            </div>
+
+            <!-- Форма добавления макроса -->
+            <div id="addMacroForm" class="add-macro-form" style="display: none;">
+                <div class="macro-form-fields">
+                    <input type="text" id="newMacroName" class="macro-form-input" placeholder="Название (напр. Сохранить)" maxlength="24">
+                    <select id="newMacroPreset" class="macro-form-select" onchange="handleMacroPresetChange(this.value)">
+                        <option value="">-- Выберите комбинацию --</option>
+                        <option value="Ctrl+S">Ctrl + S (Сохранить)</option>
+                        <option value="Ctrl+Z">Ctrl + Z (Отменить)</option>
+                        <option value="Ctrl+Y">Ctrl + Y (Повторить)</option>
+                        <option value="Ctrl+A">Ctrl + A (Выделить всё)</option>
+                        <option value="Ctrl+W">Ctrl + W (Закрыть вкладку)</option>
+                        <option value="Ctrl+Shift+T">Ctrl + Shift + T (Восстановить вкладку)</option>
+                        <option value="Alt+F4">Alt + F4 (Закрыть программу)</option>
+                        <option value="Win+R">Win + R (Выполнить)</option>
+                        <option value="Win+Tab">Win + Tab (Представление задач)</option>
+                        <option value="Win+Shift+S">Win + Shift + S (Снимок экрана)</option>
+                        <option value="Ctrl+F">Ctrl + F (Поиск)</option>
+                        <option value="F5">F5 (Обновить)</option>
+                        <option value="F11">F11 (Полноэкранный режим)</option>
+                        <option value="custom">Свои коды клавиш...</option>
+                    </select>
+                </div>
+                <div id="customCodesRow" style="display: none; margin-top: 6px;">
+                    <input type="text" id="newMacroCustomCodes" class="macro-form-input" placeholder="Коды через запятую, напр: ControlLeft,KeyS">
+                </div>
+                <div class="macro-form-btns">
+                    <button type="button" class="macro-btn-secondary" onclick="toggleAddMacroForm(false)">Отмена</button>
+                    <button type="button" class="macro-btn-primary" onclick="saveCustomMacro()">Сохранить макрос</button>
+                </div>
+            </div>
+
+            <!-- Сетка пользовательских макросов -->
+            <div id="customMacrosGrid" class="macros-grid custom-macros-grid">
+                <!-- Заполняется динамически через JS -->
+            </div>
         </div>
 
         <!-- Карточка 📁 Файлы и Проводник -->
@@ -171,6 +288,13 @@
                 <button type="button" class="breadcrumb-up-btn" title="Обновить" onclick="refreshCurrentDirectory()">🔄</button>
             </div>
 
+            <!-- Строка живого поиска файлов -->
+            <div class="files-search-wrap">
+                <span class="files-search-icon">🔍</span>
+                <input type="text" id="filesSearchInput" class="files-search-input" placeholder="Поиск файлов по имени..." oninput="handleFilesSearch(this.value)">
+                <button type="button" id="filesSearchClearBtn" class="files-search-clear" onclick="clearFilesSearch()" title="Очистить поиск" style="display:none;">✕</button>
+            </div>
+
             <!-- Список файлов -->
             <div class="files-list-container" id="filesListContainer">
                 <div style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 12px;">Загрузка списка файлов...</div>
@@ -187,10 +311,10 @@
                 <div id="uploadProgressWrap" style="display:none; margin-top:8px; padding: 0 2px;">
                     <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
                         <span id="uploadProgressLabel" style="font-size:11px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:75%;"></span>
-                        <span id="uploadProgressPct" style="font-size:11px; font-weight:700; color:#38bdf8;">0%</span>
+                        <span id="uploadProgressPct" style="font-size:11px; font-weight:700; color:var(--primary, #38bdf8);">0%</span>
                     </div>
                     <div style="height:4px; background:rgba(255,255,255,0.1); border-radius:4px; overflow:hidden;">
-                        <div id="uploadProgressBar" style="height:100%; width:0%; background:linear-gradient(90deg,#38bdf8,#818cf8); border-radius:4px; transition:width 0.15s ease;"></div>
+                        <div id="uploadProgressBar" style="height:100%; width:0%; background:var(--primary-gradient, linear-gradient(90deg,#38bdf8,#818cf8)); border-radius:4px; transition:width 0.15s ease;"></div>
                     </div>
                 </div>
             </div>
@@ -239,7 +363,7 @@
                             <span>DeskRemote</span>
                         </div>
                         <div class="settings-row-right">
-                            <span class="version-badge">v2.7.2</span>
+                            <span class="version-badge">v2.20.0</span>
                         </div>
                     </div>
 
@@ -284,7 +408,7 @@
                             <span>Кодек видео</span>
                         </div>
                         <div class="settings-row-right">
-                            <span id="settingsCodecVal" style="color: #c084fc; font-weight: 600;">Авто (H.265)</span>
+                            <span id="settingsCodecVal" style="color: var(--primary-glow, #c084fc); font-weight: 600;">Авто (H.265)</span>
                             <span class="settings-row-chevron">›</span>
                         </div>
                     </div>
@@ -321,6 +445,17 @@
                             <span class="settings-row-chevron">›</span>
                         </div>
                     </div>
+
+                    <!-- Раздел: Завершить сеанс (Отключение) -->
+                    <div class="settings-menu-row settings-logout-row" id="settingsLogoutBtn" onclick="handleLogout()" style="cursor: pointer; margin-top: 8px; border-top: 1px solid var(--surface-glass-border); padding-top: 12px;">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon icon-red" style="color: var(--accent-red);">⎋</span>
+                            <span style="color: var(--accent-red); font-weight: 600;">Завершить сеанс</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span style="color: var(--accent-red); font-size: 12px; font-weight: 500;">Отключиться</span>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -342,7 +477,7 @@
                             </div>
                             <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">~2.0 Mbps трафика • минимум задержки и зависаний</div>
                         </div>
-                        <span id="ecoPresetBadge" style="font-size: 11px; font-weight: 700; color: #34d399; background: rgba(16, 185, 129, 0.2); padding: 4px 8px; border-radius: 8px;">Включить</span>
+                        <span id="ecoPresetBadge" style="font-size: 11px; font-weight: 700; color: var(--accent-green, #34d399); background: rgba(16, 185, 129, 0.2); padding: 4px 8px; border-radius: 8px;">Включить</span>
                     </button>
                 </div>
 
@@ -420,24 +555,24 @@
                     <div style="display: flex; flex-direction: column; gap: 8px;">
                         <button type="button" id="btnDecoderWebGPU" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('webgpu')">
                             <div>
-                                <div style="font-weight: 600; color: #34d399; font-size: 13px;">[WC-GPU] WebGPU (Zero-Copy)</div>
+                                <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[WC-GPU] WebGPU (Zero-Copy)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Прямой импорт текстуры из видеочипа, задержка &lt;1-2 ms</div>
                             </div>
-                            <span class="cursor-check" id="checkDecoderWebGPU" style="color: #34d399; font-size: 16px; font-weight: bold;">✓</span>
+                            <span class="settings-check" id="checkDecoderWebGPU">✓</span>
                         </button>
                         <button type="button" id="btnDecoderWebGL2" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('webgl2')">
                             <div>
-                                <div style="font-weight: 600; color: #38bdf8; font-size: 13px;">[WC-GL2] WebGL 2.0 (Low-Latency)</div>
+                                <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[WC-GL2] WebGL 2.0 (Low-Latency)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Аппаратные шейдеры GLSL ES 3.00, универсальная совместимость</div>
                             </div>
-                            <span class="cursor-check" id="checkDecoderWebGL2" style="display: none; color: #38bdf8; font-size: 16px; font-weight: bold;">✓</span>
+                            <span class="settings-check" id="checkDecoderWebGL2" style="display: none;">✓</span>
                         </button>
                         <button type="button" id="btnDecoderVideo" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('video')">
                             <div>
-                                <div style="font-weight: 600; color: #c084fc; font-size: 13px;">[V] HTML5 Video (Fallback / iOS)</div>
+                                <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[V] HTML5 Video (Fallback / iOS)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Стандартный нативный плеер, аппаратное ускорение Safari и iOS</div>
                             </div>
-                            <span class="cursor-check" id="checkDecoderVideo" style="display: none; color: #c084fc; font-size: 16px; font-weight: bold;">✓</span>
+                            <span class="settings-check" id="checkDecoderVideo" style="display: none;">✓</span>
                         </button>
                     </div>
                 </div>
@@ -499,24 +634,24 @@
                     <div style="display: flex; flex-direction: column; gap: 8px;">
                         <button type="button" id="btnCodecAuto" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCodecPreference('auto')">
                             <div>
-                                <div style="font-weight: 600; color: #a855f7; font-size: 13px;">[Авто] Автовыбор (Рекомендуется)</div>
+                                <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[Авто] Автовыбор (Рекомендуется)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Аппаратный H.265 при наличии ускорения на GPU, иначе H.264</div>
                             </div>
-                            <span class="cursor-check" id="checkCodecAuto" style="color: #a855f7; font-size: 16px; font-weight: bold;">✓</span>
+                            <span class="settings-check" id="checkCodecAuto">✓</span>
                         </button>
                         <button type="button" id="btnCodecHEVC" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCodecPreference('hevc')">
                             <div>
-                                <div style="font-weight: 600; color: #38bdf8; font-size: 13px;">[H.265] HEVC (High Efficiency)</div>
+                                <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[H.265] HEVC (High Efficiency)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Экономия 35–40% битрейта, устранение лагов на Wi-Fi и LTE</div>
                             </div>
-                            <span class="cursor-check" id="checkCodecHEVC" style="display: none; color: #38bdf8; font-size: 16px; font-weight: bold;">✓</span>
+                            <span class="settings-check" id="checkCodecHEVC" style="display: none;">✓</span>
                         </button>
                         <button type="button" id="btnCodecH264" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCodecPreference('h264')">
                             <div>
-                                <div style="font-weight: 600; color: #c084fc; font-size: 13px;">[H.264] AVC (Universal Legacy)</div>
+                                <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[H.264] AVC (Universal Legacy)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Максимальная совместимость со старыми браузерами и ТВ</div>
                             </div>
-                            <span class="cursor-check" id="checkCodecH264" style="display: none; color: #c084fc; font-size: 16px; font-weight: bold;">✓</span>
+                            <span class="settings-check" id="checkCodecH264" style="display: none;">✓</span>
                         </button>
                     </div>
                 </div>
@@ -576,9 +711,7 @@
 
                 <!-- Save button -->
                 <div style="padding: 12px 0 4px;">
-                    <button type="button" onclick="saveTunnelSettings()"
-                        style="width:100%; padding:13px; background:linear-gradient(135deg,#6366f1,#8b5cf6); border:none; border-radius:12px;
-                               color:#fff; font-size:13px; font-weight:700; cursor:pointer; letter-spacing:0.3px;">
+                    <button type="button" class="btn-save-tunnel" onclick="saveTunnelSettings()">
                         💾 Сохранить и применить
                     </button>
                 </div>
@@ -624,6 +757,32 @@
                             </div>
                             <span class="theme-check" id="checkThemeLiquid" style="display: none; color: #64D2FF;">✓</span>
                         </button>
+
+                        <button type="button" id="btnThemeGlassSurface" class="theme-option-btn" onclick="applyTheme('glass-surface')">
+                            <div>
+                                <div style="font-weight: 600; color: #a78bfa; font-size: 13px;">
+                                    <span class="theme-preview-pill" style="background: linear-gradient(135deg, #ff0055, #00ffaa, #0077ff); box-shadow: 0 0 10px rgba(167, 139, 250, 0.5);"></span>
+                                    GlassSurface (Vue Bits)
+                                </div>
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 3px;">
+                                    Оптическое преломление с хроматической аберрацией RGB, displacement map и глубокими фасками oklch
+                                </div>
+                            </div>
+                            <span class="theme-check" id="checkThemeGlassSurface" style="display: none; color: #a78bfa;">✓</span>
+                        </button>
+
+                        <button type="button" id="btnThemeAmoled" class="theme-option-btn" onclick="applyTheme('amoled')">
+                            <div>
+                                <div style="font-weight: 600; color: #ffffff; font-size: 13px;">
+                                    <span class="theme-preview-pill" style="background: #000000; border: 1px solid rgba(255, 255, 255, 0.4); box-shadow: 0 0 6px rgba(255, 255, 255, 0.25);"></span>
+                                    AMOLED Pure Black
+                                </div>
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 3px;">
+                                    Чистый #000000, 0% размытия, максимальная энергоэффективность OLED
+                                </div>
+                            </div>
+                            <span class="theme-check" id="checkThemeAmoled" style="display: none; color: #ffffff;">✓</span>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -632,11 +791,14 @@
         <!-- 3. Карточка 🖱 Сенсорный трекпад -->
         <div id="trackpadCard" class="flyout-card">
             <div class="trackpad-surface" id="trackpadZone">
-                <span>Водите пальцем для перемещения курсора</span>
+                <div class="trackpad-hint-box">
+                    <span>Водите пальцем для перемещения курсора</span>
+                    <div class="trackpad-gesture-hint">Тап: клик · 2 пальца: скролл · Тап 2 пальцами: ПКМ</div>
+                </div>
             </div>
             <div class="trackpad-buttons">
-                <button type="button" class="tp-btn" onmousedown="sendMouseButton(0, true)" onmouseup="sendMouseButton(0, false)">Левый клик</button>
-                <button type="button" class="tp-btn" onmousedown="sendMouseButton(2, true)" onmouseup="sendMouseButton(2, false)">Правый клик</button>
+                <button type="button" id="tpBtnLeft" class="tp-btn">Левый клик</button>
+                <button type="button" id="tpBtnRight" class="tp-btn">Правый клик</button>
             </div>
         </div>
 
@@ -681,12 +843,12 @@
                 <div class="diag-status-header" style="justify-content: space-between; align-items: center;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span class="diag-status-icon" id="autoAdaptIcon">🤖</span>
-                        <span class="diag-status-title" id="autoAdaptTitle" style="color: #c084fc; font-weight: 600;">Умный Авто: Балансировка</span>
+                        <span class="diag-status-title" id="autoAdaptTitle" style="color: var(--primary-glow); font-weight: 600;">Умный Авто: Балансировка</span>
                     </div>
-                    <span id="autoAdaptStageBadge" style="font-size: 11px; padding: 2px 8px; border-radius: 9999px; background: rgba(168, 85, 247, 0.25); color: #e9d5ff; border: 1px solid rgba(168, 85, 247, 0.4); font-weight: 600;">Tier: Fast (60 FPS)</span>
+                    <span id="autoAdaptStageBadge" style="font-size: 11px; padding: 2px 8px; border-radius: 9999px; background: var(--pill-bg); color: var(--primary-glow); border: 1px solid var(--surface-glass-border); font-weight: 600;">Tier: Fast (60 FPS)</span>
                 </div>
                 <div class="diag-status-desc" id="autoAdaptDesc" style="margin-top: 4px; font-size: 11px; color: var(--text-muted);">
-                    Канал: RTT <span id="autoAdaptRtt">-- ms</span>, потери <span id="autoAdaptLoss">0%</span>, стабильность <span id="autoAdaptStability" style="color: #34d399;">100%</span>
+                    Канал: RTT <span id="autoAdaptRtt">-- ms</span>, потери <span id="autoAdaptLoss">0%</span>, стабильность <span id="autoAdaptStability" style="color: var(--accent-green);">100%</span>
                 </div>
             </div>
 
@@ -695,47 +857,85 @@
                 <div class="diag-status-header" style="justify-content: space-between; align-items: center;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span class="diag-status-icon">⚡</span>
-                        <span class="diag-status-title" style="color: #38bdf8; font-weight: 600;">Конвейер задержки (Glass-to-Glass)</span>
+                        <span class="diag-status-title" style="color: var(--primary); font-weight: 600;">Конвейер задержки (Glass-to-Glass)</span>
                     </div>
-                    <span id="pipelineTotalBadge" style="font-size: 11px; padding: 2px 8px; border-radius: 9999px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-weight: 600;">p50: -- ms · p95: -- ms</span>
+                    <span id="pipelineTotalBadge" style="font-size: 11px; padding: 2px 8px; border-radius: 9999px; background: var(--pill-bg); color: var(--primary); border: 1px solid var(--surface-glass-border); font-weight: 600;">p50: -- ms · p95: -- ms</span>
                 </div>
                 
                 <!-- Горизонтальный сегментированный бар распределения задержки -->
-                <div class="pipeline-bar-wrapper" style="margin-top: 8px; display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: rgba(255,255,255,0.06); gap: 2px;">
-                    <div id="pipeSegServer" style="width: 25%; background: #38bdf8; transition: width 0.3s;" title="Сервер: захват и энкодер"></div>
-                    <div id="pipeSegNetwork" style="width: 25%; background: #a855f7; transition: width 0.3s;" title="Сеть: RTT/2 + буфер джиттера"></div>
-                    <div id="pipeSegDecode" style="width: 25%; background: #34d399; transition: width 0.3s;" title="Клиент: аппаратный декодер"></div>
-                    <div id="pipeSegRender" style="width: 25%; background: #f59e0b; transition: width 0.3s;" title="Клиент: рендер на экран"></div>
+                <div class="pipeline-bar-wrapper">
+                    <div id="pipeSegServer" class="pipe-seg pipe-seg-server" title="Сервер: захват и энкодер"></div>
+                    <div id="pipeSegNetwork" class="pipe-seg pipe-seg-network" title="Сеть: RTT/2 + буфер джиттера"></div>
+                    <div id="pipeSegDecode" class="pipe-seg pipe-seg-decode" title="Клиент: аппаратный декодер"></div>
+                    <div id="pipeSegRender" class="pipe-seg pipe-seg-render" title="Клиент: рендер на экран"></div>
                 </div>
 
                 <!-- Легенда и детализация этапов -->
                 <div class="pipeline-stages-grid" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 8px; font-size: 11px;">
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; flex-shrink: 0;"></span>
+                        <span class="pipe-dot pipe-dot-server"></span>
                         <span style="color: var(--text-muted);">Сервер (захват+кодек):</span>
-                        <span id="pipeValServer" style="color: #fff; font-weight: 600; margin-left: auto;">-- ms</span>
+                        <span id="pipeValServer" style="color: var(--text-main); font-weight: 600; margin-left: auto;">-- ms</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="width: 8px; height: 8px; border-radius: 50%; background: #a855f7; flex-shrink: 0;"></span>
+                        <span class="pipe-dot pipe-dot-network"></span>
                         <span style="color: var(--text-muted);">Сеть (RTT/2 + буфер):</span>
-                        <span id="pipeValNetwork" style="color: #fff; font-weight: 600; margin-left: auto;">-- ms</span>
+                        <span id="pipeValNetwork" style="color: var(--text-main); font-weight: 600; margin-left: auto;">-- ms</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="width: 8px; height: 8px; border-radius: 50%; background: #34d399; flex-shrink: 0;"></span>
+                        <span class="pipe-dot pipe-dot-decode"></span>
                         <span style="color: var(--text-muted);">Декодер:</span>
-                        <span id="pipeValDecode" style="color: #fff; font-weight: 600; margin-left: auto;">-- ms</span>
+                        <span id="pipeValDecode" style="color: var(--text-main); font-weight: 600; margin-left: auto;">-- ms</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; flex-shrink: 0;"></span>
+                        <span class="pipe-dot pipe-dot-render"></span>
                         <span style="color: var(--text-muted);">Отображение:</span>
-                        <span id="pipeValRender" style="color: #fff; font-weight: 600; margin-left: auto;">-- ms</span>
+                        <span id="pipeValRender" style="color: var(--text-main); font-weight: 600; margin-left: auto;">-- ms</span>
                     </div>
                 </div>
 
                 <!-- Диагностика узкого места (Bottleneck Detection) -->
                 <div id="pipelineBottleneckText" style="margin-top: 6px; font-size: 11px; color: var(--text-muted); display: flex; align-items: center; gap: 4px;">
                     <span>Анализ узкого места:</span>
-                    <span id="pipelineBottleneckVal" style="color: #34d399; font-weight: 600;">Определение...</span>
+                    <span id="pipelineBottleneckVal" class="pipeline-bottleneck-val">Определение...</span>
+                </div>
+            </div>
+
+            <!-- Живой график телеметрии (SVG Sparkline за 30 секунд) -->
+            <div class="stats-sparkline-card" id="statsSparklineCard">
+                <div class="sparkline-header">
+                    <div class="sparkline-title">
+                        <span>📈</span>
+                        <span>Динамика за 30 сек</span>
+                    </div>
+                    <div class="sparkline-legend-row">
+                        <span class="sparkline-legend-tag legend-rtt">
+                            <span class="legend-dot dot-rtt"></span> RTT: <b id="sparklineValRtt">-- ms</b>
+                        </span>
+                        <span class="sparkline-legend-tag legend-bitrate">
+                            <span class="legend-dot dot-bitrate"></span> Битрейт: <b id="sparklineValBitrate">-- Mbps</b>
+                        </span>
+                    </div>
+                </div>
+                <div class="sparkline-svg-box">
+                    <svg id="telemetrySparklineSvg" viewBox="0 0 320 60" preserveAspectRatio="none" class="sparkline-svg">
+                        <defs>
+                            <linearGradient id="rttGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#a855f7" stop-opacity="0.30"/>
+                                <stop offset="100%" stop-color="#a855f7" stop-opacity="0.0"/>
+                            </linearGradient>
+                            <linearGradient id="bitrateGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.30"/>
+                                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
+                            </linearGradient>
+                        </defs>
+                        <line x1="0" y1="18" x2="320" y2="18" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3,3" />
+                        <line x1="0" y1="40" x2="320" y2="40" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3,3" />
+                        <path id="sparklineBitrateArea" fill="url(#bitrateGrad)" d=""></path>
+                        <path id="sparklineBitrateLine" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d=""></path>
+                        <path id="sparklineRttArea" fill="url(#rttGrad)" d=""></path>
+                        <path id="sparklineRttLine" fill="none" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d=""></path>
+                    </svg>
                 </div>
             </div>
 
@@ -821,7 +1021,7 @@
                 </div>
                 <div class="stats-detail-row">
                     <span class="stat-detail-name">Кодек видео</span>
-                    <span class="stat-detail-val" id="statCodec" style="color: #c084fc; font-weight: 500;">H.264 (AVC)</span>
+                    <span class="stat-detail-val" id="statCodec" style="color: var(--primary-glow); font-weight: 500;">H.264 (AVC)</span>
                 </div>
                 <div class="stats-detail-row">
                     <span class="stat-detail-name">Разрешение</span>
@@ -833,13 +1033,13 @@
                 </div>
                 <div class="stats-detail-row">
                     <span class="stat-detail-name">Wi-Fi QoS</span>
-                    <span class="stat-detail-val" id="statQoS" style="color: #38bdf8; font-weight: 500;">AF41 (WMM Video)</span>
+                    <span class="stat-detail-val" id="statQoS" style="color: var(--primary); font-weight: 500;">AF41 (WMM Video)</span>
                 </div>
-                <div class="stats-detail-row" id="lanRecommendationRow" style="display: none; flex-direction: column; align-items: flex-start; gap: 6px; background: rgba(56, 189, 248, 0.08); border: 1px dashed rgba(56, 189, 248, 0.3); border-radius: 8px; padding: 8px 10px; margin: 4px 0;">
-                    <span style="font-size: 11px; color: #38bdf8; font-weight: 600;">⚡ В одной Wi-Fi сети? Прямой LAN P2P снизит пинг до 1–2 мс:</span>
+                <div class="stats-detail-row" id="lanRecommendationRow" style="display: none; flex-direction: column; align-items: flex-start; gap: 6px; background: rgba(56, 189, 248, 0.08); border: 1px dashed var(--surface-glass-border); border-radius: 8px; padding: 8px 10px; margin: 4px 0;">
+                    <span style="font-size: 11px; color: var(--primary); font-weight: 600;">⚡ В одной Wi-Fi сети? Прямой LAN P2P снизит пинг до 1–2 мс:</span>
                     <div style="display: flex; gap: 8px; width: 100%; align-items: center; justify-content: space-between;">
-                        <a id="lanDirectLink" href="#" target="_blank" style="font-size: 11px; color: #fff; text-decoration: underline; word-break: break-all; font-family: monospace;">http://...</a>
-                        <button type="button" class="btn-micro" onclick="copyLanLink(event)" style="background: rgba(56,189,248,0.2); border: 1px solid rgba(56,189,248,0.4); color: #38bdf8; padding: 3px 8px; border-radius: 6px; font-size: 10px; cursor: pointer; white-space: nowrap;">Копировать</button>
+                        <a id="lanDirectLink" href="#" target="_blank" style="font-size: 11px; color: var(--text-main); text-decoration: underline; word-break: break-all; font-family: monospace;">http://...</a>
+                        <button type="button" class="btn-micro" onclick="copyLanLink(event)" style="background: var(--pill-bg); border: 1px solid var(--primary); color: var(--primary); padding: 3px 8px; border-radius: 6px; font-size: 10px; cursor: pointer; white-space: nowrap;">Копировать</button>
                     </div>
                 </div>
                 <div class="stats-detail-row">
@@ -890,9 +1090,25 @@
 
             <!-- Правая группа: [ 🔇 ] [ ⚙️ ] [ ⛶ ] [ ⎋ ] -->
             <div class="dock-group">
-                <button type="button" id="pillAudio" class="dock-pill icon-only" title="Звук (Вкл/Выкл)" onclick="toggleAudio()">
-                    <span id="audioIcon" style="font-size: 15px;">🔇</span>
-                </button>
+                <div class="audio-pill-wrapper" id="audioPillWrapper">
+                    <button type="button" id="pillAudio" class="dock-pill icon-only" title="Звук (Вкл/Выкл) · Удерживайте для громкости" onclick="toggleAudio()">
+                        <span id="audioIcon" style="font-size: 15px;">🔇</span>
+                        <span id="audioEqualizer" class="audio-eq-bars" style="display:none;" title="Аудиопоток активен">
+                            <span class="eq-bar bar-1"></span>
+                            <span class="eq-bar bar-2"></span>
+                            <span class="eq-bar bar-3"></span>
+                        </span>
+                    </button>
+                    <!-- Всплывающий микро-слайдер громкости -->
+                    <div id="audioVolumePopup" class="audio-volume-flyout">
+                        <div class="audio-vol-header">
+                            <span id="audioVolVal">100%</span>
+                        </div>
+                        <div class="audio-slider-track">
+                            <input type="range" id="audioVolumeSlider" min="0" max="100" value="100" class="audio-range-slider" orient="vertical" oninput="setAudioVolume(this.value)">
+                        </div>
+                    </div>
+                </div>
 
                 <button type="button" id="pillSettings" class="dock-pill icon-only" title="Настройки" onclick="toggleGenieCard('settingsCard', this)">
                     <span>⚙️</span>
@@ -982,6 +1198,6 @@
         </div>
     </div>
 
-    <script src="./webapp.js"></script>
+    <script src="./webapp.js?v=2.20.0"></script>
 </body>
 </html>

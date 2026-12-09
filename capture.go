@@ -146,6 +146,7 @@ type ScreenBroadcaster struct {
 	dupFrames              bool
 	keyframeRequested      atomic.Bool
 	lastIDR                []byte
+	framesSinceIDR         int
 	dynamicBitrateKbps     int // smoothed target for the next FFmpeg session
 	bandwidthEstimateKbps  int // latest raw GCC estimate, kept for diagnostics
 	lastBitrateChange      time.Time
@@ -410,6 +411,26 @@ func (b *ScreenBroadcaster) IsDupFrames() bool {
 	return b.dupFrames
 }
 
+// dynamicBitrateFloorLocked returns the codec- and resolution-aware minimum bitrate
+// floor in kbps so desktop text remains legible even under GCC congestion.
+// b.mu must be held by the caller.
+func (b *ScreenBroadcaster) dynamicBitrateFloorLocked() int {
+	pixels := b.config.Width * b.config.Height
+	floor := 600
+	if pixels >= 1920*1080 {
+		floor = 1200
+	} else if pixels >= 1280*720 {
+		floor = 800
+	}
+	if b.videoCodec == "hevc" {
+		floor = floor * 70 / 100
+		if floor < 500 {
+			floor = 500
+		}
+	}
+	return floor
+}
+
 // bitrateCeilingLocked returns the codec-aware maximum configured by the current
 // resolution, FPS and quality tier. b.mu must be held by the caller.
 func (b *ScreenBroadcaster) bitrateCeilingLocked() int {
@@ -427,8 +448,9 @@ func (b *ScreenBroadcaster) bitrateCeilingLocked() int {
 	if b.videoCodec == "hevc" {
 		ceiling = ceiling * 65 / 100
 	}
-	if ceiling < 600 {
-		return 600
+	floor := b.dynamicBitrateFloorLocked()
+	if ceiling < floor {
+		return floor
 	}
 	return ceiling
 }
@@ -444,6 +466,17 @@ func relativeBitrateDelta(a, b int) float64 {
 	return float64(delta) / float64(b)
 }
 
+func shouldReconfigureBitrate(targetKbps, activeKbps int) bool {
+	if activeKbps <= 0 {
+		return false
+	}
+	delta := relativeBitrateDelta(targetKbps, activeKbps)
+	if targetKbps >= activeKbps {
+		return delta >= 0.30
+	}
+	return delta >= 0.25
+}
+
 // queueBitrateReconfigureLocked converts a stable GCC target into an FFmpeg
 // restart. A restart is deliberately rare: FFmpeg cannot change these encoder
 // parameters reliably in place, and repeated restarts are worse than a brief
@@ -454,24 +487,24 @@ func (b *ScreenBroadcaster) queueBitrateReconfigureLocked(targetKbps int, severe
 	}
 
 	activeKbps := b.streamTelemetry.TargetBitrateKbps
-	if activeKbps <= 0 || relativeBitrateDelta(targetKbps, activeKbps) < 0.20 {
+	if !shouldReconfigureBitrate(targetKbps, activeKbps) {
 		return
 	}
 
 	now := time.Now()
-	delay := 3 * time.Second
+	delay := 4 * time.Second
 	if targetKbps < activeKbps {
-		delay = 1200 * time.Millisecond
+		delay = 1500 * time.Millisecond
 	}
 	if !severeDrop && !b.lastBitrateReconfigure.IsZero() {
-		cooldownRemaining := 12*time.Second - now.Sub(b.lastBitrateReconfigure)
+		cooldownRemaining := 25*time.Second - now.Sub(b.lastBitrateReconfigure)
 		if cooldownRemaining > delay {
 			delay = cooldownRemaining
 		}
 	}
 
 	if b.bitrateRestartTimer != nil {
-		if relativeBitrateDelta(targetKbps, b.bitrateRestartTarget) < 0.08 {
+		if relativeBitrateDelta(targetKbps, b.bitrateRestartTarget) < 0.10 {
 			return
 		}
 		b.bitrateRestartTimer.Stop()
@@ -487,7 +520,7 @@ func (b *ScreenBroadcaster) queueBitrateReconfigureLocked(targetKbps int, severe
 		if !b.running || b.externalSource || b.cmd == nil || b.dynamicBitrateKbps != targetKbps {
 			return
 		}
-		if relativeBitrateDelta(targetKbps, b.streamTelemetry.TargetBitrateKbps) < 0.20 {
+		if !shouldReconfigureBitrate(targetKbps, b.streamTelemetry.TargetBitrateKbps) {
 			return
 		}
 		b.lastBitrateReconfigure = time.Now()
@@ -508,9 +541,10 @@ func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 		return
 	}
 
+	floor := b.dynamicBitrateFloorLocked()
 	ceiling := b.bitrateCeilingLocked()
-	if kbps < 600 {
-		kbps = 600
+	if kbps < floor {
+		kbps = floor
 	}
 	if kbps > ceiling {
 		kbps = ceiling
@@ -531,8 +565,8 @@ func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 	if int(math.Abs(float64(kbps-b.dynamicBitrateKbps))) <= 2 {
 		b.dynamicBitrateKbps = kbps
 	}
-	if b.dynamicBitrateKbps < 600 {
-		b.dynamicBitrateKbps = 600
+	if b.dynamicBitrateKbps < floor {
+		b.dynamicBitrateKbps = floor
 	}
 	if b.dynamicBitrateKbps > ceiling {
 		b.dynamicBitrateKbps = ceiling
@@ -592,8 +626,31 @@ func (b *ScreenBroadcaster) IsAdaptiveFPS() bool {
 }
 
 
-// RequestKeyframe immediately broadcasts cached SPS/PPS parameter sets and last IDR keyframe
-// to recover decoder state upon RTCP PLI/FIR feedback.
+// buildAnnexBSample packs one or more raw NAL units (without start codes)
+// into a single Annex-B byte slice using 4-byte start codes.
+func buildAnnexBSample(nalus ...[]byte) []byte {
+	total := 0
+	for _, n := range nalus {
+		if len(n) > 0 {
+			total += 4 + len(n)
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make([]byte, 0, total)
+	for _, n := range nalus {
+		if len(n) == 0 {
+			continue
+		}
+		out = append(out, 0x00, 0x00, 0x00, 0x01)
+		out = append(out, n...)
+	}
+	return out
+}
+
+// RequestKeyframe marks a keyframe request and broadcasts cached parameter sets + IDR
+// ONLY when no P-frames have been emitted since that IDR (avoiding stale-reference artifacts).
 func (b *ScreenBroadcaster) RequestKeyframe() {
 	b.mu.Lock()
 	if b.externalSource {
@@ -603,24 +660,27 @@ func (b *ScreenBroadcaster) RequestKeyframe() {
 		}
 		return
 	}
-	b.keyframeRequested.Store(true)
-	var sps, pps, idr []byte
-	if len(b.sps) > 0 && len(b.pps) > 0 {
-		sps = append([]byte(nil), b.sps...)
-		pps = append([]byte(nil), b.pps...)
-	}
-	if len(b.lastIDR) > 0 {
-		idr = append([]byte(nil), b.lastIDR...)
+	var sample []byte
+	if b.framesSinceIDR == 0 && len(b.lastIDR) > 0 {
+		b.keyframeRequested.Store(false)
+		if b.videoCodec == "hevc" && len(b.vps) > 0 && len(b.sps) > 0 && len(b.pps) > 0 {
+			sample = buildAnnexBSample(b.vps, b.sps, b.pps, b.lastIDR)
+		} else if len(b.sps) > 0 && len(b.pps) > 0 {
+			sample = buildAnnexBSample(b.sps, b.pps, b.lastIDR)
+		}
+	} else {
+		b.keyframeRequested.Store(true)
 	}
 	b.mu.Unlock()
 
-	if len(sps) > 0 && len(pps) > 0 {
-		b.broadcastSample(media.Sample{Data: sps, Duration: 0})
-		b.broadcastSample(media.Sample{Data: pps, Duration: 0})
+	if len(sample) > 0 {
+		b.broadcastSample(media.Sample{Data: sample, Duration: 0})
 	}
-	if len(idr) > 0 {
-		b.broadcastSample(media.Sample{Data: idr, Duration: 0})
-	}
+}
+
+// ForceKeyframe requests an immediate IDR keyframe without restarting the capture pipeline.
+func (b *ScreenBroadcaster) ForceKeyframe() {
+	b.RequestKeyframe()
 }
 
 // AddFallbackListener registers a callback invoked when FFmpeg fails on an unsupported mode and rolls back.
@@ -851,6 +911,7 @@ func (b *ScreenBroadcaster) SetCodec(codec string) {
 	b.sps = nil
 	b.pps = nil
 	b.lastIDR = nil
+	b.framesSinceIDR = 0
 	if b.running {
 		b.scheduleRestartLocked()
 	}
@@ -1011,17 +1072,23 @@ func (b *ScreenBroadcaster) RegisterTrack(track SampleWriterTrack) {
 		b.running = false
 	}
 
-	var vpsCopy, spsCopy, ppsCopy, idrCopy []byte
+	var initSample []byte
+	var vpsCopy, spsCopy, ppsCopy []byte
 	if b.running {
-		if len(b.vps) > 0 {
-			vpsCopy = append([]byte(nil), b.vps...)
-		}
-		if len(b.sps) > 0 && len(b.pps) > 0 {
-			spsCopy = append([]byte(nil), b.sps...)
-			ppsCopy = append([]byte(nil), b.pps...)
-		}
-		if len(b.lastIDR) > 0 {
-			idrCopy = append([]byte(nil), b.lastIDR...)
+		if b.framesSinceIDR == 0 && len(b.lastIDR) > 0 {
+			if b.videoCodec == "hevc" && len(b.vps) > 0 && len(b.sps) > 0 && len(b.pps) > 0 {
+				initSample = buildAnnexBSample(b.vps, b.sps, b.pps, b.lastIDR)
+			} else if len(b.sps) > 0 && len(b.pps) > 0 {
+				initSample = buildAnnexBSample(b.sps, b.pps, b.lastIDR)
+			}
+		} else {
+			if len(b.vps) > 0 {
+				vpsCopy = append([]byte(nil), b.vps...)
+			}
+			if len(b.sps) > 0 && len(b.pps) > 0 {
+				spsCopy = append([]byte(nil), b.sps...)
+				ppsCopy = append([]byte(nil), b.pps...)
+			}
 		}
 	} else {
 		b.generation++
@@ -1038,17 +1105,18 @@ func (b *ScreenBroadcaster) RegisterTrack(track SampleWriterTrack) {
 	logToFile(fmt.Sprintf("[VideoBroadcaster] Видеотрек зарегистрирован (всего активных: %d)", len(b.tracks)))
 	b.mu.Unlock()
 
-	// Deliver cached parameter sets and IDR immediately to the new track AFTER releasing b.mu lock,
+	// Deliver cached parameter sets (and IDR only if still at frame 0 of GOP) AFTER releasing b.mu lock,
 	// guaranteeing network I/O (track.WriteSample) does not hold the mutex.
-	if len(vpsCopy) > 0 {
-		_ = track.WriteSample(media.Sample{Data: vpsCopy, Duration: 0})
-	}
-	if len(spsCopy) > 0 && len(ppsCopy) > 0 {
-		_ = track.WriteSample(media.Sample{Data: spsCopy, Duration: 0})
-		_ = track.WriteSample(media.Sample{Data: ppsCopy, Duration: 0})
-	}
-	if len(idrCopy) > 0 {
-		_ = track.WriteSample(media.Sample{Data: idrCopy, Duration: 0})
+	if len(initSample) > 0 {
+		_ = track.WriteSample(media.Sample{Data: initSample, Duration: 0})
+	} else {
+		if len(vpsCopy) > 0 {
+			_ = track.WriteSample(media.Sample{Data: vpsCopy, Duration: 0})
+		}
+		if len(spsCopy) > 0 && len(ppsCopy) > 0 {
+			_ = track.WriteSample(media.Sample{Data: spsCopy, Duration: 0})
+			_ = track.WriteSample(media.Sample{Data: ppsCopy, Duration: 0})
+		}
 	}
 }
 
@@ -1148,6 +1216,7 @@ func (b *ScreenBroadcaster) stopInternal() {
 	b.sps = nil
 	b.pps = nil
 	b.lastIDR = nil
+	b.framesSinceIDR = 0
 	b.streamTelemetry = VideoStreamTelemetry{}
 	b.outputFrameIntervals = nil
 	b.trackWriteDurations = nil
@@ -1235,9 +1304,11 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 			b.cmd = nil
 			b.cancelFunc = nil
 			b.sessionCancel = nil
+			b.vps = nil
 			b.sps = nil
 			b.pps = nil
 			b.lastIDR = nil
+			b.framesSinceIDR = 0
 		}
 		b.mu.Unlock()
 	}()
@@ -1373,11 +1444,12 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 
 	b.mu.Lock()
 	dynKbps := b.dynamicBitrateKbps
+	dynFloor := b.dynamicBitrateFloorLocked()
 	b.mu.Unlock()
 
 	if dynKbps > 0 {
-		if dynKbps < 600 {
-			dynKbps = 600
+		if dynKbps < dynFloor {
+			dynKbps = dynFloor
 		}
 		if dynKbps > bCfg.MaxrateKbps {
 			dynKbps = bCfg.MaxrateKbps
@@ -1757,7 +1829,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 
 	framesCount := 0
 	markedStable := false
-	var lastDeliveredFrame time.Time
+	var pendingSPS, pendingPPS []byte
 
 	for {
 		if ctx.Err() != nil {
@@ -1807,58 +1879,49 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 				b.sps = append(b.sps[:0], nal.Data...)
 			}
 			b.mu.Unlock()
+			pendingSPS = append(pendingSPS[:0], nal.Data...)
+			continue
 		} else if nal.UnitType == h264reader.NalUnitTypePPS {
 			b.mu.Lock()
 			if !bytes.Equal(b.pps, nal.Data) {
 				b.pps = append(b.pps[:0], nal.Data...)
 			}
 			b.mu.Unlock()
+			pendingPPS = append(pendingPPS[:0], nal.Data...)
+			continue
 		} else if nal.UnitType == h264reader.NalUnitTypeCodedSliceIdr {
 			b.mu.Lock()
 			b.lastIDR = append(b.lastIDR[:0], nal.Data...)
+			b.framesSinceIDR = 0
+			if len(pendingSPS) == 0 && len(b.sps) > 0 {
+				pendingSPS = append(pendingSPS[:0], b.sps...)
+			}
+			if len(pendingPPS) == 0 && len(b.pps) > 0 {
+				pendingPPS = append(pendingPPS[:0], b.pps...)
+			}
+			b.mu.Unlock()
+			b.keyframeRequested.Store(false)
+		} else if nal.UnitType == h264reader.NalUnitTypeCodedSliceNonIdr {
+			b.mu.Lock()
+			b.framesSinceIDR++
+			if b.keyframeRequested.CompareAndSwap(true, false) {
+				if len(pendingSPS) == 0 && len(b.sps) > 0 {
+					pendingSPS = append(pendingSPS[:0], b.sps...)
+				}
+				if len(pendingPPS) == 0 && len(b.pps) > 0 {
+					pendingPPS = append(pendingPPS[:0], b.pps...)
+				}
+			}
 			b.mu.Unlock()
 		}
 
-		// Content-Adaptive Static FPS Clamping:
-		// If user is idle (> 350ms) and frame is a small static P-frame (< 800 bytes, no video playback),
-		// decimate static frames down to ~10 FPS (1 frame every 100ms) to save 85-90% bandwidth.
-		if nal.UnitType == h264reader.NalUnitTypeCodedSliceNonIdr && b.IsAdaptiveFPS() {
-			if !b.IsUserActive(350*time.Millisecond) && len(nal.Data) < 800 {
-				if time.Since(lastDeliveredFrame) < 100*time.Millisecond {
-					continue // Drop redundant intermediate static frame
-				}
-			}
-		}
-
 		duration := time.Duration(0)
+		sampleData := nal.Data
 		if nal.UnitType == h264reader.NalUnitTypeCodedSliceIdr || nal.UnitType == h264reader.NalUnitTypeCodedSliceNonIdr {
-			lastDeliveredFrame = time.Now()
-			var sps, pps, idr []byte
-			if b.keyframeRequested.Load() {
-				b.mu.Lock()
-				if b.keyframeRequested.CompareAndSwap(true, false) {
-					if len(b.sps) > 0 && len(b.pps) > 0 {
-						totalLen := len(b.sps) + len(b.pps) + len(b.lastIDR)
-						buf := make([]byte, totalLen)
-						n1 := copy(buf, b.sps)
-						n2 := copy(buf[n1:], b.pps)
-						sps = buf[:n1]
-						pps = buf[n1 : n1+n2]
-						if len(b.lastIDR) > 0 {
-							copy(buf[n1+n2:], b.lastIDR)
-							idr = buf[n1+n2:]
-						}
-					}
-				}
-				b.mu.Unlock()
-			}
-
-			if len(sps) > 0 && len(pps) > 0 {
-				b.broadcastSample(media.Sample{Data: sps, Duration: 0})
-				b.broadcastSample(media.Sample{Data: pps, Duration: 0})
-				if len(idr) > 0 {
-					b.broadcastSample(media.Sample{Data: idr, Duration: 0})
-				}
+			if len(pendingSPS) > 0 || len(pendingPPS) > 0 {
+				sampleData = buildAnnexBSample(pendingSPS, pendingPPS, nal.Data)
+				pendingSPS = pendingSPS[:0]
+				pendingPPS = pendingPPS[:0]
 			}
 
 			framesCount++
@@ -1885,7 +1948,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		}
 
 		b.broadcastSample(media.Sample{
-			Data:     nal.Data,
+			Data:     sampleData,
 			Duration: duration,
 		})
 	}
@@ -1917,7 +1980,7 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 
 	framesCount := 0
 	markedStable := false
-	var lastDeliveredFrame time.Time
+	var pendingVPS, pendingSPS, pendingPPS []byte
 
 	for {
 		if ctx.Err() != nil {
@@ -1960,73 +2023,72 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 			continue
 		}
 
+		isIRAP := nal.UnitType == HEVC_NAL_IDR_W_RADL || nal.UnitType == HEVC_NAL_IDR_N_LP || nal.UnitType == HEVC_NAL_CRA_NUT
 		if nal.UnitType == HEVC_NAL_VPS {
 			b.mu.Lock()
 			if !bytes.Equal(b.vps, nal.Data) {
 				b.vps = append(b.vps[:0], nal.Data...)
 			}
 			b.mu.Unlock()
+			pendingVPS = append(pendingVPS[:0], nal.Data...)
+			continue
 		} else if nal.UnitType == HEVC_NAL_SPS {
 			b.mu.Lock()
 			if !bytes.Equal(b.sps, nal.Data) {
 				b.sps = append(b.sps[:0], nal.Data...)
 			}
 			b.mu.Unlock()
+			pendingSPS = append(pendingSPS[:0], nal.Data...)
+			continue
 		} else if nal.UnitType == HEVC_NAL_PPS {
 			b.mu.Lock()
 			if !bytes.Equal(b.pps, nal.Data) {
 				b.pps = append(b.pps[:0], nal.Data...)
 			}
 			b.mu.Unlock()
-		} else if nal.UnitType == HEVC_NAL_IDR_W_RADL || nal.UnitType == HEVC_NAL_IDR_N_LP || nal.UnitType == HEVC_NAL_CRA_NUT {
+			pendingPPS = append(pendingPPS[:0], nal.Data...)
+			continue
+		} else if isIRAP {
 			b.mu.Lock()
 			b.lastIDR = append(b.lastIDR[:0], nal.Data...)
+			b.framesSinceIDR = 0
+			if len(pendingVPS) == 0 && len(b.vps) > 0 {
+				pendingVPS = append(pendingVPS[:0], b.vps...)
+			}
+			if len(pendingSPS) == 0 && len(b.sps) > 0 {
+				pendingSPS = append(pendingSPS[:0], b.sps...)
+			}
+			if len(pendingPPS) == 0 && len(b.pps) > 0 {
+				pendingPPS = append(pendingPPS[:0], b.pps...)
+			}
+			b.mu.Unlock()
+			b.keyframeRequested.Store(false)
+		} else if nal.UnitType <= 21 {
+			b.mu.Lock()
+			b.framesSinceIDR++
+			if b.keyframeRequested.CompareAndSwap(true, false) {
+				if len(pendingVPS) == 0 && len(b.vps) > 0 {
+					pendingVPS = append(pendingVPS[:0], b.vps...)
+				}
+				if len(pendingSPS) == 0 && len(b.sps) > 0 {
+					pendingSPS = append(pendingSPS[:0], b.sps...)
+				}
+				if len(pendingPPS) == 0 && len(b.pps) > 0 {
+					pendingPPS = append(pendingPPS[:0], b.pps...)
+				}
+			}
 			b.mu.Unlock()
 		}
 
-		// Content-Adaptive Static FPS Clamping:
-		// Non-IRAP slices (NAL types 0..9)
-		if nal.UnitType <= 9 && b.IsAdaptiveFPS() {
-			if !b.IsUserActive(350*time.Millisecond) && len(nal.Data) < 600 {
-				if time.Since(lastDeliveredFrame) < 100*time.Millisecond {
-					continue // Drop redundant intermediate static frame
-				}
-			}
-		}
-
 		duration := time.Duration(0)
+		sampleData := nal.Data
 		isSlice := nal.UnitType <= 21 // VCL NAL units in HEVC: 0 to 31 (0..21 are video slices)
 		if isSlice {
-			lastDeliveredFrame = time.Now()
-			var vps, sps, pps, idr []byte
-			if b.keyframeRequested.Load() {
-				b.mu.Lock()
-				if b.keyframeRequested.CompareAndSwap(true, false) {
-					if len(b.vps) > 0 && len(b.sps) > 0 && len(b.pps) > 0 {
-						totalLen := len(b.vps) + len(b.sps) + len(b.pps) + len(b.lastIDR)
-						buf := make([]byte, totalLen)
-						n1 := copy(buf, b.vps)
-						n2 := copy(buf[n1:], b.sps)
-						n3 := copy(buf[n1+n2:], b.pps)
-						vps = buf[:n1]
-						sps = buf[n1 : n1+n2]
-						pps = buf[n1+n2 : n1+n2+n3]
-						if len(b.lastIDR) > 0 {
-							copy(buf[n1+n2+n3:], b.lastIDR)
-							idr = buf[n1+n2+n3:]
-						}
-					}
-				}
-				b.mu.Unlock()
-			}
-
-			if len(vps) > 0 && len(sps) > 0 && len(pps) > 0 {
-				b.broadcastSample(media.Sample{Data: vps, Duration: 0})
-				b.broadcastSample(media.Sample{Data: sps, Duration: 0})
-				b.broadcastSample(media.Sample{Data: pps, Duration: 0})
-				if len(idr) > 0 {
-					b.broadcastSample(media.Sample{Data: idr, Duration: 0})
-				}
+			if len(pendingVPS) > 0 || len(pendingSPS) > 0 || len(pendingPPS) > 0 {
+				sampleData = buildAnnexBSample(pendingVPS, pendingSPS, pendingPPS, nal.Data)
+				pendingVPS = pendingVPS[:0]
+				pendingSPS = pendingSPS[:0]
+				pendingPPS = pendingPPS[:0]
 			}
 
 			framesCount++
@@ -2053,7 +2115,7 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 		}
 
 		b.broadcastSample(media.Sample{
-			Data:     nal.Data,
+			Data:     sampleData,
 			Duration: duration,
 		})
 	}

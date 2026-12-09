@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -165,14 +166,39 @@ func GetProcessExePath(pid uint32) string {
 	return ""
 }
 
+var (
+	globalIconCache   = make(map[string]string)
+	globalIconCacheMu sync.RWMutex
+
+	thumbnailSem     = make(chan struct{}, 4) // max 4 concurrent PrintWindow calls (TASK-127)
+	thumbnailCache   = make(map[string]thumbCacheEntry)
+	thumbnailCacheMu sync.RWMutex
+)
+
+type thumbCacheEntry struct {
+	data      []byte
+	timestamp time.Time
+}
+
 // ExtractAppIconAsPNG extracts the application icon from exePath and returns it as a data:image/png;base64 URL.
+// Cached persistently in globalIconCache to prevent redundant GDI descriptor allocations (TASK-128).
 func ExtractAppIconAsPNG(exePath string) string {
 	if exePath == "" {
 		return ""
 	}
 
+	globalIconCacheMu.RLock()
+	if cached, ok := globalIconCache[exePath]; ok {
+		globalIconCacheMu.RUnlock()
+		return cached
+	}
+	globalIconCacheMu.RUnlock()
+
 	pathPtr, err := syscall.UTF16PtrFromString(exePath)
 	if err != nil {
+		globalIconCacheMu.Lock()
+		globalIconCache[exePath] = ""
+		globalIconCacheMu.Unlock()
 		return ""
 	}
 
@@ -197,6 +223,9 @@ func ExtractAppIconAsPNG(exePath string) string {
 	}
 
 	if hIcon == 0 {
+		globalIconCacheMu.Lock()
+		globalIconCache[exePath] = ""
+		globalIconCacheMu.Unlock()
 		return ""
 	}
 	defer procDestroyIcon.Call(hIcon)
@@ -271,7 +300,11 @@ func ExtractAppIconAsPNG(exePath string) string {
 	if err := png.Encode(&buf, img); err != nil {
 		return ""
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	globalIconCacheMu.Lock()
+	globalIconCache[exePath] = dataURL
+	globalIconCacheMu.Unlock()
+	return dataURL
 }
 
 var (
@@ -408,7 +441,31 @@ func ListActiveWindows() []WindowInfo {
 }
 
 // CaptureWindowThumbnail captures a window image via PrintWindow and returns JPEG bytes resized to target width.
+// Uses thumbnailCache to prevent redundant GDI render passes and thumbnailSem to serialize worker concurrency.
 func CaptureWindowThumbnail(hwnd uintptr, targetWidth int) ([]byte, error) {
+	if targetWidth <= 0 {
+		targetWidth = 360
+	}
+	cacheKey := fmt.Sprintf("%d_%d", hwnd, targetWidth)
+	thumbnailCacheMu.RLock()
+	if entry, ok := thumbnailCache[cacheKey]; ok && time.Since(entry.timestamp) < 1500*time.Millisecond {
+		thumbnailCacheMu.RUnlock()
+		return entry.data, nil
+	}
+	thumbnailCacheMu.RUnlock()
+
+	// Limit concurrent PrintWindow / GDI captures to protect desktop heap and prevent descriptor exhaustion (TASK-127)
+	thumbnailSem <- struct{}{}
+	defer func() { <-thumbnailSem }()
+
+	// Double-check cache after acquiring semaphore
+	thumbnailCacheMu.RLock()
+	if entry, ok := thumbnailCache[cacheKey]; ok && time.Since(entry.timestamp) < 1500*time.Millisecond {
+		thumbnailCacheMu.RUnlock()
+		return entry.data, nil
+	}
+	thumbnailCacheMu.RUnlock()
+
 	_, cleanup := openUserDesktop()
 	defer cleanup()
 
@@ -486,8 +543,11 @@ func CaptureWindowThumbnail(hwnd uintptr, targetWidth int) ([]byte, error) {
 	srcPix := unsafe.Slice((*byte)(pBits), w*h*4)
 
 	// Target downscaled thumbnail dimensions
-	if targetWidth <= 0 || targetWidth > w {
+	if targetWidth <= 0 {
 		targetWidth = 360
+	}
+	if targetWidth > w {
+		targetWidth = w
 	}
 	targetHeight := int(float64(targetWidth) * float64(h) / float64(w))
 	if targetHeight <= 0 {
@@ -533,7 +593,48 @@ func CaptureWindowThumbnail(hwnd uintptr, targetWidth int) ([]byte, error) {
 	if err := jpeg.Encode(&buf, thumbImg, &jpeg.Options{Quality: 75}); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	resultBytes := buf.Bytes()
+
+	thumbnailCacheMu.Lock()
+	if len(thumbnailCache) > 100 {
+		now := time.Now()
+		for k, v := range thumbnailCache {
+			if now.Sub(v.timestamp) > 5*time.Second {
+				delete(thumbnailCache, k)
+			}
+		}
+		if len(thumbnailCache) > 150 {
+			thumbnailCache = make(map[string]thumbCacheEntry)
+		}
+	}
+	thumbnailCache[cacheKey] = thumbCacheEntry{
+		data:      resultBytes,
+		timestamp: time.Now(),
+	}
+	thumbnailCacheMu.Unlock()
+
+	return resultBytes, nil
+}
+
+// CaptureWindowThumbnailsParallel captures thumbnails for multiple windows concurrently using the worker pool (TASK-127).
+func CaptureWindowThumbnailsParallel(hwnds []uintptr, targetWidth int) map[uintptr][]byte {
+	results := make(map[uintptr][]byte)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	for _, hwnd := range hwnds {
+		wg.Add(1)
+		go func(h uintptr) {
+			defer wg.Done()
+			if data, err := CaptureWindowThumbnail(h, targetWidth); err == nil && len(data) > 0 {
+				mu.Lock()
+				results[h] = data
+				mu.Unlock()
+			}
+		}(hwnd)
+	}
+	wg.Wait()
+	return results
 }
 
 // ActivateWindow restores, focuses and brings window to top with focus stealing bypass.

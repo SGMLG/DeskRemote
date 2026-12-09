@@ -436,6 +436,11 @@ func (sm *SessionManager) RequestKeyframe() error {
 	return sm.safeWrite(ipcMsgKeyframeReq, nil)
 }
 
+// ForceKeyframe requests an immediate IDR keyframe from the worker encoder without restarting the pipeline.
+func (sm *SessionManager) ForceKeyframe() error {
+	return sm.RequestKeyframe()
+}
+
 // SendInput forwards DataChannel mouse/keyboard input to the worker.
 func (sm *SessionManager) SendInput(data []byte) error {
 	if sm == nil {

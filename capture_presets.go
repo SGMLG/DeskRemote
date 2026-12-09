@@ -345,7 +345,7 @@ func BuildCaptureFilterEx(encoder string, targetW, targetH, screenW, screenH, fp
 			return base
 		}
 		if gpuScale {
-			return fmt.Sprintf("%s,scale_amf=%d:%d", base, targetW, targetH)
+			return fmt.Sprintf("%s,vpp_amf=w=%d:h=%d", base, targetW, targetH)
 		}
 		return fmt.Sprintf("%s,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear", base, targetW, targetH)
 

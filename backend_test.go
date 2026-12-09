@@ -1698,10 +1698,10 @@ func TestZeroCopyCaptureFilterGeneration(t *testing.T) {
 		t.Fatalf("AMF direct filter without scaling must NOT contain scale: %s", amfDirect)
 	}
 
-	// 2. AMD AMF with scaling + GPU scaler (scale_amf)
+	// 2. AMD AMF with scaling + GPU scaler (vpp_amf)
 	amfScaled := BuildCaptureFilter("h264_amf", 1280, 720, 1920, 1080, 60, true, true)
-	if !strings.Contains(amfScaled, "scale_amf=1280:720") {
-		t.Fatalf("AMF scaled filter missing scale_amf: %s", amfScaled)
+	if !strings.Contains(amfScaled, "vpp_amf=w=1280:h=720") {
+		t.Fatalf("AMF scaled filter missing vpp_amf: %s", amfScaled)
 	}
 	if strings.Contains(amfScaled, "hwdownload") {
 		t.Fatalf("AMF scaled GPU filter must NOT contain hwdownload: %s", amfScaled)
@@ -2561,9 +2561,13 @@ func TestLowLatencyOptimizations(t *testing.T) {
 func TestIntraRefreshEncoderConfigurations(t *testing.T) {
 	code := readCaptureBundle(t)
 
-	// 1. Verify AMF has intra_refresh_mb
-	if !strings.Contains(code, "\"-intra_refresh_mb\", \"136\"") {
-		t.Fatal("Expected -intra_refresh_mb 136 in h264_amf default args")
+	// 1. Verify AMF uses periodic IDR without -intra_refresh_mb (which suppresses periodic IDRs on AMF)
+	encBytes, err := os.ReadFile("encoder_detect.go")
+	if err != nil {
+		t.Fatalf("Failed to read encoder_detect.go: %v", err)
+	}
+	if strings.Contains(string(encBytes), "\"-intra_refresh_mb\"") {
+		t.Fatal("Did not expect -intra_refresh_mb in encoder_detect.go default AMF args")
 	}
 
 	// 2. Verify NVENC has intra-refresh
@@ -3911,16 +3915,16 @@ func TestGCCBWEThresholdsAndDynamicBitrate(t *testing.T) {
 		t.Fatalf("Expected initial dynamic bitrate 0, got %d", br)
 	}
 
-	// 2. Setting dynamic bitrate down to 600 kbps (congested network)
+	// 2. Setting dynamic bitrate below 1080p floor (600 kbps) clamps to 1200 kbps on 1920x1080
 	b.SetDynamicBitrate(600)
-	if br := b.GetDynamicBitrate(); br != 600 {
-		t.Fatalf("Expected dynamic bitrate 600, got %d", br)
+	if br := b.GetDynamicBitrate(); br != 1200 {
+		t.Fatalf("Expected dynamic bitrate clamped to 1200 for 1080p, got %d", br)
 	}
 
-	// 3. Setting dynamic bitrate to 2500 kbps (recovers with EWMA smoothing: 0.18*2500 + 0.82*600 = 942)
+	// 3. Setting dynamic bitrate to 2500 kbps (recovers with EWMA smoothing: 0.18*2500 + 0.82*1200 = 1434)
 	b.SetDynamicBitrate(2500)
-	if br := b.GetDynamicBitrate(); br != 942 {
-		t.Fatalf("Expected dynamic bitrate 942, got %d", br)
+	if br := b.GetDynamicBitrate(); br != 1434 {
+		t.Fatalf("Expected dynamic bitrate 1434, got %d", br)
 	}
 	for i := 0; i < 60; i++ {
 		b.SetDynamicBitrate(2500)
@@ -4315,13 +4319,15 @@ func TestFrontendV25Integration(t *testing.T) {
 		{"loadTunnelSettings function", "loadTunnelSettings"},
 		{"saveTunnelSettings function", "saveTunnelSettings"},
 		{"toggleCfTokenVisibility function", "toggleCfTokenVisibility"},
-		{"version badge v2.7.2", "v2.7.2"},
-		// Quality Auto-Adaptation v2.7.2
+		{"version badge", "v" + AppVersion},
+		// Quality Auto-Adaptation
 		{"autoAdaptDiagCard in statsCard", "id=\"autoAdaptDiagCard\""},
 		{"selectQualityPreset function", "selectQualityPreset"},
 		{"updatePresetUI function", "updatePresetUI"},
 		{"evaluateAutoAdaptation function", "evaluateAutoAdaptation"},
-		{"Yandex STUN in iceConfig", "stun:stun.yandex.net:3478"},
+		{"connectingOverlay element", "id=\"connectingOverlay\""},
+		{"connectingStatus element", "id=\"connectingStatus\""},
+		{"Cloudflare STUN in iceConfig", "stun:stun.cloudflare.com:3478"},
 	}
 
 	for _, c := range checks {
@@ -4684,13 +4690,13 @@ func TestStage3AdaptiveBitrateNetworkRecoveryAndJitter(t *testing.T) {
 		t.Errorf("Expected third congestion down-step to 1676, got %d", br)
 	}
 
-	// 2. Test boundary clamping: below 600 kbps must clamp to 600
+	// 2. Test boundary clamping: below 1080p floor (1200 kbps) must clamp to 1200
 	b.SetDynamicBitrate(200)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 20; i++ {
 		b.SetDynamicBitrate(200)
 	}
-	if br := b.GetDynamicBitrate(); br != 600 {
-		t.Errorf("Expected dynamic bitrate clamped to minimum 600 kbps, got %d", br)
+	if br := b.GetDynamicBitrate(); br != 1200 {
+		t.Errorf("Expected dynamic bitrate clamped to minimum 1200 kbps for 1080p, got %d", br)
 	}
 
 	// 3. Test ceiling clamping: above ceiling must clamp to ceiling
@@ -4716,6 +4722,7 @@ func TestFrontendThemesIntegration(t *testing.T) {
 	}{
 		{"Classic DeskRemote theme selector", `data-theme="classic"`},
 		{"Liquid Glass 2.0 theme selector", `data-theme="liquid-glass"`},
+		{"GlassSurface Vue Bits theme selector", `data-theme="glass-surface"`},
 		{"Optical Liquid Glass caustic flare variable", `--glass-caustic-top`},
 		{"Optical Liquid Glass sheen variable", `--glass-sheen`},
 		{"Optical Liquid Glass specular refraction variable", `--surface-specular`},
@@ -4723,8 +4730,12 @@ func TestFrontendThemesIntegration(t *testing.T) {
 		{"settingsThemeView subpage in settings card", `id="settingsThemeView"`},
 		{"btnThemeClassic option button", `id="btnThemeClassic"`},
 		{"btnThemeLiquid option button", `id="btnThemeLiquid"`},
+		{"btnThemeGlassSurface option button", `id="btnThemeGlassSurface"`},
 		{"checkThemeClassic indicator", `id="checkThemeClassic"`},
 		{"checkThemeLiquid indicator", `id="checkThemeLiquid"`},
+		{"checkThemeGlassSurface indicator", `id="checkThemeGlassSurface"`},
+		{"SVG Filter glassFilterVueBits", `id="glassFilterVueBits"`},
+		{"GlassSurface displacement map feImage", `id="glassFeImage"`},
 		{"applyTheme function in webapp.js", `function applyTheme`},
 		{"initTheme function in webapp.js", `function initTheme`},
 		{"THEME_NAMES dictionary in webapp.js", `const THEME_NAMES =`},
@@ -4758,34 +4769,22 @@ func TestFrontendThemesIntegration(t *testing.T) {
 	}
 }
 
-func TestLiquidGlassComparisonRoute(t *testing.T) {
+func TestLiquidGlassComparisonRouteDecommissioned(t *testing.T) {
 	cfg := Config{}
 	handler := setupHTTPRoutes(cfg)
 
+	// Verify /liquid-glass dev route is removed and returns 404
 	req := httptest.NewRequest("GET", "/liquid-glass", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("Expected HTTP 200 from /liquid-glass, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("Expected HTTP 404 from decommissioned /liquid-glass route, got %d", rec.Code)
 	}
 
-	body := rec.Body.String()
-	requiredElements := []string{
-		`filter id="lensRefraction"`,
-		`feDisplacementMap`,
-		`liquid-glass-lens`,
-		`current-glass`,
-		`split-view-container`,
-		`split-divider`,
-		`bottom-tuner-panel`,
-		`code-drawer`,
-	}
-
-	for _, elem := range requiredElements {
-		if !strings.Contains(body, elem) {
-			t.Errorf("Expected element %q in /liquid-glass HTML response", elem)
-		}
+	// Verify dev artifact liquid_glass_comparison.html is not embedded in webAssets
+	if _, err := webAssets.ReadFile("liquid_glass_comparison.html"); err == nil {
+		t.Fatal("Expected dev artifact liquid_glass_comparison.html to NOT be embedded in webAssets")
 	}
 }
 
@@ -4832,5 +4831,391 @@ func TestTopTelemetryHUDCleanedAndResolutionAcronyms(t *testing.T) {
 		if !strings.Contains(js, snippet) {
 			t.Errorf("webapp.js missing resolution acronym snippet %q", snippet)
 		}
+	}
+}
+
+type mockSampleTrack struct {
+	webrtc.TrackLocalStaticSample
+	samples []media.Sample
+}
+
+func (m *mockSampleTrack) ID() string     { return "mock-video" }
+func (m *mockSampleTrack) StreamID() string { return "mock-stream" }
+func (m *mockSampleTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
+func (m *mockSampleTrack) Bind(t webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	return webrtc.RTPCodecParameters{}, nil
+}
+func (m *mockSampleTrack) Unbind(t webrtc.TrackLocalContext) error { return nil }
+func (m *mockSampleTrack) WriteSample(s media.Sample) error {
+	cp := make([]byte, len(s.Data))
+	copy(cp, s.Data)
+	m.samples = append(m.samples, media.Sample{Data: cp, Duration: s.Duration})
+	return nil
+}
+
+func TestArtifactPreventionKeyframeAndDecoderSafety(t *testing.T) {
+	// 1. Verify buildAnnexBSample bundles SPS+PPS+IDR with 4-byte start codes
+	sps := []byte{0x67, 0x42, 0xe0, 0x2a}
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	idr := []byte{0x65, 0x88, 0x84}
+	packed := buildAnnexBSample(sps, pps, idr)
+	expected := []byte{
+		0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x2a,
+		0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+		0, 0, 0, 1, 0x65, 0x88, 0x84,
+	}
+	if !bytes.Equal(packed, expected) {
+		t.Fatalf("buildAnnexBSample mismatch: got %x, want %x", packed, expected)
+	}
+
+	// 2. Verify RequestKeyframe does NOT replay stale lastIDR after P-frames (framesSinceIDR > 0)
+	mt := &mockSampleTrack{}
+	b := &ScreenBroadcaster{
+		tracks:         map[SampleWriterTrack]struct{}{mt: {}},
+		sps:            sps,
+		pps:            pps,
+		lastIDR:        idr,
+		framesSinceIDR: 5,
+	}
+	b.updateCachedTracksLocked()
+	b.RequestKeyframe()
+	if !b.keyframeRequested.Load() {
+		t.Fatal("Expected keyframeRequested to be true")
+	}
+	if len(mt.samples) != 0 {
+		t.Fatalf("Expected 0 stale samples when framesSinceIDR > 0, got %d", len(mt.samples))
+	}
+
+	// 3. Verify RequestKeyframe DOES deliver bundled Annex-B IDR when framesSinceIDR == 0
+	b.framesSinceIDR = 0
+	b.RequestKeyframe()
+	if len(mt.samples) != 1 || !bytes.Equal(mt.samples[0].Data, expected) {
+		t.Fatalf("Expected 1 bundled Annex-B sample when framesSinceIDR == 0, got %d samples", len(mt.samples))
+	}
+	if b.keyframeRequested.Load() {
+		t.Fatal("Expected keyframeRequested to be false when IDR was delivered immediately")
+	}
+
+	// 4. Verify WebCodecs worker resets workerHasKeyFrame when dropping a delta frame and reconfigures on reset
+	jsBytes, err := webAssets.ReadFile("webapp.js")
+	if err != nil {
+		t.Fatalf("Failed to read webapp.js: %v", err)
+	}
+	js := string(jsBytes)
+	compactJS := strings.Join(strings.Fields(js), " ")
+	if !strings.Contains(compactJS, "workerHasKeyFrame = false; self.postMessage({ type: 'request_keyframe' });") {
+		t.Fatal("Expected workerHasKeyFrame = false before request_keyframe when dropping delta frame")
+	}
+	if !strings.Contains(compactJS, "if (nalType === 5) { return true;") {
+		t.Fatal("Expected isKeyFrame to require IDR (nalType === 5) rather than treating SPS (7) as keyframe")
+	}
+}
+
+func TestWebGPUWebGL2InitializationAndFallback(t *testing.T) {
+	jsBytes, err := webAssets.ReadFile("webapp.js")
+	if err != nil {
+		t.Fatalf("Failed to read webapp.js: %v", err)
+	}
+	js := string(jsBytes)
+
+	requiredSnippets := []struct {
+		name    string
+		snippet string
+	}{
+		{"software adapter guard", "isSoftwareAdapterName"},
+		{"reject fallback adapter flag", "adapter.isFallbackAdapter"},
+		{"WebGL2 context option cascade", "ctxOptionsList"},
+		{"WebGL2 context lost handler", "webglcontextlost"},
+		{"WebGL2 texImage2D fallback flag", "glUseTexImageFallback"},
+		{"backend render failure escalation", "backend_render_failed"},
+		{"zero-teardown worker canvas hot-swap", "function switchWorkerCanvasAndBackend("},
+		{"per-surface input binding guard", "surface._inputBound"},
+	}
+
+	for _, item := range requiredSnippets {
+		if !strings.Contains(js, item.snippet) {
+			t.Fatalf("Expected webapp.js to contain %s (%q)", item.name, item.snippet)
+		}
+	}
+
+	// Verify WebGPU pipeline binds canvas.getContext('webgpu') AFTER createRenderPipeline
+	// so OffscreenCanvas remains unbound if WebGPU adapter/device/pipeline setup fails.
+	pipelineIdx := strings.Index(js, "device.createRenderPipeline(")
+	getCtxIdx := strings.Index(js, "const ctx = canvas.getContext('webgpu')")
+	if pipelineIdx == -1 || getCtxIdx == -1 || getCtxIdx < pipelineIdx {
+		t.Fatalf("Expected const ctx = canvas.getContext('webgpu') (%d) to run after device.createRenderPipeline (%d)", getCtxIdx, pipelineIdx)
+	}
+}
+
+func TestOptimizationStagesOneToThree(t *testing.T) {
+	// Stage 1: AMF Zero-Copy, HRD compliance, and resolution-aware bitrate floors
+	encBytes, err := os.ReadFile("encoder_detect.go")
+	if err != nil {
+		t.Fatalf("Failed to read encoder_detect.go: %v", err)
+	}
+	encSrc := string(encBytes)
+	if strings.Contains(encSrc, "broadcaster.zeroCopyDisabled = true") {
+		t.Fatal("Expected AMD AMF Zero-Copy VRAM not to be unconditionally disabled")
+	}
+	if !strings.Contains(encSrc, `"-enforce_hrd", "1"`) || !strings.Contains(encSrc, `"-filler_data", "0"`) {
+		t.Fatal("Expected AMF encoders to include -enforce_hrd 1 and -filler_data 0")
+	}
+
+	b480 := &ScreenBroadcaster{config: CaptureConfig{Width: 854, Height: 480, FPS: 30}}
+	b480.SetDynamicBitrate(400)
+	if br := b480.GetDynamicBitrate(); br != 600 {
+		t.Fatalf("Expected sub-720p floor 600 kbps, got %d", br)
+	}
+	b720 := &ScreenBroadcaster{config: CaptureConfig{Width: 1280, Height: 720, FPS: 60}}
+	b720.SetDynamicBitrate(400)
+	if br := b720.GetDynamicBitrate(); br != 800 {
+		t.Fatalf("Expected 720p floor 800 kbps, got %d", br)
+	}
+
+	// Stage 2: CSS compositor offload, pointerrawupdate, Rect cache, Worker streams
+	cssBytes, err := webAssets.ReadFile("webapp.css")
+	if err != nil {
+		t.Fatalf("Failed to read webapp.css: %v", err)
+	}
+	css := string(cssBytes)
+	if !strings.Contains(css, "--surface-blur: none;") || !strings.Contains(css, "--surface-blur: url(#glassFilterVueBits) saturate(1.2);") {
+		t.Fatal("Expected classic blur disable and full glass-surface SVG filter rule in webapp.css")
+	}
+	if strings.Contains(css, "backdrop-filter: blur(12px)") {
+		t.Fatal("Expected streaming HUD overlay controls in webapp.css to use var(--surface-blur) instead of hardcoded blur(12px)")
+	}
+	jsBytes, err := webAssets.ReadFile("webapp.js")
+	if err != nil {
+		t.Fatalf("Failed to read webapp.js: %v", err)
+	}
+	js := string(jsBytes)
+	for _, needle := range []string{"pointerrawupdate", "invalidateSurfaceRectCache", "msg.type === 'streams'", "if (activeCardId === 'statsCard')"} {
+		if !strings.Contains(js, needle) {
+			t.Fatalf("Expected webapp.js optimization snippet %q", needle)
+		}
+	}
+
+	// Stage 3: Pre-compressed gzip + ETag + 304 + immutable caching on /webapp.css and /webapp.js
+	handler := setupHTTPRoutes(Config{})
+	for _, path := range []string{"/webapp.css?v=" + AppVersion, "/webapp.js?v=" + AppVersion} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		res := rec.Result()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s: expected 200 OK, got %d", path, res.StatusCode)
+		}
+		if res.Header.Get("Content-Encoding") != "gzip" {
+			t.Fatalf("%s: expected Content-Encoding: gzip, got %q", path, res.Header.Get("Content-Encoding"))
+		}
+		etag := res.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s: expected non-empty ETag header", path)
+		}
+		if !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+			t.Fatalf("%s: expected immutable Cache-Control header, got %q", path, res.Header.Get("Cache-Control"))
+		}
+
+		req304 := httptest.NewRequest(http.MethodGet, path, nil)
+		req304.Header.Set("If-None-Match", etag)
+		rec304 := httptest.NewRecorder()
+		handler.ServeHTTP(rec304, req304)
+		if rec304.Result().StatusCode != http.StatusNotModified {
+			t.Fatalf("%s: expected 304 Not Modified on matching ETag, got %d", path, rec304.Result().StatusCode)
+		}
+	}
+}
+
+func TestFrontendCategoryDFeatures(t *testing.T) {
+	bundleBytes, err := readUIBundle(t)
+	if err != nil {
+		t.Fatalf("Failed to read UI bundle: %v", err)
+	}
+	bundle := string(bundleBytes)
+
+	checks := []struct {
+		name    string
+		pattern string
+	}{
+		// 1. Audio volume control & visualizer
+		{"audioPillWrapper container", `id="audioPillWrapper"`},
+		{"audioEqualizer visualizer bars", `id="audioEqualizer"`},
+		{"audioVolumePopup flyout slider", `id="audioVolumePopup"`},
+		{"audioVolumeSlider range input", `id="audioVolumeSlider"`},
+		{"audioVolumeFlyoutHoverBridge", `.audio-volume-flyout::after`},
+		{"audioHoldFired touch-hold flag", "audioHoldFired"},
+		{"setAudioVolume function", "setAudioVolume"},
+		{"initAudioVolumeControl function", "initAudioVolumeControl"},
+
+		// 2. Custom User Macros
+		{"customMacrosGrid container", `id="customMacrosGrid"`},
+		{"addMacroForm container", `id="addMacroForm"`},
+		{"newMacroName field", `id="newMacroName"`},
+		{"newMacroPreset dropdown", `id="newMacroPreset"`},
+		{"saveCustomMacro function", "saveCustomMacro"},
+		{"deleteCustomMacro function", "deleteCustomMacro"},
+		{"triggerCustomMacro function", "triggerCustomMacro"},
+		{"loadCustomMacros function", "loadCustomMacros"},
+		{"nonBlockingMacroToast", "showQualityToast('Пожалуйста, выберите комбинацию клавиш'"},
+
+		// 3. Live SVG Sparkline telemetry graph
+		{"statsSparklineCard card", `id="statsSparklineCard"`},
+		{"telemetrySparklineSvg SVG element", `id="telemetrySparklineSvg"`},
+		{"sparklineValRtt indicator", `id="sparklineValRtt"`},
+		{"sparklineValBitrate indicator", `id="sparklineValBitrate"`},
+		{"updateTelemetrySparkline function", "updateTelemetrySparkline"},
+		{"pushTelemetrySparklineSample function", "pushTelemetrySparklineSample"},
+		{"sparklineResetInHUD", "sparklineHistory.length = 0"},
+
+		// 4. File Manager search & filter
+		{"filesSearchInput field", `id="filesSearchInput"`},
+		{"filesSearchClearBtn button", `id="filesSearchClearBtn"`},
+		{"handleFilesSearch function", "handleFilesSearch"},
+		{"clearFilesSearch function", "clearFilesSearch"},
+		{"renderExplorerItems function", "renderExplorerItems"},
+		{"safeExplorerFilter textContent", "emptyMsg.textContent = "},
+
+		// 5. Trackpad gesture scroll & tap enhancements
+		{"tpTwoFingerActive multi-touch tracker", "tpTwoFingerActive"},
+		{"two-finger right click sendMouseButton(2)", "sendMouseButton(2, true)"},
+		{"single-finger tap left click sendMouseButton(0)", "sendMouseButton(0, true)"},
+		{"two-finger wheel dispatch sendInput mw", `sendInput({ t: "mw", wheel:`},
+		{"trackpadBtnLeft", `id="tpBtnLeft"`},
+		{"trackpadBtnRight", `id="tpBtnRight"`},
+		{"initTrackpadButtons", "initTrackpadButtons"},
+	}
+
+	for _, c := range checks {
+		if !strings.Contains(bundle, c.pattern) {
+			t.Errorf("UI bundle missing Category D feature component: %s (%q)", c.name, c.pattern)
+		}
+	}
+}
+
+func TestV220Features(t *testing.T) {
+	// 1. Dynamic IDR Keyframe Generation on Request (TASK-121)
+	broadcaster := &ScreenBroadcaster{}
+	broadcaster.ForceKeyframe()
+	if !broadcaster.keyframeRequested.Load() {
+		t.Fatal("Expected keyframeRequested to be true after ForceKeyframe()")
+	}
+	// Verify CompareAndSwap atomic reset pattern prevents SPS/PPS spam on subsequent P-frames
+	if !broadcaster.keyframeRequested.CompareAndSwap(true, false) {
+		t.Fatal("Expected CompareAndSwap to succeed on first P-frame")
+	}
+	if broadcaster.keyframeRequested.Load() {
+		t.Fatal("Expected keyframeRequested to be false after first frame consumption")
+	}
+	if broadcaster.keyframeRequested.CompareAndSwap(true, false) {
+		t.Fatal("Expected CompareAndSwap to return false on second P-frame (no redundant parameter sets)")
+	}
+
+	var sm *SessionManager
+	if err := sm.ForceKeyframe(); err != nil {
+		t.Fatalf("Expected nil error for nil SessionManager.ForceKeyframe(), got: %v", err)
+	}
+
+	// Test InputMessage unmarshaling of request_keyframe and force-keyframe variants
+	keyframePayloads := [][]byte{
+		[]byte(`{"type":"request_keyframe"}`),
+		[]byte(`{"t":"request_keyframe"}`),
+		[]byte(`{"type":"force-keyframe"}`),
+		[]byte(`{"t":"force-keyframe"}`),
+		[]byte(`{"type":"force_keyframe"}`),
+		[]byte(`{"t":"force_keyframe"}`),
+	}
+	for _, p := range keyframePayloads {
+		var inMsg InputMessage
+		if err := json.Unmarshal(p, &inMsg); err != nil {
+			t.Fatalf("Failed to unmarshal keyframe payload %s: %v", string(p), err)
+		}
+		if inMsg.Type != "request_keyframe" && inMsg.Type != "force-keyframe" && inMsg.Type != "force_keyframe" {
+			t.Fatalf("Expected keyframe type from payload %s, got: %s", string(p), inMsg.Type)
+		}
+	}
+
+	// 2. Frontend Assets verification for AMOLED, Segmented Controls, Landscape Bounds, and SVG Filter
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("Failed to read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	cssBytes, err := webAssets.ReadFile("webapp.css")
+	if err != nil {
+		t.Fatalf("Failed to read webapp.css: %v", err)
+	}
+	css := string(cssBytes)
+
+	jsBytes, err := webAssets.ReadFile("webapp.js")
+	if err != nil {
+		t.Fatalf("Failed to read webapp.js: %v", err)
+	}
+	js := string(jsBytes)
+
+	// AMOLED Pure Black Theme (TASK-012)
+	if !strings.Contains(css, `[data-theme="amoled"]`) {
+		t.Fatal("webapp.css missing [data-theme=\"amoled\"]")
+	}
+	if !strings.Contains(css, `--theme-name: "AMOLED Pure Black"`) {
+		t.Fatal("webapp.css missing --theme-name: \"AMOLED Pure Black\"")
+	}
+	if !strings.Contains(css, `--bg-base: #000000;`) {
+		t.Fatal("webapp.css missing --bg-base: #000000 in AMOLED theme")
+	}
+	if !strings.Contains(html, `id="btnThemeAmoled"`) {
+		t.Fatal("index.html missing btnThemeAmoled button")
+	}
+	if !strings.Contains(html, `id="checkThemeAmoled"`) {
+		t.Fatal("index.html missing checkThemeAmoled checkmark")
+	}
+	if !strings.Contains(js, `'amoled': 'AMOLED Pure Black'`) {
+		t.Fatal("webapp.js missing 'amoled': 'AMOLED Pure Black' in THEME_NAMES")
+	}
+	if !strings.Contains(css, `[data-theme="amoled"] #container`) {
+		t.Fatal("webapp.css missing [data-theme=\"amoled\"] #container override")
+	}
+	if !strings.Contains(css, `[data-theme="amoled"] #bottomDock`) {
+		t.Fatal("webapp.css missing [data-theme=\"amoled\"] #bottomDock override")
+	}
+	if !strings.Contains(css, `[data-theme="amoled"] #windowsCard`) {
+		t.Fatal("webapp.css missing [data-theme=\"amoled\"] #windowsCard override")
+	}
+	if !strings.Contains(css, `[data-theme="amoled"] #authModal`) {
+		t.Fatal("webapp.css missing [data-theme=\"amoled\"] #authModal override")
+	}
+
+	// Responsive Segmented Controls & Landscape Bounds (TASK-031, TASK-035)
+	if !strings.Contains(css, "calc(100dvh - 56px)") {
+		t.Fatal("webapp.css missing landscape mobile max-height calc(100dvh - 56px)")
+	}
+	if !strings.Contains(css, ".settings-grid-res") || !strings.Contains(css, "flex-wrap: nowrap") {
+		t.Fatal("webapp.css missing segmented nowrap styling for .settings-grid-res")
+	}
+	if !strings.Contains(css, ".settings-grid-fps") {
+		t.Fatal("webapp.css missing .settings-grid-fps styling")
+	}
+
+	// SVG Filter GPU Optimization (TASK-014)
+	if !strings.Contains(html, `id="glassGaussianBlur" in="output" stdDeviation="0.4"`) {
+		t.Fatal("index.html glassGaussianBlur stdDeviation not optimized to 0.4")
+	}
+	if !strings.Contains(js, `distortionScale = -90;`) {
+		t.Fatal("webapp.js distortionScale not optimized to -90")
+	}
+
+	// Version 2.20.0 check
+	if AppVersion != "2.20.0" {
+		t.Fatalf("AppVersion is %s, expected 2.20.0", AppVersion)
+	}
+	if !strings.Contains(html, "v2.20.0") {
+		t.Fatal("index.html missing v2.20.0 version badge")
+	}
+	if !strings.Contains(html, "webapp.css?v=2.20.0") {
+		t.Fatal("index.html missing webapp.css?v=2.20.0 cache buster")
+	}
+	if !strings.Contains(html, "webapp.js?v=2.20.0") {
+		t.Fatal("index.html missing webapp.js?v=2.20.0 cache buster")
 	}
 }

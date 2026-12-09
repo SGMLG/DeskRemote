@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -11,7 +14,7 @@ import (
 	"sync"
 )
 
-//go:embed webapp.css webapp.js liquid_glass_comparison.html
+//go:embed webapp.css webapp.js
 var webAssets embed.FS
 
 func securityHeadersMiddleware(next http.Handler) http.Handler {
@@ -106,10 +109,12 @@ func getIndexHTMLGzip() []byte {
 }
 
 func handleIndexHTML(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Expires", "0")
+	w.Header().Set("Cache-Control", "no-cache")
 
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		if gzData := getIndexHTMLGzip(); len(gzData) > 0 {
@@ -120,6 +125,63 @@ func handleIndexHTML(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Write(indexHTML)
+}
+
+type cachedStaticAsset struct {
+	once        sync.Once
+	name        string
+	contentType string
+	raw         []byte
+	gz          []byte
+	etag        string
+}
+
+func (a *cachedStaticAsset) init() {
+	a.once.Do(func() {
+		raw, err := webAssets.ReadFile(a.name)
+		if err != nil {
+			return
+		}
+		a.raw = raw
+		sum := sha256.Sum256(raw)
+		a.etag = fmt.Sprintf(`"%s"`, hex.EncodeToString(sum[:8]))
+
+		var buf bytes.Buffer
+		gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		if err == nil {
+			_, _ = gz.Write(raw)
+			_ = gz.Close()
+			if buf.Len() > 0 && buf.Len() < len(raw) {
+				a.gz = buf.Bytes()
+			}
+		}
+	})
+}
+
+func (a *cachedStaticAsset) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.init()
+	if len(a.raw) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", a.contentType)
+	w.Header().Set("ETag", a.etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if r.URL.Query().Get("v") != "" {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	if match := r.Header.Get("If-None-Match"); match != "" && strings.Contains(match, a.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if len(a.gz) > 0 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(a.gz)
+		return
+	}
+	_, _ = w.Write(a.raw)
 }
 
 func handleManifestJSON(w http.ResponseWriter, r *http.Request) {
@@ -175,23 +237,10 @@ func setupHTTPRoutes(cfg Config) http.Handler {
 	mux.HandleFunc("/", handleIndexHTML)
 	mux.HandleFunc("/manifest.json", handleManifestJSON)
 	mux.HandleFunc("/icon.svg", handleIconSVG)
-	assetServer := http.FileServer(http.FS(webAssets))
-	serveAsset := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		assetServer.ServeHTTP(w, r)
-	}
-	mux.HandleFunc("/webapp.css", serveAsset)
-	mux.HandleFunc("/webapp.js", serveAsset)
-	mux.HandleFunc("/liquid-glass", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		data, err := webAssets.ReadFile("liquid_glass_comparison.html")
-		if err != nil {
-			http.Error(w, "Liquid glass comparison not found", http.StatusNotFound)
-			return
-		}
-		w.Write(data)
-	})
+	cssAsset := &cachedStaticAsset{name: "webapp.css", contentType: "text/css; charset=utf-8"}
+	jsAsset := &cachedStaticAsset{name: "webapp.js", contentType: "application/javascript; charset=utf-8"}
+	mux.Handle("/webapp.css", cssAsset)
+	mux.Handle("/webapp.js", jsAsset)
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		handleSignaling(w, r, routeConfig(cfg))
 	})
