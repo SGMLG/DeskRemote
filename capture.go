@@ -153,7 +153,12 @@ type ScreenBroadcaster struct {
 	lastBitrateReconfigure time.Time
 	bitrateRestartTimer    *time.Timer
 	bitrateRestartTarget   int
+	bitrateRestartGen      uint64
+	lastIPCBWEstimateKbps  int
+	lastIPCBWSentAt        time.Time
 	externalSource         bool
+	externalTelemetry      VideoStreamTelemetry
+	hasExternalTelemetry   bool
 	lastUserActivity       int64  // atomic UnixNano
 	adaptiveFPS            bool   // Content-Adaptive Static FPS Clamping
 	videoCodec             string // "h264" | "hevc"
@@ -227,9 +232,24 @@ func appendTelemetryValue(values *[]float64, value float64) {
 	}
 }
 
+// SetExternalTelemetry updates the cached video telemetry received from the interactive Session Worker via IPC.
+func (b *ScreenBroadcaster) SetExternalTelemetry(metrics VideoStreamTelemetry) {
+	b.mu.Lock()
+	b.externalTelemetry = metrics
+	b.hasExternalTelemetry = true
+	b.mu.Unlock()
+}
+
 func (b *ScreenBroadcaster) GetVideoStreamTelemetry() VideoStreamTelemetry {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.externalSource && b.hasExternalTelemetry {
+		metrics := b.externalTelemetry
+		if b.bandwidthEstimateKbps > 0 {
+			metrics.DynamicEstimateKbps = b.bandwidthEstimateKbps
+		}
+		return metrics
+	}
 	metrics := b.streamTelemetry
 	metrics.Active = b.running && b.cmd != nil
 	metrics.DynamicEstimateKbps = b.bandwidthEstimateKbps
@@ -488,6 +508,11 @@ func (b *ScreenBroadcaster) queueBitrateReconfigureLocked(targetKbps int, severe
 
 	activeKbps := b.streamTelemetry.TargetBitrateKbps
 	if !shouldReconfigureBitrate(targetKbps, activeKbps) {
+		if b.bitrateRestartTimer != nil {
+			b.bitrateRestartTimer.Stop()
+			b.bitrateRestartTimer = nil
+			b.bitrateRestartGen++
+		}
 		return
 	}
 
@@ -504,27 +529,31 @@ func (b *ScreenBroadcaster) queueBitrateReconfigureLocked(targetKbps int, severe
 	}
 
 	if b.bitrateRestartTimer != nil {
-		if relativeBitrateDelta(targetKbps, b.bitrateRestartTarget) < 0.10 {
+		if !severeDrop && relativeBitrateDelta(targetKbps, b.bitrateRestartTarget) < 0.10 {
 			return
 		}
 		b.bitrateRestartTimer.Stop()
 	}
 
+	b.bitrateRestartGen++
+	gen := b.bitrateRestartGen
 	b.bitrateRestartTarget = targetKbps
 	b.bitrateRestartTimer = time.AfterFunc(delay, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.bitrateRestartTarget == targetKbps {
-			b.bitrateRestartTimer = nil
-		}
-		if !b.running || b.externalSource || b.cmd == nil || b.dynamicBitrateKbps != targetKbps {
+		if b.bitrateRestartGen != gen {
 			return
 		}
-		if !shouldReconfigureBitrate(targetKbps, b.streamTelemetry.TargetBitrateKbps) {
+		b.bitrateRestartTimer = nil
+		if !b.running || b.externalSource || b.cmd == nil {
+			return
+		}
+		currentTarget := b.dynamicBitrateKbps
+		if !shouldReconfigureBitrate(currentTarget, b.streamTelemetry.TargetBitrateKbps) {
 			return
 		}
 		b.lastBitrateReconfigure = time.Now()
-		logToFile(fmt.Sprintf("[GCC-BWE] Применение устойчивого целевого битрейта FFmpeg: %d -> %d kbps", b.streamTelemetry.TargetBitrateKbps, targetKbps))
+		logToFile(fmt.Sprintf("[GCC-BWE] Применение устойчивого целевого битрейта FFmpeg: %d -> %d kbps", b.streamTelemetry.TargetBitrateKbps, currentTarget))
 		b.scheduleRestartLocked()
 	})
 }
@@ -535,9 +564,9 @@ func (b *ScreenBroadcaster) queueBitrateReconfigureLocked(targetKbps int, severe
 // bitrate of the currently running FFmpeg process.
 func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	if kbps <= 0 {
+		b.mu.Unlock()
 		return
 	}
 
@@ -573,10 +602,23 @@ func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 	}
 
 	severeDrop := oldTarget > 0 && kbps*100 < oldTarget*60
-	b.queueBitrateReconfigureLocked(b.dynamicBitrateKbps, severeDrop)
+	now := time.Now()
+	forwardKbps := 0
+	if b.externalSource {
+		// Forward throttled raw GCC estimate so the interactive worker performs EWMA once
+		// against its actual running FFmpeg bitrate (avoiding double smoothing).
+		if severeDrop || b.lastIPCBWEstimateKbps == 0 ||
+			now.Sub(b.lastIPCBWSentAt) >= 500*time.Millisecond ||
+			relativeBitrateDelta(kbps, b.lastIPCBWEstimateKbps) >= 0.05 {
+			b.lastIPCBWEstimateKbps = kbps
+			b.lastIPCBWSentAt = now
+			forwardKbps = kbps
+		}
+	} else {
+		b.queueBitrateReconfigureLocked(b.dynamicBitrateKbps, severeDrop)
+	}
 
 	// Log significant raw GCC changes with rate limiting to avoid log flooding.
-	now := time.Now()
 	if now.Sub(b.lastBitrateChange) >= 4*time.Second {
 		if oldEstimate > 0 {
 			if relativeBitrateDelta(kbps, oldEstimate) >= 0.25 {
@@ -587,6 +629,11 @@ func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 			b.lastBitrateChange = now
 			logToFile(fmt.Sprintf("[GCC-BWE] Начальная оценка сети: %d kbps; целевой битрейт энкодера: %d kbps", kbps, b.dynamicBitrateKbps))
 		}
+	}
+	b.mu.Unlock()
+
+	if forwardKbps > 0 && globalSessionMgr != nil {
+		_ = globalSessionMgr.SendDynamicBitrate(forwardKbps)
 	}
 }
 
@@ -864,6 +911,14 @@ func (b *ScreenBroadcaster) UpdateQuality(width, height, fps int) {
 		Height: height,
 		FPS:    fps,
 	}
+	b.dynamicBitrateKbps = 0
+	b.bandwidthEstimateKbps = 0
+	b.lastIPCBWEstimateKbps = 0
+	if b.bitrateRestartTimer != nil {
+		b.bitrateRestartTimer.Stop()
+		b.bitrateRestartTimer = nil
+		b.bitrateRestartGen++
+	}
 	if b.externalSource {
 		b.mu.Unlock()
 		if globalSessionMgr != nil {
@@ -874,12 +929,6 @@ func (b *ScreenBroadcaster) UpdateQuality(width, height, fps int) {
 		return
 	}
 	b.isTestingConfig = true
-	b.dynamicBitrateKbps = 0
-	b.bandwidthEstimateKbps = 0
-	if b.bitrateRestartTimer != nil {
-		b.bitrateRestartTimer.Stop()
-		b.bitrateRestartTimer = nil
-	}
 	b.scheduleRestartLocked()
 	b.mu.Unlock()
 
@@ -897,12 +946,12 @@ func (b *ScreenBroadcaster) GetActiveClientsCount() int {
 // SetCodec sets the active video codec ("h264" or "hevc") and schedules restart if needed.
 func (b *ScreenBroadcaster) SetCodec(codec string) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	if codec != "hevc" && codec != "h264" {
 		codec = "h264"
 	}
 	if b.videoCodec == codec {
+		b.mu.Unlock()
 		return
 	}
 	logToFile(fmt.Sprintf("[VideoBroadcaster] Переключение видеокодека: %s -> %s", b.videoCodec, codec))
@@ -912,9 +961,17 @@ func (b *ScreenBroadcaster) SetCodec(codec string) {
 	b.pps = nil
 	b.lastIDR = nil
 	b.framesSinceIDR = 0
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendCodec(codec)
+		}
+		return
+	}
 	if b.running {
 		b.scheduleRestartLocked()
 	}
+	b.mu.Unlock()
 }
 
 // GetCodec returns the currently active video codec ("h264" or "hevc").
@@ -1365,7 +1422,7 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 		activeCount = len(b.tracks)
 		b.mu.Unlock()
 
-		if activeCount == 0 {
+		if activeCount == 0 && !hasWorkerFrameHook.Load() {
 			return
 		}
 

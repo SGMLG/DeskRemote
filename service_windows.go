@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -508,6 +509,24 @@ func (sm *SessionManager) SendPreset(preset string) error {
 	return sm.safeWrite(ipcMsgPreset, []byte(preset))
 }
 
+// SendDynamicBitrate transmits a raw GCC bandwidth estimate (kbps) to the worker process.
+func (sm *SessionManager) SendDynamicBitrate(kbps int) error {
+	if sm == nil || kbps <= 0 {
+		return nil
+	}
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[0:4], uint32(kbps))
+	return sm.safeWrite(ipcMsgDynamicBitrate, buf[:])
+}
+
+// SendCodec transmits the selected video codec ("h264" or "hevc") to the worker process.
+func (sm *SessionManager) SendCodec(codec string) error {
+	if sm == nil || codec == "" {
+		return nil
+	}
+	return sm.safeWrite(ipcMsgCodec, []byte(codec))
+}
+
 // OnSessionEvent is invoked by the service Execute handler on Windows session change events.
 func (sm *SessionManager) OnSessionEvent(eventType uint32, _ uintptr) {
 	if sm == nil {
@@ -573,6 +592,12 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 		if preset != "" {
 			_ = sm.SendPreset(preset)
 		}
+		if codec := broadcaster.GetCodec(); codec != "" {
+			_ = sm.SendCodec(codec)
+		}
+		if dynKbps := broadcaster.GetDynamicBitrate(); dynKbps > 0 {
+			_ = sm.SendDynamicBitrate(dynKbps)
+		}
 	}
 
 	// 3. Media and telemetry stream processing loop
@@ -602,6 +627,11 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 					Duration: time.Duration(durNano),
 				})
 			}
+		case ipcMsgTelemetry:
+			var metrics VideoStreamTelemetry
+			if err := json.Unmarshal(payload, &metrics); err == nil {
+				broadcaster.SetExternalTelemetry(metrics)
+			}
 		case ipcMsgPing:
 			_ = sm.safeWrite(ipcMsgPong, nil)
 		case ipcMsgPong:
@@ -609,12 +639,17 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 		}
 	}
 
+	clearedActive := false
 	sm.mu.Lock()
 	if sm.conn == conn {
 		sm.conn = nil
 		sm.connected = false
+		clearedActive = true
 	}
 	sm.mu.Unlock()
+	if clearedActive {
+		broadcaster.SetExternalTelemetry(VideoStreamTelemetry{Active: false})
+	}
 }
 
 func (sm *SessionManager) superviseLoop() {

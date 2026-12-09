@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.20.3] - 2026-12-09
+
+### Fixed & Enhanced (Wave 1b — Починка GCC ABR, Worker IPC и `captureLoop`)
+- **Исправлен критический выход `captureLoop` в режиме службы ([capture.go](file:///c:/DeskRemote/capture.go))**:
+  - После завершения `runCaptureSession` добавлена проверка `&& !hasWorkerFrameHook.Load()`, чтобы рестарт FFmpeg в процессе Worker (где `len(tracks) == 0`) больше не завершал цикл захвата навсегда.
+- **Устранена самоотмена адаптивного битрейта GCC ([capture.go](file:///c:/DeskRemote/capture.go))**:
+  - В `queueBitrateReconfigureLocked` введён счётчик поколений `bitrateRestartGen` вместо строгого сравнения `b.dynamicBitrateKbps != targetKbps`, которое молча отменяло реконфигурацию при колебаниях оценки GCC `< 10%` во время ожидания таймера.
+  - При возврате оценки внутрь deadband активный таймер отменяется; при `severeDrop` реконфигурация больше не блокируется текущим таймером в пределах `10%`.
+  - В `UpdateQuality` сброс `dynamicBitrateKbps`, `bandwidthEstimateKbps` и таймера реконфигурации перенесён до раннего выхода `if b.externalSource`.
+- **Проброс GCC-битрейта, телеметрии и кодека через Worker IPC ([worker_windows.go](file:///c:/DeskRemote/worker_windows.go), [service_windows.go](file:///c:/DeskRemote/service_windows.go))**:
+  - Добавлены опкоды `ipcMsgTelemetry` (`0x12`, Worker → Service, раз в 1 с), `ipcMsgDynamicBitrate` (`0x28`, Service → Worker, троттлинг 500 мс / 5% / `severeDrop` без двойного EWMA) и `ipcMsgCodec` (`0x2A`, Service → Worker).
+  - При переподключении Worker автоматически ресинхронизируются активный кодек и динамический битрейт; `GetVideoStreamTelemetry()` в Session 0 возвращает живые метрики энкодера Worker.
+- **Тесты ([network_adaptation_test.go](file:///c:/DeskRemote/network_adaptation_test.go))**:
+  - Запись `ADAPTIVE_BITRATE_REPORT.md` перенесена в `t.TempDir()` (запись в корень включается через `DESKREMOTE_WRITE_REPORTS=1`), чтобы `go test` не пачкал рабочий Git.
+  - Добавлены `TestGCCBitrateReconfigureSurvivesSmallJitter` и `TestExternalTelemetryAndCaptureLoopWorkerHook`.
+
 ## [2.20.2] - 2026-12-09
 
 ### Fixed & Enhanced (Wave 1a — ReceiveMTU, QoS AF41 и стабилизация cloudflared)

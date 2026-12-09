@@ -19,14 +19,17 @@ const (
 	ipcMsgAuthOK       byte = 0x02 // Service -> Worker: OK
 	ipcMsgStartCapture byte = 0x03 // Service -> Worker: start video & audio capture
 	ipcMsgStopCapture  byte = 0x04 // Service -> Worker: stop video & audio capture
-	ipcMsgVideoSample  byte = 0x10 // Worker -> Service: [duration 8B] + [H.264 data]
-	ipcMsgAudioSample  byte = 0x11 // Worker -> Service: [duration 8B] + [Opus data]
-	ipcMsgInputData    byte = 0x20 // Service -> Worker: raw DataChannel message
-	ipcMsgCurtain      byte = 0x21 // Service -> Worker: [1B: 1 or 0]
-	ipcMsgKeyframeReq  byte = 0x22 // Service -> Worker: empty
-	ipcMsgQuality      byte = 0x23 // Service -> Worker: [width 4B] + [height 4B] + [fps 4B]
-	ipcMsgCursor       byte = 0x24 // Service -> Worker: [1B: 1 or 0]
-	ipcMsgPreset       byte = 0x27 // Service -> Worker: [preset string]
+	ipcMsgVideoSample    byte = 0x10 // Worker -> Service: [duration 8B] + [H.264/HEVC data]
+	ipcMsgAudioSample    byte = 0x11 // Worker -> Service: [duration 8B] + [Opus data]
+	ipcMsgTelemetry      byte = 0x12 // Worker -> Service: JSON VideoStreamTelemetry
+	ipcMsgInputData      byte = 0x20 // Service -> Worker: raw DataChannel message
+	ipcMsgCurtain        byte = 0x21 // Service -> Worker: [1B: 1 or 0]
+	ipcMsgKeyframeReq    byte = 0x22 // Service -> Worker: empty
+	ipcMsgQuality        byte = 0x23 // Service -> Worker: [width 4B] + [height 4B] + [fps 4B]
+	ipcMsgCursor         byte = 0x24 // Service -> Worker: [1B: 1 or 0]
+	ipcMsgPreset         byte = 0x27 // Service -> Worker: [preset string]
+	ipcMsgDynamicBitrate byte = 0x28 // Service -> Worker: [kbps 4B uint32]
+	ipcMsgCodec          byte = 0x2A // Service -> Worker: [codec string: "h264"|"hevc"]
 	ipcMsgPing         byte = 0x30 // Ping
 	ipcMsgPong         byte = 0x31 // Pong
 )
@@ -194,6 +197,36 @@ func runSessionWorker(ipcAddr, token string, sessionID uint32) (err error) {
 		}
 	}()
 
+	// Periodic telemetry reporter (Worker -> Service) so Session 0 serves live encoder metrics
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logToFile(fmt.Sprintf("[Worker] Паника в telemetry sender: %v", r))
+			}
+		}()
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		wasActive := false
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				metrics := broadcaster.GetVideoStreamTelemetry()
+				if !metrics.Active && !wasActive {
+					continue
+				}
+				wasActive = metrics.Active
+				if payload, err := json.Marshal(metrics); err == nil {
+					if err := safeWriteIPC(ipcMsgTelemetry, payload); err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}
+	}()
+
 	// 3. Read loop for incoming commands from Service
 	for {
 		msgType, payload, err := readIPC(conn)
@@ -239,6 +272,17 @@ func runSessionWorker(ipcAddr, token string, sessionID uint32) (err error) {
 			preset := string(payload)
 			logToFile(fmt.Sprintf("[Worker] Применение профиля качества кодирования: %s", preset))
 			broadcaster.SetQualityPreset(preset)
+
+		case ipcMsgDynamicBitrate:
+			if len(payload) >= 4 {
+				kbps := int(binary.BigEndian.Uint32(payload[0:4]))
+				broadcaster.SetDynamicBitrate(kbps)
+			}
+
+		case ipcMsgCodec:
+			codec := string(payload)
+			logToFile(fmt.Sprintf("[Worker] Переключение видеокодека: %s", codec))
+			broadcaster.SetCodec(codec)
 
 		case ipcMsgInputData:
 			broadcaster.RecordUserActivity()

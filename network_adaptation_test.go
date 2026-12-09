@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +217,125 @@ func TestAdaptiveBitrateNetworkProfiles(t *testing.T) {
 	sb.WriteString("- **Leaky Bucket Pacer**: При кратковременном расхождении битрейта энкодера и сети во время кулдауна пэйсер равномерно распределяет пакеты в окне MTU 1200, сглаживая пики.\n")
 	sb.WriteString("- **Static FPS Clamping**: При статичном экране и отсутствии ввода пользователя частота кадров снижается, высвобождая до **75–80%** полосы пропускания для ускоренного выхода из затора.\n")
 
-	_ = os.WriteFile("ADAPTIVE_BITRATE_REPORT.md", []byte(sb.String()), 0644)
-	t.Log("Saved adaptive bitrate report to ADAPTIVE_BITRATE_REPORT.md")
+	reportPath := filepath.Join(t.TempDir(), "ADAPTIVE_BITRATE_REPORT.md")
+	if os.Getenv("DESKREMOTE_WRITE_REPORTS") == "1" {
+		reportPath = "ADAPTIVE_BITRATE_REPORT.md"
+	}
+	_ = os.WriteFile(reportPath, []byte(sb.String()), 0644)
+	t.Logf("Saved adaptive bitrate report to %s", reportPath)
+}
+
+func TestGCCBitrateReconfigureSurvivesSmallJitter(t *testing.T) {
+	restarted := make(chan struct{}, 1)
+	b := &ScreenBroadcaster{
+		running:            true,
+		cmd:                &exec.Cmd{Process: &os.Process{Pid: 4242}},
+		config:             CaptureConfig{Width: 1920, Height: 1080, FPS: 60},
+		qualityPreset:      "fast",
+		dynamicBitrateKbps: 8000,
+		streamTelemetry:    VideoStreamTelemetry{TargetBitrateKbps: 8000},
+		sessionCancel: func() {
+			select {
+			case restarted <- struct{}{}:
+			default:
+			}
+		},
+	}
+
+	// Trigger congestion drop to schedule a 1.5s reconfigure timer
+	b.SetDynamicBitrate(3000)
+
+	// Shift slightly within 10% while timer is pending; previously b.dynamicBitrateKbps != targetKbps cancelled restart
+	b.mu.Lock()
+	if b.bitrateRestartTimer == nil {
+		b.mu.Unlock()
+		t.Fatal("expected reconfigure timer to be scheduled after drop")
+	}
+	b.dynamicBitrateKbps -= 120
+	b.queueBitrateReconfigureLocked(b.dynamicBitrateKbps, false)
+	b.mu.Unlock()
+
+	select {
+	case <-restarted:
+		// Success: restart fired via scheduleRestartLocked despite small jitter
+	case <-time.After(2500 * time.Millisecond):
+		t.Fatal("expected bitrate reconfigure timer to trigger restart despite small dynamicBitrateKbps jitter")
+	}
+
+	// Returning inside deadband cancels pending timer
+	b.mu.Lock()
+	b.lastBitrateReconfigure = time.Time{}
+	b.dynamicBitrateKbps = 4000
+	b.queueBitrateReconfigureLocked(4000, false)
+	if b.bitrateRestartTimer == nil {
+		b.mu.Unlock()
+		t.Fatal("expected second reconfigure timer to be scheduled")
+	}
+	b.dynamicBitrateKbps = 7800
+	b.queueBitrateReconfigureLocked(7800, false)
+	if b.bitrateRestartTimer != nil {
+		b.bitrateRestartTimer.Stop()
+		b.mu.Unlock()
+		t.Fatal("expected pending reconfigure timer to be cancelled after returning into deadband")
+	}
+	b.mu.Unlock()
+}
+
+func TestExternalTelemetryAndCaptureLoopWorkerHook(t *testing.T) {
+	// 1. External telemetry returned cleanly in Service mode (externalSource == true)
+	b := &ScreenBroadcaster{
+		externalSource:        true,
+		bandwidthEstimateKbps: 4200,
+	}
+	want := VideoStreamTelemetry{
+		Active:            true,
+		Encoder:           "h264_amf",
+		TargetBitrateKbps: 3800,
+		EncoderActualFPS:  60,
+	}
+	b.SetExternalTelemetry(want)
+	got := b.GetVideoStreamTelemetry()
+	if !got.Active || got.Encoder != "h264_amf" || got.TargetBitrateKbps != 3800 || got.DynamicEstimateKbps != 4200 {
+		t.Fatalf("unexpected external telemetry: %+v", got)
+	}
+
+	// 2. Worker IPC frame round-trip for ipcMsgDynamicBitrate, ipcMsgCodec, ipcMsgTelemetry
+	var buf bytes.Buffer
+	var brPayload [4]byte
+	binary.BigEndian.PutUint32(brPayload[:], 3450)
+	if err := writeIPC(&buf, ipcMsgDynamicBitrate, brPayload[:]); err != nil {
+		t.Fatalf("writeIPC bitrate failed: %v", err)
+	}
+	if err := writeIPC(&buf, ipcMsgCodec, []byte("hevc")); err != nil {
+		t.Fatalf("writeIPC codec failed: %v", err)
+	}
+	rawTel, _ := json.Marshal(want)
+	if err := writeIPC(&buf, ipcMsgTelemetry, rawTel); err != nil {
+		t.Fatalf("writeIPC telemetry failed: %v", err)
+	}
+	mt, p, err := readIPC(&buf)
+	if err != nil || mt != ipcMsgDynamicBitrate || binary.BigEndian.Uint32(p) != 3450 {
+		t.Fatalf("bad bitrate IPC frame: type=%#x err=%v", mt, err)
+	}
+	mt, p, err = readIPC(&buf)
+	if err != nil || mt != ipcMsgCodec || string(p) != "hevc" {
+		t.Fatalf("bad codec IPC frame: type=%#x payload=%q err=%v", mt, string(p), err)
+	}
+	mt, p, err = readIPC(&buf)
+	if err != nil || mt != ipcMsgTelemetry {
+		t.Fatalf("bad telemetry IPC frame: type=%#x err=%v", mt, err)
+	}
+	var decoded VideoStreamTelemetry
+	if err := json.Unmarshal(p, &decoded); err != nil || !decoded.Active || decoded.Encoder != "h264_amf" {
+		t.Fatalf("bad decoded telemetry: %+v err=%v", decoded, err)
+	}
+
+	// 3. Guard against captureLoop exiting after reconfigure in Worker mode (len(tracks) == 0)
+	src, err := os.ReadFile("capture.go")
+	if err != nil {
+		t.Fatalf("read capture.go failed: %v", err)
+	}
+	if !strings.Contains(string(src), "if activeCount == 0 && !hasWorkerFrameHook.Load()") {
+		t.Fatal("capture.go captureLoop missing !hasWorkerFrameHook.Load() post-session guard")
+	}
 }
