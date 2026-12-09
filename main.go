@@ -56,6 +56,7 @@ type SignalMessage struct {
 	SessionToken      string                   `json:"session_token,omitempty"`
 	PINChangeRequired bool                     `json:"pin_change_required,omitempty"`
 	SDP               string                   `json:"sdp,omitempty"`
+	ICERestart        bool                     `json:"ice_restart,omitempty"`
 	Candidate         *webrtc.ICECandidateInit `json:"candidate,omitempty"`
 	Res               string                   `json:"res,omitempty"`
 	FPS               int                      `json:"fps,omitempty"`

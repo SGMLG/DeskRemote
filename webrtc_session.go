@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -210,6 +211,129 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 	}
 }
 
+const peerDisconnectGraceWindow = 2 * time.Second
+
+type peerSession struct {
+	gen                  uint64
+	pc                   *webrtc.PeerConnection
+	videoTrack           SampleWriterTrack
+	audioTrack           *webrtc.TrackLocalStaticSample
+	rtpVideoSender       *webrtc.RTPSender
+	playoutDelayCtrl     *PlayoutDelayController
+	mu                   sync.Mutex
+	tracksRegistered     bool
+	closed               bool
+	disconnectGraceTimer *time.Timer
+	controlDC            *webrtc.DataChannel
+}
+
+func (s *peerSession) registerTracks() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if s.disconnectGraceTimer != nil {
+		s.disconnectGraceTimer.Stop()
+		s.disconnectGraceTimer = nil
+	}
+	if !s.tracksRegistered && s.videoTrack != nil && s.audioTrack != nil {
+		broadcaster.RegisterTrack(s.videoTrack)
+		audioBroadcaster.RegisterTrack(s.audioTrack)
+		s.tracksRegistered = true
+	}
+}
+
+func (s *peerSession) unregisterTracks() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.disconnectGraceTimer != nil {
+		s.disconnectGraceTimer.Stop()
+		s.disconnectGraceTimer = nil
+	}
+	if s.tracksRegistered {
+		if s.videoTrack != nil {
+			broadcaster.UnregisterTrack(s.videoTrack)
+		}
+		if s.audioTrack != nil {
+			audioBroadcaster.UnregisterTrack(s.audioTrack)
+		}
+		s.tracksRegistered = false
+	}
+}
+
+func (s *peerSession) scheduleDisconnectGrace(d time.Duration, onExpire func()) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if s.disconnectGraceTimer != nil {
+		s.disconnectGraceTimer.Stop()
+	}
+	s.disconnectGraceTimer = time.AfterFunc(d, func() {
+		s.unregisterTracks()
+		if onExpire != nil {
+			onExpire()
+		}
+	})
+}
+
+func (s *peerSession) setControlDC(dc *webrtc.DataChannel) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.closed {
+		s.controlDC = dc
+	}
+	s.mu.Unlock()
+}
+
+func (s *peerSession) clearControlDC(dc *webrtc.DataChannel) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.controlDC == dc {
+		s.controlDC = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *peerSession) getControlDC() *webrtc.DataChannel {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.controlDC
+}
+
+func (s *peerSession) close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	s.controlDC = nil
+	pc := s.pc
+	s.mu.Unlock()
+	s.unregisterTracks()
+	if pc != nil {
+		_ = pc.Close()
+	}
+}
+
 func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -345,182 +469,19 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		ICEServers: iceServers,
 	}
 
-	mediaEngine := &webrtc.MediaEngine{}
-	if err := RegisterDefaultCodecs(mediaEngine); err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка регистрации кодеков: %v", err))
-		return
-	}
-
-	ir := &interceptor.Registry{}
-
-	// 1. Congestion Control: Google Congestion Control (GCC / TWCC BWE)
-	// Must be added to registry BEFORE ConfigureTWCCHeaderExtensionSender so that
-	// TWCC Header Extension sender wraps GCC in the interceptor chain, writing
-	// the transport-cc extension to the RTP header BEFORE GCC's feedback adapter reads it in OnSent.
-	ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
-		return gcc.NewSendSideBWE(
-			gcc.SendSideBWEInitialBitrate(4_500_000), // 4.5 Mbps initial (prevents throttling 1080p on startup)
-			gcc.SendSideBWEMinBitrate(1_000_000),     // 1.0 Mbps minimum (preserves desktop text legibility under congestion)
-			gcc.SendSideBWEMaxBitrate(30_000_000),    // 30 Mbps maximum
-			gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(4_500_000)),
-		)
-	})
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка создания CC/GCC интерцептора: %v", err))
-	} else {
-		ccFactory.OnNewPeerConnection(func(id string, estimator cc.BandwidthEstimator) {
-			logToFile(fmt.Sprintf("[WebRTC-GCC] Congestion Control активирован для соединения: %s", id))
-			estimator.OnTargetBitrateChange(func(targetBitrate int) {
-				kbps := targetBitrate / 1000
-				broadcaster.SetDynamicBitrate(kbps)
-			})
-		})
-		ir.Add(ccFactory)
-	}
-
-	// 2. Configure TWCC sender interceptor to populate transport-wide sequence numbers on outgoing RTP packets
-	if err := webrtc.ConfigureTWCCHeaderExtensionSender(mediaEngine, ir); err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка ConfigureTWCCHeaderExtensionSender: %v", err))
-	}
-
-	// 3. Default interceptors (NACK, RTCP receiver reports)
-	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, ir); err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка регистрации дефолтных интерцепторов: %v", err))
-		return
-	}
-
-	// 4. Adaptive playout-delay controller: disabled by default (WAN-safe so NACK retransmits arrive);
-	// switched to min=0/max=0 only after verified private LAN confirmation, with a 30-packet reset burst on WAN return.
-	playoutDelayCtrl := NewPlayoutDelayController()
-	ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0, Controller: playoutDelayCtrl})
-
-	// Keep Pion's default receive MTU so incoming DTLS certificates and SCTP/STUN
-	// packets (>1200 bytes) are not truncated; outbound RTP tracks already packetize at 1200 bytes.
-	settingEngine := webrtc.SettingEngine{}
-
-	// Wi-Fi QoS / DSCP: Mark WebRTC video UDP packets with DSCP 34 (AF41 -> WMM AC_VI) per RFC 8837.
-	if qosNet, err := NewQoSNet(DSCP_AF41); err == nil {
-		settingEngine.SetNet(qosNet)
-	} else {
-		logToFile(fmt.Sprintf("[QoS] Предупреждение: не удалось инициализировать QoSNet: %v", err))
-	}
-
-	// Direct LAN P2P: Register local LAN IPs as Host candidates so clients in same subnet connect with 1-2 ms latency
-	if localIPs := GetLocalIPv4Addresses(); len(localIPs) > 0 {
-		settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)
-	}
-
-	api := webrtc.NewAPI(
-		webrtc.WithMediaEngine(mediaEngine),
-		webrtc.WithInterceptorRegistry(ir),
-		webrtc.WithSettingEngine(settingEngine),
+	var (
+		sessionMu     sync.Mutex
+		activeSession *peerSession
+		activeGen     atomic.Uint64
 	)
-	pc, err := api.NewPeerConnection(config)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка NewPeerConnection: %v", err))
-		return
+	isCurrentGen := func(gen uint64) bool {
+		return activeGen.Load() == gen
 	}
-	defer pc.Close()
-	sessionExpiryTimer := time.AfterFunc(sessionLifetime, func() {
-		revokeSessionToken(sessionToken)
-		_ = pc.Close()
-	})
-	defer sessionExpiryTimer.Stop()
-
-	var videoTrack SampleWriterTrack
-	var rtpVideoSender *webrtc.RTPSender
-	if useHEVC {
-		h265Track, err := NewH265TrackWriter("video", "desktop-video")
-		if err != nil {
-			logToFile(fmt.Sprintf("[WebRTC] Ошибка NewH265TrackWriter: %v", err))
-			return
-		}
-		videoTrack = h265Track
-		rtpVideoSender, err = pc.AddTrack(h265Track)
-		if err != nil {
-			logToFile(fmt.Sprintf("[WebRTC] Ошибка AddTrack (hevc video): %v", err))
-			return
-		}
-		broadcaster.SetCodec("hevc")
-		logToFile(fmt.Sprintf("[WebRTC] Активирован видеопоток HEVC (H.265 / RFC 7798, энкодер: %s)", hevcEnc.Name))
-	} else {
-		h264Track, err := webrtc.NewTrackLocalStaticSample(
-			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
-			"video",
-			"desktop-video",
-		)
-		if err != nil {
-			logToFile(fmt.Sprintf("[WebRTC] Ошибка NewTrackLocalStaticSample (video): %v", err))
-			return
-		}
-		videoTrack = h264Track
-		rtpVideoSender, err = pc.AddTrack(h264Track)
-		if err != nil {
-			logToFile(fmt.Sprintf("[WebRTC] Ошибка AddTrack (video): %v", err))
-			return
-		}
-		broadcaster.SetCodec("h264")
-		logToFile("[WebRTC] Активирован видеопоток AVC (H.264 / RFC 6184)")
+	getActiveSession := func() *peerSession {
+		sessionMu.Lock()
+		defer sessionMu.Unlock()
+		return activeSession
 	}
-
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logToFile(fmt.Sprintf("[WebRTC] Panic in rtpVideoSender.ReadRTCP: %v", r))
-			}
-		}()
-		var lastKeyframeReq time.Time
-		for {
-			pkts, _, err := rtpVideoSender.ReadRTCP()
-			if err != nil {
-				return
-			}
-			for _, pkt := range pkts {
-				switch pkt.(type) {
-				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					now := time.Now()
-					if now.Sub(lastKeyframeReq) >= 200*time.Millisecond {
-						lastKeyframeReq = now
-						logToFile("[WebRTC] Получен запрос RTCP PLI/FIR: генерация ключевого кадра...")
-						broadcaster.RequestKeyframe()
-					}
-				}
-			}
-		}
-	}()
-
-	// Low-latency Opus stereo audio track (decoupled stream ID prevents browser A/V sync delay on video)
-	audioTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
-		"audio",
-		"desktop-audio",
-	)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка NewTrackLocalStaticSample (audio): %v", err))
-		return
-	}
-
-	rtpAudioSender, err := pc.AddTrack(audioTrack)
-	if err != nil {
-		logToFile(fmt.Sprintf("[WebRTC] Ошибка AddTrack (audio): %v", err))
-		return
-	}
-
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logToFile(fmt.Sprintf("[WebRTC] Panic in rtpAudioSender.ReadRTCP: %v", r))
-			}
-		}()
-		for {
-			if _, _, err := rtpAudioSender.ReadRTCP(); err != nil {
-				return
-			}
-		}
-	}()
-
-	var controlDC *webrtc.DataChannel
-	var controlDCMu sync.Mutex
 
 	sendQualityNotification := func(msgType, res string, fps int, errMsg string) {
 		go func() {
@@ -537,9 +498,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 				Error: errMsg,
 			})
 
-			controlDCMu.Lock()
-			dc := controlDC
-			controlDCMu.Unlock()
+			dc := getActiveSession().getControlDC()
 			if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
 				ack, _ := json.Marshal(map[string]interface{}{
 					"t":     msgType,
@@ -556,40 +515,19 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	fallbackListenerID := broadcaster.AddFallbackListener(func(oldRes string, oldFps int, errMsg string) {
 		sendQualityNotification("quality_fallback", oldRes, oldFps, errMsg)
 	})
-
 	appliedListenerID := broadcaster.AddQualityAppliedListener(func(res string, fps int) {
 		sendQualityNotification("quality_applied", res, fps, "")
 	})
-
-	var unregMu sync.Mutex
-	var tracksRegistered bool
-	var listenersActive = true
-
-	unregisterTracks := func() {
-		unregMu.Lock()
-		defer unregMu.Unlock()
-		if tracksRegistered {
-			broadcaster.UnregisterTrack(videoTrack)
-			audioBroadcaster.UnregisterTrack(audioTrack)
-			tracksRegistered = false
-		}
-	}
-
-	unregisterAll := func() {
-		unregMu.Lock()
-		defer unregMu.Unlock()
-		if tracksRegistered {
-			broadcaster.UnregisterTrack(videoTrack)
-			audioBroadcaster.UnregisterTrack(audioTrack)
-			tracksRegistered = false
-		}
-		if listenersActive {
-			broadcaster.RemoveFallbackListener(fallbackListenerID)
-			broadcaster.RemoveQualityAppliedListener(appliedListenerID)
-			listenersActive = false
-		}
-	}
-	defer unregisterAll()
+	defer func() {
+		activeGen.Add(1)
+		sessionMu.Lock()
+		prev := activeSession
+		activeSession = nil
+		sessionMu.Unlock()
+		prev.close()
+		broadcaster.RemoveFallbackListener(fallbackListenerID)
+		broadcaster.RemoveQualityAppliedListener(appliedListenerID)
+	}()
 
 	scheduleCurtainFailsafe := func() {
 		if !IsCurtainModeActive() {
@@ -604,86 +542,311 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	}
 	defer scheduleCurtainFailsafe()
 
-	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		logToFile(fmt.Sprintf("[WebRTC] Состояние соединения: %s", state.String()))
-		if state == webrtc.PeerConnectionStateConnected {
-			cancelCurtainFailsafe()
-			unregMu.Lock()
-			if !tracksRegistered {
-				broadcaster.RegisterTrack(videoTrack)
-				audioBroadcaster.RegisterTrack(audioTrack)
-				tracksRegistered = true
-			}
-			unregMu.Unlock()
-			if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
-				_ = globalSessionMgr.RequestKeyframe()
-			} else {
-				broadcaster.RequestKeyframe()
-			}
-		} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateDisconnected {
-			unregisterTracks()
-			ReleaseAllKeys()
-			scheduleCurtainFailsafe()
+	createPeerSession := func(gen uint64) (*peerSession, error) {
+		mediaEngine := &webrtc.MediaEngine{}
+		if err := RegisterDefaultCodecs(mediaEngine); err != nil {
+			return nil, fmt.Errorf("ошибка регистрации кодеков: %w", err)
 		}
-	})
 
-	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-		logToFile(fmt.Sprintf("[WebRTC-ICE] Состояние ICE: %s", state.String()))
-	})
+		ir := &interceptor.Registry{}
 
-	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
-		if candidate == nil {
-			return
-		}
-		c := candidate.ToJSON()
-		sendWS(SignalMessage{Type: "candidate", Candidate: &c})
-	})
-
-	handleJitterMode := func(mode string) {
-		switch strings.ToLower(strings.TrimSpace(mode)) {
-		case "lan":
-			if isSelectedICEPairPrivateLAN(rtpVideoSender) {
-				playoutDelayCtrl.SetLANZero()
-			} else {
-				playoutDelayCtrl.SetWAN()
-			}
-		case "wan":
-			playoutDelayCtrl.SetWAN()
-		}
-	}
-
-	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		switch dc.Label() {
-		case "input-mouse":
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				dispatchMouseDataChannelMessage(msg.Data)
+		// 1. Congestion Control: Google Congestion Control (GCC / TWCC BWE)
+		// Must be added to registry BEFORE ConfigureTWCCHeaderExtensionSender so that
+		// TWCC Header Extension sender wraps GCC in the interceptor chain, writing
+		// the transport-cc extension to the RTP header BEFORE GCC's feedback adapter reads it in OnSent.
+		ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+			return gcc.NewSendSideBWE(
+				gcc.SendSideBWEInitialBitrate(4_500_000),
+				gcc.SendSideBWEMinBitrate(1_000_000),
+				gcc.SendSideBWEMaxBitrate(30_000_000),
+				gcc.SendSideBWEPacer(gcc.NewLeakyBucketPacer(4_500_000)),
+			)
+		})
+		if err != nil {
+			logToFile(fmt.Sprintf("[WebRTC] Ошибка создания CC/GCC интерцептора: %v", err))
+		} else {
+			ccFactory.OnNewPeerConnection(func(id string, estimator cc.BandwidthEstimator) {
+				logToFile(fmt.Sprintf("[WebRTC-GCC] Congestion Control активирован для соединения: %s (gen=%d)", id, gen))
+				estimator.OnTargetBitrateChange(func(targetBitrate int) {
+					if !isCurrentGen(gen) {
+						return
+					}
+					broadcaster.SetDynamicBitrate(targetBitrate / 1000)
+				})
 			})
-		case "control", "input":
-			controlDCMu.Lock()
-			controlDC = dc
-			controlDCMu.Unlock()
+			ir.Add(ccFactory)
+		}
 
-			dc.OnOpen(func() {
-				cancelCurtainFailsafe()
-				curLang := getHostLayoutCode()
-				data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
-				_ = dc.SendText(string(data))
-				sendCurtainAck(dc, nil)
-			})
-			dc.OnClose(func() {
-				controlDCMu.Lock()
-				if controlDC == dc {
-					controlDC = nil
+		// 2. TWCC sender header extension
+		if err := webrtc.ConfigureTWCCHeaderExtensionSender(mediaEngine, ir); err != nil {
+			logToFile(fmt.Sprintf("[WebRTC] Ошибка ConfigureTWCCHeaderExtensionSender: %v", err))
+		}
+
+		// 3. Default interceptors (NACK, RTCP receiver reports)
+		if err := webrtc.RegisterDefaultInterceptors(mediaEngine, ir); err != nil {
+			return nil, fmt.Errorf("ошибка регистрации дефолтных интерцепторов: %w", err)
+		}
+
+		// 4. Adaptive playout-delay controller (WAN-safe disabled default; min=0/max=0 on verified LAN only)
+		playoutDelayCtrl := NewPlayoutDelayController()
+		ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0, Controller: playoutDelayCtrl})
+
+		// Keep Pion's default receive MTU so incoming DTLS certificates and SCTP/STUN
+		// packets (>1200 bytes) are not truncated; outbound RTP tracks already packetize at 1200 bytes.
+		settingEngine := webrtc.SettingEngine{}
+
+		// Wi-Fi QoS / DSCP: Mark WebRTC video UDP packets with DSCP 34 (AF41 -> WMM AC_VI) per RFC 8837.
+		if qosNet, err := NewQoSNet(DSCP_AF41); err == nil {
+			settingEngine.SetNet(qosNet)
+		} else {
+			logToFile(fmt.Sprintf("[QoS] Предупреждение: не удалось инициализировать QoSNet: %v", err))
+		}
+
+		// Direct LAN P2P: Register local LAN IPs as Host candidates so clients in same subnet connect with 1-2 ms latency
+		if localIPs := GetLocalIPv4Addresses(); len(localIPs) > 0 {
+			settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)
+		}
+
+		api := webrtc.NewAPI(
+			webrtc.WithMediaEngine(mediaEngine),
+			webrtc.WithInterceptorRegistry(ir),
+			webrtc.WithSettingEngine(settingEngine),
+		)
+		pc, err := api.NewPeerConnection(config)
+		if err != nil {
+			return nil, fmt.Errorf("ошибка NewPeerConnection: %w", err)
+		}
+
+		var videoTrack SampleWriterTrack
+		var rtpVideoSender *webrtc.RTPSender
+		if useHEVC {
+			h265Track, err := NewH265TrackWriter("video", "desktop-video")
+			if err != nil {
+				_ = pc.Close()
+				return nil, fmt.Errorf("ошибка NewH265TrackWriter: %w", err)
+			}
+			videoTrack = h265Track
+			rtpVideoSender, err = pc.AddTrack(h265Track)
+			if err != nil {
+				_ = pc.Close()
+				return nil, fmt.Errorf("ошибка AddTrack (hevc video): %w", err)
+			}
+			broadcaster.SetCodec("hevc")
+			logToFile(fmt.Sprintf("[WebRTC] Активирован видеопоток HEVC (H.265 / RFC 7798, энкодер: %s)", hevcEnc.Name))
+		} else {
+			h264Track, err := webrtc.NewTrackLocalStaticSample(
+				webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+				"video",
+				"desktop-video",
+			)
+			if err != nil {
+				_ = pc.Close()
+				return nil, fmt.Errorf("ошибка NewTrackLocalStaticSample (video): %w", err)
+			}
+			videoTrack = h264Track
+			rtpVideoSender, err = pc.AddTrack(h264Track)
+			if err != nil {
+				_ = pc.Close()
+				return nil, fmt.Errorf("ошибка AddTrack (video): %w", err)
+			}
+			broadcaster.SetCodec("h264")
+			logToFile("[WebRTC] Активирован видеопоток AVC (H.264 / RFC 6184)")
+		}
+
+		audioTrack, err := webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+			"audio",
+			"desktop-audio",
+		)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("ошибка NewTrackLocalStaticSample (audio): %w", err)
+		}
+		rtpAudioSender, err := pc.AddTrack(audioTrack)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("ошибка AddTrack (audio): %w", err)
+		}
+
+		sess := &peerSession{
+			gen:              gen,
+			pc:               pc,
+			videoTrack:       videoTrack,
+			audioTrack:       audioTrack,
+			rtpVideoSender:   rtpVideoSender,
+			playoutDelayCtrl: playoutDelayCtrl,
+		}
+
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logToFile(fmt.Sprintf("[WebRTC] Panic in rtpVideoSender.ReadRTCP: %v", r))
 				}
-				controlDCMu.Unlock()
+			}()
+			var lastKeyframeReq time.Time
+			for {
+				pkts, _, err := rtpVideoSender.ReadRTCP()
+				if err != nil {
+					return
+				}
+				if !isCurrentGen(gen) {
+					continue
+				}
+				for _, pkt := range pkts {
+					switch pkt.(type) {
+					case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+						now := time.Now()
+						if now.Sub(lastKeyframeReq) >= 200*time.Millisecond {
+							lastKeyframeReq = now
+							logToFile("[WebRTC] Получен запрос RTCP PLI/FIR: генерация ключевого кадра...")
+							broadcaster.RequestKeyframe()
+						}
+					}
+				}
+			}
+		}()
+
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logToFile(fmt.Sprintf("[WebRTC] Panic in rtpAudioSender.ReadRTCP: %v", r))
+				}
+			}()
+			for {
+				if _, _, err := rtpAudioSender.ReadRTCP(); err != nil {
+					return
+				}
+			}
+		}()
+
+		pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+			logToFile(fmt.Sprintf("[WebRTC] Состояние соединения (gen=%d): %s", gen, state.String()))
+			if !isCurrentGen(gen) {
+				if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+					sess.unregisterTracks()
+				}
+				return
+			}
+			switch state {
+			case webrtc.PeerConnectionStateConnected:
+				cancelCurtainFailsafe()
+				sess.registerTracks()
+				if globalSessionMgr != nil && globalSessionMgr.IsConnected() {
+					_ = globalSessionMgr.RequestKeyframe()
+				} else {
+					broadcaster.RequestKeyframe()
+				}
+			case webrtc.PeerConnectionStateDisconnected:
+				ReleaseAllKeys()
+				sess.scheduleDisconnectGrace(peerDisconnectGraceWindow, func() {
+					if isCurrentGen(gen) {
+						scheduleCurtainFailsafe()
+					}
+				})
+			case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+				sess.unregisterTracks()
 				ReleaseAllKeys()
 				scheduleCurtainFailsafe()
-			})
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				dispatchControlDataChannelMessage(dc, msg.Data, cancelCurtainFailsafe, handleJitterMode)
-			})
+			}
+		})
+
+		pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+			logToFile(fmt.Sprintf("[WebRTC-ICE] Состояние ICE (gen=%d): %s", gen, state.String()))
+		})
+
+		pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+			if candidate == nil || !isCurrentGen(gen) {
+				return
+			}
+			c := candidate.ToJSON()
+			sendWS(SignalMessage{Type: "candidate", Candidate: &c})
+		})
+
+		handleJitterMode := func(mode string) {
+			if !isCurrentGen(gen) {
+				return
+			}
+			switch strings.ToLower(strings.TrimSpace(mode)) {
+			case "lan":
+				if isSelectedICEPairPrivateLAN(rtpVideoSender) {
+					playoutDelayCtrl.SetLANZero()
+				} else {
+					playoutDelayCtrl.SetWAN()
+				}
+			case "wan":
+				playoutDelayCtrl.SetWAN()
+			}
 		}
+
+		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+			if !isCurrentGen(gen) {
+				return
+			}
+			switch dc.Label() {
+			case "input-mouse":
+				dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+					if !isCurrentGen(gen) {
+						return
+					}
+					dispatchMouseDataChannelMessage(msg.Data)
+				})
+			case "control", "input":
+				sess.setControlDC(dc)
+				dc.OnOpen(func() {
+					if !isCurrentGen(gen) {
+						return
+					}
+					cancelCurtainFailsafe()
+					curLang := getHostLayoutCode()
+					data, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})
+					_ = dc.SendText(string(data))
+					sendCurtainAck(dc, nil)
+				})
+				dc.OnClose(func() {
+					sess.clearControlDC(dc)
+					if !isCurrentGen(gen) {
+						return
+					}
+					ReleaseAllKeys()
+					scheduleCurtainFailsafe()
+				})
+				dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+					if !isCurrentGen(gen) {
+						return
+					}
+					dispatchControlDataChannelMessage(dc, msg.Data, cancelCurtainFailsafe, handleJitterMode)
+				})
+			}
+		})
+
+		return sess, nil
+	}
+
+	replacePeerSession := func() (*peerSession, error) {
+		nextGen := activeGen.Add(1)
+		nextSess, err := createPeerSession(nextGen)
+		if err != nil {
+			return nil, err
+		}
+		sessionMu.Lock()
+		prev := activeSession
+		activeSession = nextSess
+		sessionMu.Unlock()
+		prev.close()
+		return nextSess, nil
+	}
+
+	if _, err := replacePeerSession(); err != nil {
+		logToFile(fmt.Sprintf("[WebRTC] %v", err))
+		return
+	}
+
+	sessionExpiryTimer := time.AfterFunc(sessionLifetime, func() {
+		revokeSessionToken(sessionToken)
+		getActiveSession().close()
+		_ = ws.Close()
 	})
+	defer sessionExpiryTimer.Stop()
 
 	var remoteDescSet bool
 	var pendingCandidates []webrtc.ICECandidateInit
@@ -709,35 +872,53 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		switch msgType {
 		case "ping":
 			sendWS(SignalMessage{Type: "pong"})
+		case "reset_pc":
+			logToFile("[WebRTC] Получен запрос reset_pc: пересоздание PeerConnection на активном WebSocket...")
+			if _, err := replacePeerSession(); err != nil {
+				logToFile(fmt.Sprintf("[WebRTC] Ошибка пересоздания PeerConnection: %v", err))
+				return
+			}
+			remoteDescSet = false
+			pendingCandidates = nil
 		case "offer":
-			if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: msg.SDP}); err != nil {
+			sess := getActiveSession()
+			if sess == nil || sess.pc == nil {
+				return
+			}
+			if msg.ICERestart {
+				logToFile(fmt.Sprintf("[WebRTC] Получен offer с ICE Restart (gen=%d)...", sess.gen))
+				remoteDescSet = false
+				pendingCandidates = nil
+			}
+			if err := sess.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: msg.SDP}); err != nil {
 				logToFile(fmt.Sprintf("[WebRTC] SetRemoteDescription error: %v", err))
 				return
 			}
 			remoteDescSet = true
 			for _, c := range pendingCandidates {
-				_ = pc.AddICECandidate(c)
+				_ = sess.pc.AddICECandidate(c)
 			}
 			pendingCandidates = nil
 
-			answer, err := pc.CreateAnswer(nil)
+			answer, err := sess.pc.CreateAnswer(nil)
 			if err != nil {
 				logToFile(fmt.Sprintf("[WebRTC] CreateAnswer error: %v", err))
 				return
 			}
-			if err := pc.SetLocalDescription(answer); err != nil {
+			if err := sess.pc.SetLocalDescription(answer); err != nil {
 				logToFile(fmt.Sprintf("[WebRTC] SetLocalDescription error: %v", err))
 				return
 			}
 			sendWS(SignalMessage{Type: "answer", SDP: answer.SDP})
 		case "candidate":
-			if msg.Candidate != nil {
+			sess := getActiveSession()
+			if msg.Candidate != nil && sess != nil && sess.pc != nil {
 				if !remoteDescSet {
 					if len(pendingCandidates) < 100 {
 						pendingCandidates = append(pendingCandidates, *msg.Candidate)
 					}
 				} else {
-					_ = pc.AddICECandidate(*msg.Candidate)
+					_ = sess.pc.AddICECandidate(*msg.Candidate)
 				}
 			}
 		case "quality":

@@ -3309,6 +3309,54 @@ func TestPlayoutDelayControllerAndPrivateAddressCheck(t *testing.T) {
 	}
 }
 
+func TestPeerSessionGraceAndReconnectWiring(t *testing.T) {
+	// 1. Disconnect grace timer cancels cleanly when close() runs before expiry
+	expired := make(chan struct{}, 1)
+	sess := &peerSession{gen: 1}
+	sess.scheduleDisconnectGrace(80*time.Millisecond, func() {
+		expired <- struct{}{}
+	})
+	sess.close()
+	select {
+	case <-expired:
+		t.Fatal("expected disconnect grace timer to be cancelled by close()")
+	case <-time.After(140 * time.Millisecond):
+	}
+
+	// 2. Disconnect grace timer fires when session stays disconnected
+	sess2 := &peerSession{gen: 2}
+	sess2.scheduleDisconnectGrace(30*time.Millisecond, func() {
+		expired <- struct{}{}
+	})
+	select {
+	case <-expired:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("expected disconnect grace timer to fire")
+	}
+
+	// 3. Verify server and client reconnect recovery hooks are wired
+	webrtcBytes, err := os.ReadFile("webrtc_session.go")
+	if err != nil {
+		t.Fatalf("read webrtc_session.go failed: %v", err)
+	}
+	webrtcSrc := string(webrtcBytes)
+	for _, snippet := range []string{`case "reset_pc":`, "msg.ICERestart", "isCurrentGen(gen)", "replacePeerSession"} {
+		if !strings.Contains(webrtcSrc, snippet) {
+			t.Fatalf("webrtc_session.go missing reconnect snippet %q", snippet)
+		}
+	}
+	uiBytes, err := readUIBundle(t)
+	if err != nil {
+		t.Fatalf("readUIBundle failed: %v", err)
+	}
+	uiSrc := string(uiBytes)
+	for _, snippet := range []string{"function triggerIceRestart()", "function escalatePeerRecovery(", "function calcWsReconnectDelay(", "function closePeerConnectionCleanly()", "iceRestart: true", "type: 'reset_pc'", "workerStreamGen", "Pong watchdog timeout"} {
+		if !strings.Contains(uiSrc, snippet) {
+			t.Fatalf("webapp.js missing reconnect snippet %q", snippet)
+		}
+	}
+}
+
 func TestQoSConstantsAndAF41Mapping(t *testing.T) {
 	if DSCP_AF41 != 34 {
 		t.Fatalf("Expected DSCP_AF41 to be 34, got %d", DSCP_AF41)

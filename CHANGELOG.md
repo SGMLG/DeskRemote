@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.21.1] - 2026-12-09
+
+### Fixed & Enhanced (Wave 1d — Живучий реконнект ICE Restart, `reset_pc` и WS Backoff)
+- **Изоляция `peerSession` по поколению `pcGen` и `reset_pc` ([webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [main.go](file:///c:/DeskRemote/main.go))**:
+  - Состояние каждого `PeerConnection` вынесено в `peerSession` с монотонным счётчиком поколений `activeGen`, исключающим отписку треков, сброс клавиш или очистку `controlDC` нового соединения отложенным `Closed`-колбэком старого `pc`.
+  - Добавлена поддержка `ice_restart` для `offer` и команды `reset_pc` для мгновенного пересоздания `PeerConnection` на живом WebSocket без повторной авторизации.
+  - Введено 2-секундное grace-окно при `PeerConnectionStateDisconnected`, чтобы кратковременный обрыв Wi-Fi не провоцировал лишний перезапуск FFmpeg.
+  - Таймер истечения сессии `sessionExpiryTimer` теперь закрывает текущий активный `peerSession` и WebSocket.
+- **Авто-восстановление P2P и WebSocket на клиенте ([webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - При `disconnected` (после grace 2 с) и `failed` запускается `triggerIceRestart()` с таймаутом 6 с и автоматической эскалацией в `reset_pc` + пересоздание `PeerConnection` (или закрытие WebSocket при потере сигналинга).
+  - При закрытии старого `pc` сбрасываются все обработчики и проверяется `pc === myPC`.
+  - В `ws.onclose` внедрён exponential backoff (`1s → 2s → 4s → 8s → 16s → cap 30s`) с джиттером `±25%` (сброс только после `auth_ok`).
+  - Добавлен клиентский **WS pong-watchdog (35 с)** для принудительного переподключения зависших half-open сокетов в 4G/5G и подписка на события `online` / `navigator.connection.change`.
+  - В WebCodecs Render Worker добавлен счётчик поколений `workerStreamGen` (закрытие старого `readable` больше не сбрасывает `workerHasKeyFrame` нового потока) и передача `codec` в `init_decoder`.
+- **Документация и тесты ([backend_test.go](file:///c:/DeskRemote/backend_test.go), [implementation_plan.md](file:///c:/DeskRemote/implementation_plan.md))**:
+  - Добавлен `TestPeerSessionGraceAndReconnectWiring`.
+  - В проектном `implementation_plan.md` синхронизирована обновлённая дорожная карта с отметками о выполнении Волны 1 (`v2.20.2`–`v2.21.1`).
+
 ## [2.21.0] - 2026-12-09
 
 ### Added & Enhanced (Wave 1c — Адаптивный джиттер-буфер и два DataChannel)

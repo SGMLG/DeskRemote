@@ -421,7 +421,7 @@
 131. **TASK-131** (`Backend/Input`): Оптимизировать эмуляцию относительного перемещения мыши через Win32 `SendInput` с использованием субпиксельной интерполяции.
 132. **TASK-132** (`Backend/Curtain`): Улучшить надежность драйвера шторки экрана [curtain_windows.go](file:///c:/DeskRemote/curtain_windows.go) при блокировке рабочей станции (Session Lock / Win+L).
 133. **TASK-133** (`Backend/Service`): Добавить проверку целостности IPC канала между Session 0 ([service_windows.go](file:///c:/DeskRemote/service_windows.go)) и воркером сеанса пользователя ([worker_windows.go](file:///c:/DeskRemote/worker_windows.go)) с авто-перезапуском при сбое.
-134. **TASK-134** (`Backend/Tunnel`): Реализовать автоматический перезапуск процесса `cloudflared.exe` при падении туннеля с экспоненциальной задержкой (Exponential Backoff).
+134. **TASK-134** (`Backend/Tunnel`): Реализовать автоматический перезапуск процесса `cloudflared.exe` при падении туннеля с экспоненциальной задержкой (Exponential Backoff). ✅ *(Выполнено в v2.20.2: backoff 2–60 с ±20% jitter + двухконтурный авто-фоллбэк QUIC → HTTP/2 + фактический `GetHTTPPort()`)*
 135. **TASK-135** (`Backend/Config`): Реализовать шифрование чувствительных параметров в `config.json` (токен Cloudflare, пароль TURN) с использованием Windows DPAPI (`CryptProtectData`).
 
 ---

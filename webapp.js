@@ -477,6 +477,7 @@
                 let lastWidth = 0;
                 let lastHeight = 0;
                 let workerHasKeyFrame = false;
+                let workerStreamGen = 0;
 
                 // --- WebGPU State ---
                 let gpuDevice = null;
@@ -982,16 +983,21 @@
                             self.postMessage({ type: 'error', error: 'Backend switch failed: ' + switchErr.message });
                         }
                     } else if (msg.type === 'streams') {
+                        const myStreamGen = ++workerStreamGen;
                         if (msg.codec) workerCodec = msg.codec;
+                        workerHasKeyFrame = false;
                         const transformStream = new TransformStream({
                             transform(encodedFrame) {
+                                if (myStreamGen !== workerStreamGen) return;
                                 const isKey = encodedFrame.type ? (encodedFrame.type === 'key') : isWorkerKeyFrame(encodedFrame.data);
                                 const ts = encodedFrame.timestamp || Math.round(performance.now() * 1000);
                                 enqueueEncodedChunk(isKey ? 'key' : 'delta', ts, encodedFrame.data);
                             }
                         });
                         msg.readable.pipeThrough(transformStream).pipeTo(msg.writable).catch(() => {
-                            workerHasKeyFrame = false;
+                            if (myStreamGen === workerStreamGen) {
+                                workerHasKeyFrame = false;
+                            }
                         });
                     } else if (msg.type === 'decode') {
                         enqueueEncodedChunk(msg.chunkType, msg.timestamp, msg.data);
@@ -1131,6 +1137,7 @@
                     // Реконнект: canvas уже transferred, только переинициализируем декодер
                     renderWorker.postMessage({
                         type: 'init_decoder',
+                        codec: currentNegotiatedCodec,
                         config: decoderConfig
                     });
                 }
@@ -1217,6 +1224,126 @@
         let pendingCandidates = [];
         let isRemoteSet = false;
         let wsHeartbeatInterval = null;
+        let wsReconnectAttempt = 0;
+        let lastWsActivityAt = 0;
+        let iceDisconnectGraceTimer = null;
+        let iceRestartTimeoutTimer = null;
+        let iceRestartInFlight = false;
+
+        function clearIceRecoveryTimers() {
+            if (iceDisconnectGraceTimer) {
+                clearTimeout(iceDisconnectGraceTimer);
+                iceDisconnectGraceTimer = null;
+            }
+            if (iceRestartTimeoutTimer) {
+                clearTimeout(iceRestartTimeoutTimer);
+                iceRestartTimeoutTimer = null;
+            }
+            iceRestartInFlight = false;
+        }
+
+        function calcWsReconnectDelay(attempt) {
+            const exp = Math.min(Math.max(0, attempt || 0), 5);
+            const base = Math.min(30000, 1000 * Math.pow(2, exp));
+            return Math.round(base * (0.75 + Math.random() * 0.5));
+        }
+
+        function closePeerConnectionCleanly() {
+            clearIceRecoveryTimers();
+            if (controlChannel) {
+                controlChannel.onopen = null;
+                controlChannel.onmessage = null;
+                controlChannel.onclose = null;
+                controlChannel = null;
+            }
+            if (mouseChannel) {
+                mouseChannel.onopen = null;
+                mouseChannel.onmessage = null;
+                mouseChannel.onclose = null;
+                mouseChannel = null;
+            }
+            if (pc) {
+                pc.onconnectionstatechange = null;
+                pc.oniceconnectionstatechange = null;
+                pc.onicecandidate = null;
+                pc.ontrack = null;
+                pc.ondatachannel = null;
+                try { pc.close(); } catch(e) {}
+                pc = null;
+            }
+        }
+
+        function escalatePeerRecovery(reason) {
+            if (isUserLoggedOut) return;
+            clearIceRecoveryTimers();
+            console.warn('[WebRTC] Эскалация восстановления:', reason);
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                setStatus("Пересоздание WebRTC...", 'error');
+                try { ws.send(JSON.stringify({ type: 'reset_pc' })); } catch(e) {}
+                isRemoteSet = false;
+                pendingCandidates = [];
+                setupWebRTC();
+            } else if (ws) {
+                try { ws.close(); } catch(e) {}
+            } else {
+                const p = safeStorageGet('deskremote_pin');
+                if (p) initConnection(p);
+            }
+        }
+
+        async function triggerIceRestart() {
+            if (isUserLoggedOut || !pc || iceRestartInFlight) return;
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                escalatePeerRecovery('WebSocket not open during ICE restart');
+                return;
+            }
+            const myPC = pc;
+            clearIceRecoveryTimers();
+            iceRestartInFlight = true;
+            setStatus("Восстановление связи (ICE restart)...", 'error');
+            try {
+                if (typeof myPC.restartIce === 'function') {
+                    myPC.restartIce();
+                }
+                isRemoteSet = false;
+                pendingCandidates = [];
+                const offer = await myPC.createOffer({ iceRestart: true });
+                if (pc !== myPC || isUserLoggedOut) return;
+                await myPC.setLocalDescription(offer);
+                if (pc !== myPC || !ws || ws.readyState !== WebSocket.OPEN) return;
+                ws.send(JSON.stringify({ type: 'offer', sdp: offer.sdp, ice_restart: true }));
+                iceRestartTimeoutTimer = setTimeout(() => {
+                    if (pc === myPC && myPC.connectionState !== 'connected' && !isUserLoggedOut) {
+                        escalatePeerRecovery('ICE restart timeout (6000ms)');
+                    }
+                }, 6000);
+            } catch (err) {
+                if (pc === myPC && !isUserLoggedOut) {
+                    escalatePeerRecovery('ICE restart failed: ' + (err && err.message ? err.message : err));
+                }
+            }
+        }
+
+        function handleNetworkChangeHint() {
+            if (isUserLoggedOut || authModal.style.display !== 'none') return;
+            const p = safeStorageGet('deskremote_pin');
+            if (!p) return;
+            if (!ws || ws.readyState === WebSocket.CLOSED) {
+                wsReconnectAttempt = 0;
+                clearTimeout(reconnectTimer);
+                reconnectTimer = setTimeout(() => {
+                    if (!isUserLoggedOut && authModal.style.display === 'none' && (!ws || ws.readyState === WebSocket.CLOSED)) {
+                        initConnection(p);
+                    }
+                }, 300);
+            } else if (pc && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
+                triggerIceRestart();
+            }
+        }
+        window.addEventListener('online', handleNetworkChangeHint);
+        if (navigator.connection && typeof navigator.connection.addEventListener === 'function') {
+            navigator.connection.addEventListener('change', handleNetworkChangeHint);
+        }
         let activeCardId = null;
         let activePillBtn = null;
         let sessionStartTime = null;
@@ -4184,6 +4311,8 @@
             releaseWakeLock();
             hideResumeOverlay();
             clearTimeout(reconnectTimer);
+            clearIceRecoveryTimers();
+            wsReconnectAttempt = 0;
             clearInterval(statsInterval);
             safeStorageRemove('deskremote_pin');
             if (typeof sendInput === 'function') {
@@ -4194,8 +4323,14 @@
                 try { ws.send(JSON.stringify({ t: 'logout', type: 'logout' })); } catch(e) {}
             }
             if (wsHeartbeatInterval) { clearInterval(wsHeartbeatInterval); wsHeartbeatInterval = null; }
-            if (ws) { ws.close(); ws = null; }
-            if (pc) { pc.close(); pc = null; }
+            if (ws) {
+                ws.onclose = null;
+                ws.onerror = null;
+                ws.onmessage = null;
+                try { ws.close(); } catch(e) {}
+                ws = null;
+            }
+            closePeerConnectionCleanly();
             resetTelemetryHUD();
             updateCurtainUI(false, false);
             document.documentElement.classList.remove('stream-active');
@@ -4234,10 +4369,16 @@
                 ws = new WebSocket(`${protocol}//${location.host}/ws`);
 
                 ws.onopen = () => {
-                    // WebSocket Heartbeat / Keep-Alive (15s ping) to prevent Cloudflare Tunnel & mobile NAT timeouts
+                    // WebSocket Heartbeat / Keep-Alive (15s ping) + 35s pong watchdog for half-open mobile/NAT sockets
+                    lastWsActivityAt = Date.now();
                     if (wsHeartbeatInterval) clearInterval(wsHeartbeatInterval);
                     wsHeartbeatInterval = setInterval(() => {
                         if (ws && ws.readyState === WebSocket.OPEN) {
+                            if (Date.now() - lastWsActivityAt > 35000) {
+                                console.warn('[WS] Pong watchdog timeout (>35s), closing stale socket');
+                                try { ws.close(); } catch(e) {}
+                                return;
+                            }
                             try { ws.send(JSON.stringify({ type: "ping" })); } catch(e){}
                         }
                     }, 15000);
@@ -4250,12 +4391,14 @@
                 };
 
                 ws.onmessage = async (e) => {
+                    lastWsActivityAt = Date.now();
                     try {
                         const msg = JSON.parse(e.data);
                         if (msg.type === "pong" || msg.t === "pong") {
                             return;
                         }
                         if (msg.type === "auth_ok" || msg.t === "auth_ok") {
+                            wsReconnectAttempt = 0;
                             isAuthenticating = false;
                             authError.textContent = "";
                             if (msg.session_token) safeStorageSet('deskremote_pin', msg.session_token);
@@ -4406,14 +4549,17 @@
                         setTimeout(() => authForm.classList.remove('shake'), 500);
                         setStatus("Ошибка доступа", 'error');
                     } else if (!isUserLoggedOut) {
-                        setStatus("Связь потеряна. Переподключение...", 'error');
+                        clearIceRecoveryTimers();
+                        const delay = calcWsReconnectDelay(wsReconnectAttempt++);
+                        const delaySec = (delay / 1000).toFixed(1);
+                        setStatus(`Связь потеряна. Повтор через ${delaySec} с...`, 'error');
                         clearTimeout(reconnectTimer);
                         reconnectTimer = setTimeout(() => {
                             if (!isUserLoggedOut && authModal.style.display === 'none') {
                                 const p = safeStorageGet('deskremote_pin');
                                 if (p) initConnection(p);
                             }
-                        }, 2500);
+                        }, delay);
                     } else {
                         setStatus("Соединение закрыто", 'normal');
                     }
@@ -4567,21 +4713,19 @@
         /* ─── WEBRTC ПОТОК ─── */
         async function setupWebRTC() {
             try {
-                if (pc) {
-                    controlChannel = null;
-                    mouseChannel = null;
-                    pc.close();
-                }
+                closePeerConnectionCleanly();
                 currentRouteMode = 'unknown';
                 lastAppliedJitterTargetMs = null;
                 lastSentJitterMode = null;
-                pc = new RTCPeerConnection(getPeerConnectionConfig());
-                window.pc = pc;
+                const myPC = new RTCPeerConnection(getPeerConnectionConfig());
+                pc = myPC;
+                window.pc = myPC;
 
                 pendingCandidates = [];
                 isRemoteSet = false;
 
-                pc.ontrack = (event) => {
+                myPC.ontrack = (event) => {
+                    if (pc !== myPC) return;
                     console.log('[WebRTC] ontrack:', event.track.kind);
                     if (event.receiver) {
                         applyLowLatencyToReceiver(event.receiver);
@@ -4667,20 +4811,39 @@
                     }
                 };
 
-                pc.onconnectionstatechange = () => {
-                    if (pc.connectionState === 'connected') {
+                myPC.onconnectionstatechange = () => {
+                    if (pc !== myPC) return;
+                    if (myPC.connectionState === 'connected') {
+                        clearIceRecoveryTimers();
                         setStatus("В сети", 'connected');
                         updateConnectingStatus("Запуск видеопотока...");
                         requestKeyframe(true);
                         startTelemetryMonitoring();
                         acquireWakeLock();
-                    } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+                    } else if (myPC.connectionState === 'disconnected') {
+                        setStatus("Переподключение сети...", 'error');
+                        if (!iceDisconnectGraceTimer && !iceRestartInFlight) {
+                            iceDisconnectGraceTimer = setTimeout(() => {
+                                iceDisconnectGraceTimer = null;
+                                if (pc === myPC && myPC.connectionState === 'disconnected' && !isUserLoggedOut) {
+                                    triggerIceRestart();
+                                }
+                            }, 2000);
+                        }
+                    } else if (myPC.connectionState === 'failed') {
                         setStatus("Потеря связи...", 'error');
                         clearInterval(statsInterval);
                         resetTelemetryHUD();
                         releaseWakeLock();
                         if (!window._firstFrameRendered) {
                             showConnectingError("Не удалось установить прямое P2P-соединение. Если вы не в одной сети Wi-Fi, настройте TURN-сервер в config.json.");
+                        }
+                        if (!isUserLoggedOut) {
+                            if (iceRestartInFlight) {
+                                escalatePeerRecovery('ICE connection failed during restart');
+                            } else {
+                                triggerIceRestart();
+                            }
                         }
                     }
                 };
@@ -4690,6 +4853,7 @@
                 controlChannel = pc.createDataChannel("control", { ordered: true });
                 controlChannel.binaryType = "arraybuffer";
                 controlChannel.onopen = () => {
+                    if (pc !== myPC) return;
                     lastSentJitterMode = null;
                     bindInputEvents();
                     sendInput({ t: "request_keyframe" });
@@ -4702,6 +4866,7 @@
                     }
                 };
                 controlChannel.onmessage = (event) => {
+                    if (pc !== myPC) return;
                     try {
                         const msg = JSON.parse(event.data);
                         if (msg.t === 'stream_metrics') {
@@ -4730,7 +4895,8 @@
                     } catch(e) {}
                 };
 
-                pc.onicecandidate = (e) => {
+                myPC.onicecandidate = (e) => {
+                    if (pc !== myPC) return;
                     if (e.candidate && ws && ws.readyState === WebSocket.OPEN) {
                         ws.send(JSON.stringify({ type: "candidate", candidate: e.candidate.toJSON() }));
                     }
@@ -4742,9 +4908,10 @@
                 applyLowLatencyToReceiver(audioTransceiver);
                 applyLowLatencyToReceiver();
 
-                const offer = await pc.createOffer();
-                await pc.setLocalDescription(offer);
-                if (ws && ws.readyState === WebSocket.OPEN) {
+                const offer = await myPC.createOffer();
+                if (pc !== myPC) return;
+                await myPC.setLocalDescription(offer);
+                if (pc === myPC && ws && ws.readyState === WebSocket.OPEN) {
                     ws.send(JSON.stringify({ type: "offer", sdp: offer.sdp }));
                 }
             } catch (err) {
