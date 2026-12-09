@@ -198,14 +198,12 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	// 4. Inject playout-delay min=0, max=0 extension to force Chromium/Safari C++ Jitter Buffer to 0 ms
 	ir.Add(&PlayoutDelayInterceptorFactory{MinDelay: 0, MaxDelay: 0})
 
-	// SettingEngine configured with fixed MTU 1200 to prevent IP fragmentation across WAN/VPN/Cloudflare
+	// Keep Pion's default receive MTU so incoming DTLS certificates and SCTP/STUN
+	// packets (>1200 bytes) are not truncated; outbound RTP tracks already packetize at 1200 bytes.
 	settingEngine := webrtc.SettingEngine{}
-	settingEngine.SetReceiveMTU(RTPOutboundMTU)
 
-	// Wi-Fi QoS / DSCP: Mark all WebRTC UDP packets with DSCP 46 (EF -> WMM AC_VO) with fallback to DSCP 34 (AF41 -> WMM AC_VI)
-	if qosNet, err := NewQoSNet(DSCP_EF); err == nil {
-		settingEngine.SetNet(qosNet)
-	} else if qosNet, err := NewQoSNet(DSCP_AF41); err == nil {
+	// Wi-Fi QoS / DSCP: Mark WebRTC video UDP packets with DSCP 34 (AF41 -> WMM AC_VI) per RFC 8837.
+	if qosNet, err := NewQoSNet(DSCP_AF41); err == nil {
 		settingEngine.SetNet(qosNet)
 	} else {
 		logToFile(fmt.Sprintf("[QoS] Предупреждение: не удалось инициализировать QoSNet: %v", err))
@@ -315,12 +313,11 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				logToFile(fmt.Sprintf("[WebRTC] Panic in rtpAudioSender.Read: %v", r))
+				logToFile(fmt.Sprintf("[WebRTC] Panic in rtpAudioSender.ReadRTCP: %v", r))
 			}
 		}()
-		buf := make([]byte, RTPOutboundMTU)
 		for {
-			if _, _, err := rtpAudioSender.Read(buf); err != nil {
+			if _, _, err := rtpAudioSender.ReadRTCP(); err != nil {
 				return
 			}
 		}

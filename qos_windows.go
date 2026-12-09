@@ -84,15 +84,15 @@ func initWindowsQoS() {
 			}
 		}
 
-		logToFile(fmt.Sprintf("[QoS] Wi-Fi QoS / DSCP маркировка активирована: DSCP %d (EF, WMM AC_VO, TOS=0x%02X) / DSCP %d (AF41, WMM AC_VI, TOS=0x%02X)", DSCP_EF, DSCP_EF<<2, DSCP_AF41, DSCP_AF41<<2))
+		logToFile(fmt.Sprintf("[QoS] Wi-Fi QoS / DSCP маркировка активирована: DSCP %d (AF41, WMM AC_VI, TOS=0x%02X)", DSCP_AF41, DSCP_AF41<<2))
 	})
 }
 
-// GetOptimalDSCP returns the highest available QoS DSCP priority level.
-// DSCP 46 (EF - Expedited Forwarding) provides maximum voice/low-latency queue priority (WMM AC_VO),
-// with fallback to DSCP 34 (AF41 - WMM AC_VI Video).
+// GetOptimalDSCP returns the recommended QoS DSCP priority level for WebRTC video streams.
+// DSCP 34 (AF41 - Assured Forwarding 41) maps to WMM AC_VI (Video) per RFC 8837, avoiding
+// AC_VO aggregation throttling on high-bitrate Wi-Fi video streams.
 func GetOptimalDSCP() int {
-	return DSCP_EF
+	return DSCP_AF41
 }
 
 // applySocketDSCP configures the IP Type of Service (ToS) / Differentiated Services Code Point (DSCP)

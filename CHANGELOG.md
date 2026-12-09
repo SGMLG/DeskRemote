@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.20.2] - 2026-12-09
+
+### Fixed & Enhanced (Wave 1a — ReceiveMTU, QoS AF41 и стабилизация cloudflared)
+- **Убран заниженный `SetReceiveMTU(1200)` ([webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Удалено искусственное ограничение входящего UDP-буфера `settingEngine.SetReceiveMTU(RTPOutboundMTU)`, чтобы не обрезать входящие DTLS-сертификаты и крупные SCTP/STUN-пакеты; исходящая RTP-пакетизация по-прежнему фиксирована на 1200 байт.
+  - Чтение RTCP аудио-отправителя переведено на `rtpAudioSender.ReadRTCP()` вместо ручного 1200-байтного буфера.
+- **Корректный класс QoS / DSCP для видео ([qos_windows.go](file:///c:/DeskRemote/qos_windows.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Приоритет видеопотока переведён с `DSCP_EF` (голосовая очередь `AC_VO`) на `DSCP_AF41` (видеоочередь `WMM AC_VI`, TOS `0x88`) по RFC 8837, устраняя деградацию агрегации A-MPDU на домашних Wi-Fi роутерах и расхождение с полем `QoS` в `auth_ok`.
+- **Стабилизация `cloudflared` (TASK-134, [tunnel.go](file:///c:/DeskRemote/tunnel.go), [config.go](file:///c:/DeskRemote/config.go), [main.go](file:///c:/DeskRemote/main.go))**:
+  - Добавлен экспоненциальный backoff (`2s → 4s → 8s → 16s → 32s → 60s`) с джиттером `±20%` и сбросом счётчика после 60 с стабильной работы после регистрации соединения.
+  - Добавлена опция `tunnel_protocol` (`auto` / `quic` / `http2`) и двухконтурный авто-фоллбэк на `--protocol http2` (при 2 ранних падениях подряд или ≥ 4 ошибках QUIC за 60 с в активном процессе).
+  - Исправлен жёсткий адрес `http://localhost:8080` для Quick Tunnel — теперь передаётся фактический `GetHTTPPort()`.
+- **Тесты ([backend_test.go](file:///c:/DeskRemote/backend_test.go))**:
+  - Обновлены `TestWebRTCFixedMTU1200AndSettingEngine` и `TestDSCP46QoSConfiguration`, добавлен `TestCloudflaredTunnelHelpers`.
+
 ## [2.20.1] - 2026-12-09
 
 ### Fixed & Changed (Phase 0 — Гигиена репозитория, CI и синхронизация документации)

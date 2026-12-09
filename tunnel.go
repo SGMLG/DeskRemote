@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -257,68 +258,232 @@ func checkDependencies() {
 	}
 }
 
-func startCloudflareTunnel(ctx context.Context, token string, onURLReady func(string)) {
+func normalizeTunnelProtocol(proto string) string {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "http2":
+		return "http2"
+	case "quic":
+		return "quic"
+	default:
+		return "auto"
+	}
+}
+
+func buildCloudflaredArgs(token, localURL, activeProtocol string) []string {
+	if strings.TrimSpace(localURL) == "" {
+		localURL = "http://localhost:8080"
+	}
+	args := []string{"tunnel"}
+	proto := normalizeTunnelProtocol(activeProtocol)
+	if proto == "http2" || proto == "quic" {
+		args = append(args, "--protocol", proto)
+	}
+	if token != "" {
+		args = append(args, "run", "--token", token)
+	} else {
+		args = append(args, "--url", localURL)
+	}
+	return args
+}
+
+// calcTunnelBackoff computes exponential backoff (2s -> 4s -> 8s -> 16s -> 32s -> cap 60s)
+// with +-20% jitter controlled by jitterUnit in [0, 1].
+func calcTunnelBackoff(attempt int, jitterUnit float64) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt > 5 {
+		attempt = 5
+	}
+	base := time.Duration(2<<attempt) * time.Second
+	if base > 60*time.Second {
+		base = 60 * time.Second
+	}
+	if jitterUnit < 0 {
+		jitterUnit = 0
+	} else if jitterUnit > 1 {
+		jitterUnit = 1
+	}
+	multiplier := 0.8 + jitterUnit*0.4
+	return time.Duration(float64(base) * multiplier)
+}
+
+func isQuicFailureLine(line string) bool {
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "failed to dial to edge with quic") ||
+		strings.Contains(lower, "failed to create new quic connection") ||
+		strings.Contains(lower, "no recent network activity") {
+		return true
+	}
+	if strings.Contains(lower, "udp connectivity") && strings.Contains(lower, "fail") {
+		return true
+	}
+	if strings.Contains(lower, "quic") && (strings.Contains(lower, "timeout") ||
+		strings.Contains(lower, "timed out") ||
+		strings.Contains(lower, "eof") ||
+		strings.Contains(lower, "refused") ||
+		strings.Contains(lower, "unreachable")) {
+		return true
+	}
+	return false
+}
+
+func isTunnelRegisteredLine(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "registered tunnel connection") ||
+		(strings.Contains(lower, "connection") && strings.Contains(lower, "registered"))
+}
+
+type quicFailureTracker struct {
+	mu     sync.Mutex
+	window time.Duration
+	times  []time.Time
+}
+
+func (t *quicFailureTracker) record(now time.Time) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	window := t.window
+	if window <= 0 {
+		window = 60 * time.Second
+	}
+	cutoff := now.Add(-window)
+	kept := t.times[:0]
+	for _, ts := range t.times {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	t.times = append(kept, now)
+	return len(t.times)
+}
+
+func (t *quicFailureTracker) reset() {
+	t.mu.Lock()
+	t.times = t.times[:0]
+	t.mu.Unlock()
+}
+
+func shouldSwitchTunnelToHTTP2OnExit(configuredProto, activeProto string, uptime time.Duration, stableReached bool, consecutiveEarlyFailures int, sawQuicError bool) bool {
+	if normalizeTunnelProtocol(configuredProto) != "auto" || activeProto == "http2" {
+		return false
+	}
+	if stableReached {
+		return false
+	}
+	return consecutiveEarlyFailures >= 2 && (uptime < 45*time.Second || sawQuicError)
+}
+
+func startCloudflareTunnel(ctx context.Context, token, localURL, configuredProto string, onURLReady func(string)) {
 	cloudflaredPath := getCloudflaredPath()
+	configuredProto = normalizeTunnelProtocol(configuredProto)
+	activeProto := configuredProto
+	attempt := 0
+	consecutiveEarlyFailures := 0
+
+	sleepWithCtx := func(d time.Duration) bool {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 
-		logToFile(fmt.Sprintf("[Tunnel] Запуск %s", cloudflaredPath))
-
-		var args []string
+		args := buildCloudflaredArgs(token, localURL, activeProto)
+		modeLabel := localURL
 		if token != "" {
-			args = []string{"tunnel", "run", "--token", token}
-		} else {
-			args = []string{"tunnel", "--url", "http://localhost:8080"}
+			modeLabel = "named tunnel"
 		}
+		logToFile(fmt.Sprintf("[Tunnel] Запуск %s (режим: %s, протокол: %s)", cloudflaredPath, modeLabel, activeProto))
 
-		cmd := exec.CommandContext(ctx, cloudflaredPath, args...)
+		runCtx, runCancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(runCtx, cloudflaredPath, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
-			logToFile(fmt.Sprintf("[Tunnel] Ошибка StderrPipe: %v", err))
-			select {
-			case <-ctx.Done():
+			runCancel()
+			wait := calcTunnelBackoff(attempt, rand.Float64())
+			attempt++
+			logToFile(fmt.Sprintf("[Tunnel] Ошибка StderrPipe: %v (повтор через %s)", err, wait.Round(100*time.Millisecond)))
+			if !sleepWithCtx(wait) {
 				return
-			case <-time.After(3 * time.Second):
 			}
 			continue
 		}
 		stdout, _ := cmd.StdoutPipe()
 
+		startedAt := time.Now()
 		if err := cmd.Start(); err != nil {
-			logToFile(fmt.Sprintf("[Tunnel] Ошибка Start cloudflared: %v (проверьте наличие бинарника)", err))
-			select {
-			case <-ctx.Done():
+			runCancel()
+			wait := calcTunnelBackoff(attempt, rand.Float64())
+			attempt++
+			logToFile(fmt.Sprintf("[Tunnel] Ошибка Start cloudflared: %v (проверьте наличие бинарника; повтор через %s)", err, wait.Round(100*time.Millisecond)))
+			if !sleepWithCtx(wait) {
 				return
-			case <-time.After(3 * time.Second):
 			}
 			continue
 		}
 		_ = assignProcessToJob(cmd.Process)
 		logToFile("[Tunnel] Процесс cloudflared запущен!")
 
-		var notifiedReady bool
+		var (
+			stateMu       sync.Mutex
+			notifiedReady bool
+			registeredAt  time.Time
+			sawQuicError  bool
+			switchedLive  bool
+		)
+		tracker := &quicFailureTracker{window: 60 * time.Second}
 		var wg sync.WaitGroup
 		handleScan := func(scanner *bufio.Scanner, name string) {
 			defer wg.Done()
 			for scanner.Scan() {
 				line := decodeConsoleOutput(scanner.Bytes())
 				logToFile(fmt.Sprintf("[%s] %s", name, line))
-				lowerLine := strings.ToLower(line)
 				if strings.Contains(line, "trycloudflare.com") {
 					match := tunnelURLRegex.FindString(line)
 					if match != "" && onURLReady != nil {
 						logToFile(fmt.Sprintf("[Tunnel] Найдена ссылка: %s", match))
 						onURLReady(match)
 					}
-				} else if token != "" && !notifiedReady && (strings.Contains(lowerLine, "registered tunnel connection") || (strings.Contains(lowerLine, "connection") && strings.Contains(lowerLine, "registered"))) {
-					notifiedReady = true
-					if onURLReady != nil {
+				}
+				if isTunnelRegisteredLine(line) {
+					tracker.reset()
+					var notifyNamed bool
+					stateMu.Lock()
+					if registeredAt.IsZero() {
+						registeredAt = time.Now()
+					}
+					if token != "" && !notifiedReady {
+						notifiedReady = true
+						notifyNamed = true
+					}
+					stateMu.Unlock()
+					if notifyNamed && onURLReady != nil {
 						logToFile("[Tunnel] Именованный туннель Cloudflare успешно подключен")
 						onURLReady("Cloudflare Named Tunnel (Активен)")
+					}
+				} else if isQuicFailureLine(line) {
+					count := tracker.record(time.Now())
+					var triggerSwitch bool
+					stateMu.Lock()
+					sawQuicError = true
+					if configuredProto == "auto" && activeProto != "http2" && !switchedLive && count >= 4 {
+						switchedLive = true
+						triggerSwitch = true
+					}
+					stateMu.Unlock()
+					if triggerSwitch {
+						logToFile(fmt.Sprintf("[Tunnel] Обнаружено %d ошибок QUIC за 60 с — переключение cloudflared на --protocol http2", count))
+						runCancel()
 					}
 				}
 			}
@@ -333,18 +498,55 @@ func startCloudflareTunnel(ctx context.Context, token string, onURLReady func(st
 
 		waitErr := cmd.Wait()
 		wg.Wait()
+		runCancel()
 
 		if ctx.Err() != nil {
 			logToFile("[Tunnel] Завершение туннеля по контексту")
 			return
 		}
 
-		logToFile(fmt.Sprintf("[Tunnel] Процесс cloudflared завершился (%v), перезапуск через 3 секунды...", waitErr))
-		select {
-		case <-ctx.Done():
+		uptime := time.Since(startedAt)
+		stateMu.Lock()
+		regAt := registeredAt
+		hadQuicErr := sawQuicError
+		didSwitchLive := switchedLive
+		stateMu.Unlock()
+
+		if didSwitchLive {
+			activeProto = "http2"
+			attempt = 0
+			consecutiveEarlyFailures = 0
+			if !sleepWithCtx(250 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+
+		stableReached := !regAt.IsZero() && time.Since(regAt) >= 60*time.Second
+		if stableReached {
+			attempt = 0
+			consecutiveEarlyFailures = 0
+		} else {
+			consecutiveEarlyFailures++
+		}
+
+		if shouldSwitchTunnelToHTTP2OnExit(configuredProto, activeProto, uptime, stableReached, consecutiveEarlyFailures, hadQuicErr) {
+			activeProto = "http2"
+			attempt = 0
+			consecutiveEarlyFailures = 0
+			logToFile(fmt.Sprintf("[Tunnel] Повторяющиеся ранние сбои (%v, quic_err=%v) — переключение на --protocol http2", waitErr, hadQuicErr))
+			if !sleepWithCtx(250 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+
+		wait := calcTunnelBackoff(attempt, rand.Float64())
+		attempt++
+		logToFile(fmt.Sprintf("[Tunnel] Процесс cloudflared завершился (%v), перезапуск через %s (попытка %d, протокол: %s)...", waitErr, wait.Round(100*time.Millisecond), attempt, activeProto))
+		if !sleepWithCtx(wait) {
 			logToFile("[Tunnel] Завершение туннеля по контексту")
 			return
-		case <-time.After(3 * time.Second):
 		}
 	}
 }

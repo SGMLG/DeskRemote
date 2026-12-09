@@ -26,6 +26,12 @@ type Config struct {
 	HTTPPort          int      `json:"http_port,omitempty"`
 	TLSPort           int      `json:"tls_port,omitempty"`
 	DisableTLS        bool     `json:"disable_tls,omitempty"`
+	TunnelProtocol    string   `json:"tunnel_protocol,omitempty"`
+}
+
+// GetTunnelProtocol returns the normalized cloudflared transport protocol ("auto", "quic", or "http2").
+func (c Config) GetTunnelProtocol() string {
+	return normalizeTunnelProtocol(c.TunnelProtocol)
 }
 
 // GetHTTPPort returns configured HTTP port or default 8080.

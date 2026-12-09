@@ -94,6 +94,8 @@ func runHotRestartableTunnel(ctx context.Context, tgBot *TelegramBot, lanURL str
 		tunnelDone = make(chan struct{})
 		globalCfgMu.RLock()
 		token := globalCfg.TunnelToken
+		localURL := fmt.Sprintf("http://localhost:%d", globalCfg.GetHTTPPort())
+		tunnelProto := globalCfg.GetTunnelProtocol()
 		globalCfgMu.RUnlock()
 
 		doneCh := tunnelDone
@@ -104,7 +106,7 @@ func runHotRestartableTunnel(ctx context.Context, tgBot *TelegramBot, lanURL str
 			if len(lanHTTPSURL) > 0 {
 				httpsURL = lanHTTPSURL[0]
 			}
-			startCloudflareTunnel(thisCtx, token, func(url string) {
+			startCloudflareTunnel(thisCtx, token, localURL, tunnelProto, func(url string) {
 				notifyURLReady(url, lanURL, httpsURL)
 				if tgBot != nil {
 					globalCfgMu.RLock()

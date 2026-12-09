@@ -1969,21 +1969,21 @@ func TestWebRTCFixedMTU1200AndSettingEngine(t *testing.T) {
 		t.Fatalf("Expected RTPOutboundMTU to be 1200, got %d", RTPOutboundMTU)
 	}
 
-	// 2. Verify main.go configures SettingEngine with SetReceiveMTU(RTPOutboundMTU)
+	// 2. Verify webrtc_session.go does NOT clamp incoming ReceiveMTU to 1200 and uses ReadRTCP for audio
 	mainBytes, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatalf("Failed to read main.go: %v", err)
 	}
 	webrtcBytes, _ := os.ReadFile("webrtc_session.go")
 	mainSrc := string(mainBytes) + string(webrtcBytes)
-	if !strings.Contains(mainSrc, "settingEngine.SetReceiveMTU(RTPOutboundMTU)") {
-		t.Fatal("main.go/webrtc_session.go missing settingEngine.SetReceiveMTU(RTPOutboundMTU)")
+	if strings.Contains(mainSrc, "settingEngine.SetReceiveMTU(RTPOutboundMTU)") {
+		t.Fatal("webrtc_session.go must not clamp incoming ReceiveMTU to RTPOutboundMTU (1200)")
 	}
 	if !strings.Contains(mainSrc, "webrtc.WithSettingEngine(settingEngine)") {
 		t.Fatal("main.go/webrtc_session.go missing webrtc.WithSettingEngine(settingEngine)")
 	}
-	if !strings.Contains(mainSrc, "buf := make([]byte, RTPOutboundMTU)") {
-		t.Fatal("main.go missing RTPOutboundMTU read buffer allocation")
+	if !strings.Contains(mainSrc, "rtpAudioSender.ReadRTCP()") {
+		t.Fatal("webrtc_session.go should drain audio RTCP via rtpAudioSender.ReadRTCP()")
 	}
 
 	// 3. Verify capture module defines RTPOutboundMTU
@@ -4006,9 +4006,9 @@ func TestLeakyBucketPacerAndNextGenCodecs(t *testing.T) {
 }
 
 func TestDSCP46QoSConfiguration(t *testing.T) {
-	// 1. Verify optimal DSCP is EF (46)
-	if opt := GetOptimalDSCP(); opt != DSCP_EF {
-		t.Fatalf("Expected GetOptimalDSCP to return DSCP_EF (46), got %d", opt)
+	// 1. Verify optimal video DSCP is AF41 (34, WMM AC_VI per RFC 8837)
+	if opt := GetOptimalDSCP(); opt != DSCP_AF41 {
+		t.Fatalf("Expected GetOptimalDSCP to return DSCP_AF41 (34), got %d", opt)
 	}
 
 	// 2. Test NewQoSNet with DSCP_EF
@@ -4027,6 +4027,66 @@ func TestDSCP46QoSConfiguration(t *testing.T) {
 	}
 	if qosNetAF == nil {
 		t.Fatal("Expected valid QoSNet for DSCP_AF41")
+	}
+}
+
+func TestCloudflaredTunnelHelpers(t *testing.T) {
+	// 1. Arguments builder (Quick + Named + custom port + protocol)
+	quickAuto := strings.Join(buildCloudflaredArgs("", "http://localhost:9090", "auto"), " ")
+	if quickAuto != "tunnel --url http://localhost:9090" {
+		t.Fatalf("unexpected quick auto args: %q", quickAuto)
+	}
+	quickH2 := strings.Join(buildCloudflaredArgs("", "", "http2"), " ")
+	if quickH2 != "tunnel --protocol http2 --url http://localhost:8080" {
+		t.Fatalf("unexpected quick http2 args: %q", quickH2)
+	}
+	namedH2 := strings.Join(buildCloudflaredArgs("secret-tok", "http://localhost:8080", "http2"), " ")
+	if namedH2 != "tunnel --protocol http2 run --token secret-tok" {
+		t.Fatalf("unexpected named http2 args: %q", namedH2)
+	}
+
+	// 2. Exponential backoff with +-20% jitter (midpoint 0.5 -> exact base)
+	expected := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, want := range expected {
+		if got := calcTunnelBackoff(i, 0.5); got != want {
+			t.Fatalf("attempt %d: got %v, want %v", i, got, want)
+		}
+	}
+	if got := calcTunnelBackoff(0, 0.0); got != 1600*time.Millisecond {
+		t.Fatalf("min jitter mismatch: got %v", got)
+	}
+	if got := calcTunnelBackoff(0, 1.0); got != 2400*time.Millisecond {
+		t.Fatalf("max jitter mismatch: got %v", got)
+	}
+
+	// 3. QUIC failure matcher and rolling 60s window
+	if !isQuicFailureLine("ERR Failed to dial to edge with quic: timeout") {
+		t.Fatal("expected QUIC dial failure to match")
+	}
+	if isQuicFailureLine("INF Registered tunnel connection connIndex=0") {
+		t.Fatal("unexpected QUIC failure match on healthy registration line")
+	}
+	tr := &quicFailureTracker{window: 60 * time.Second}
+	t0 := time.Now()
+	tr.record(t0)
+	tr.record(t0.Add(10 * time.Second))
+	tr.record(t0.Add(20 * time.Second))
+	if c := tr.record(t0.Add(30 * time.Second)); c != 4 {
+		t.Fatalf("expected 4 failures in window, got %d", c)
+	}
+	if c := tr.record(t0.Add(75 * time.Second)); c != 3 {
+		t.Fatalf("expected expired failures pruned to 3, got %d", c)
+	}
+
+	// 4. Crash-loop auto-fallback decision
+	if !shouldSwitchTunnelToHTTP2OnExit("auto", "auto", 10*time.Second, false, 2, false) {
+		t.Fatal("expected fallback to http2 after 2 early crashes in auto mode")
+	}
+	if shouldSwitchTunnelToHTTP2OnExit("quic", "quic", 10*time.Second, false, 5, true) {
+		t.Fatal("must not override explicit quic protocol")
+	}
+	if shouldSwitchTunnelToHTTP2OnExit("auto", "auto", 120*time.Second, true, 2, true) {
+		t.Fatal("must not switch after reaching stable duration")
 	}
 }
 
