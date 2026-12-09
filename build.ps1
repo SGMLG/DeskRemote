@@ -1,5 +1,6 @@
 # DeskRemote 1-Click Local Build Script
 param(
+    [switch]$UseUpx,
     [switch]$NoUpx,
     [switch]$MakeZip
 )
@@ -72,8 +73,8 @@ if (Test-Path $distManifest) {
     Remove-Item -Force $distManifest
 }
 
-# 4. Optional UPX Compression for Ultra-Light Distribution
-if (-not $NoUpx) {
+# 4. Optional UPX Compression (disabled by default; opt-in via -UseUpx)
+if ($UseUpx -and -not $NoUpx) {
     Write-Host ">>> [4/5] Compressing binaries with UPX (-9)..." -ForegroundColor Cyan
     $upxCmd = Get-Command upx.exe -ErrorAction SilentlyContinue
     $upxExe = $null
@@ -106,6 +107,8 @@ if (-not $NoUpx) {
     } else {
         Write-Host ">>> UPX not found, skipping compression step." -ForegroundColor Yellow
     }
+} else {
+    Write-Host ">>> [4/5] Skipping UPX compression (use -UseUpx to pack binaries)." -ForegroundColor Yellow
 }
 
 # Record the exact toolchain and output hashes alongside the generated files.

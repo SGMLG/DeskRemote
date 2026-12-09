@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.24.1] - 2026-12-09
+
+### Changed (Phase 2a — Отключение UPX по умолчанию)
+- **Скрипт сборки ([build.ps1](file:///c:/DeskRemote/build.ps1))**:
+  - Упаковка UPX отключена по умолчанию (меньше ложных срабатываний Windows Defender и быстрее локальная сборка).
+  - Добавлен явный флаг `-UseUpx` для opt-in сжатия (`if ($UseUpx -and -not $NoUpx)`); старый флаг `-NoUpx` сохранён как обратно совместимый no-op.
+- **Документация ([BUILDING.md](file:///c:/DeskRemote/BUILDING.md), [README.md](file:///c:/DeskRemote/README.md))**:
+  - Актуализированы команды локальной и релизной сборки под новый режим без UPX по умолчанию.
+
 ## [2.24.0] - 2026-12-09
 
 ### Added & Improved (Wave 2b — Реальное снижение трафика на статике Static VFR, TASK-120)

@@ -14,17 +14,17 @@
 go version
 go mod download
 go mod verify
-.\build.ps1 -NoUpx
+.\build.ps1
 ```
 
-`-NoUpx` исключает дополнительное перепаковывание бинарников. HTML, CSS и JavaScript встраиваются из `index.html`, `webapp.css` и `webapp.js`.
+Упаковка UPX по умолчанию **отключена** (меньше ложных срабатываний антивируса и быстрее сборка). При необходимости добавить сжатие используйте `.\build.ps1 -UseUpx` (устаревший флаг `-NoUpx` сохранён для обратной совместимости). HTML, CSS и JavaScript встраиваются из `index.html`, `webapp.css` и `webapp.js`.
 
 Скрипт собирает приложение в `dist/DeskRemote.exe` и создаёт `dist/BUILD-MANIFEST.txt` с версией Go и SHA-256 собранных файлов. Сборка завершится ошибкой, если `go build` или UPX вернёт ненулевой код.
 
 Чтобы архив не захватывал случайные файлы из каталога сборки:
 
 ```powershell
-.\build.ps1 -NoUpx -MakeZip
+.\build.ps1 -MakeZip
 ```
 
 Архив включает только `DeskRemote.exe`, `cloudflared.exe`, `ffmpeg.exe`, манифест, README и лицензию. Логи, скриншоты, тестовые файлы и прочее содержимое `dist` не попадут в пакет.
