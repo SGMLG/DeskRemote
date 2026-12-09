@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="DeskRemote">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     <link rel="apple-touch-icon" href="/icon.svg">
-    <link rel="stylesheet" href="./webapp.css?v=2.26.0">
+    <link rel="stylesheet" href="./webapp.css?v=2.27.0">
     <script>
         (function() {
             var t = 'classic';
@@ -94,6 +94,15 @@
             <h3>Desk<span>Remote</span></h3>
             <p>Удаленное управление рабочим столом</p>
             <input type="password" id="pinInput" placeholder="••••" maxlength="16" inputmode="numeric" pattern="[0-9]*" autofocus autocomplete="current-password">
+            <div id="totpFieldGroup" class="totp-field-group" hidden>
+                <label for="totpInput" class="totp-field-label">Код аутентификатора (2FA)</label>
+                <p id="totpFormatHint" class="totp-field-hint">Введите 6-значный код из приложения-аутентификатора.</p>
+                <input type="text" id="totpInput" name="totp" class="otp-code-input" placeholder="000000" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" aria-describedby="totpFormatHint">
+                <label for="trustDeviceCheckbox" class="trust-check-label">
+                    <input type="checkbox" id="trustDeviceCheckbox" class="trust-check-input">
+                    <span>Доверять этому устройству 30 дней</span>
+                </label>
+            </div>
             <button type="submit" id="loginBtn">Подключиться</button>
             <div id="authError"></div>
         </form>
@@ -363,7 +372,7 @@
                             <span>DeskRemote</span>
                         </div>
                         <div class="settings-row-right">
-                            <span class="version-badge">v2.26.0</span>
+                            <span class="version-badge">v2.27.0</span>
                         </div>
                     </div>
 
@@ -443,6 +452,17 @@
                         </div>
                         <div class="settings-row-right">
                             <span id="settingsTunnelVal" style="color: var(--text-muted); font-size:11px;">Загрузка...</span>
+                            <span class="settings-row-chevron">›</span>
+                        </div>
+                    </div>
+                    <!-- Раздел: Безопасность (2FA / Доверенные устройства) -->
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="security">
+                        <div class="settings-row-left">
+                            <span class="settings-row-icon icon-green">🔐</span>
+                            <span>Безопасность (2FA)</span>
+                        </div>
+                        <div class="settings-row-right">
+                            <span id="settingsSecurityVal" style="color: var(--text-muted); font-size:11px;">Проверка...</span>
                             <span class="settings-row-chevron">›</span>
                         </div>
                     </div>
@@ -792,6 +812,86 @@
                         Обновить список дисплеев
                     </button>
                     <div id="monitorStatusHint" class="monitor-status-hint" role="status" aria-live="polite"></div>
+                </div>
+            </div>
+
+            <!-- Вид 7б: Безопасность (2FA TOTP и доверенные устройства) -->
+            <div id="settingsSecurityView" style="display: none;">
+                <div class="settings-subpage-header">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
+                        <span>‹</span> <span>Назад</span>
+                    </button>
+                    <span class="settings-subpage-title">Безопасность</span>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">ДВУХФАКТОРНАЯ АУТЕНТИФИКАЦИЯ (TOTP)</div>
+                    <div class="security-status-row">
+                        <div>
+                            <div style="font-size: 13px; font-weight: 600; color: #fff;">Защита кодом 2FA</div>
+                            <div class="totp-field-hint">Google Authenticator, Aegis, 1Password</div>
+                        </div>
+                        <span id="totpStatusBadge" class="security-badge off">Выкл.</span>
+                    </div>
+
+                    <button type="button" id="btnStartTotpSetup" class="security-primary-btn" data-action="startTotpSetup">
+                        Настроить 2FA (TOTP)
+                    </button>
+                    <button type="button" id="btnOpenTotpDisable" class="security-danger-btn" data-action="toggleTotpDisablePanel" data-arg="true" style="display: none;">
+                        Отключить 2FA
+                    </button>
+
+                    <div id="totpSetupPanel" class="totp-setup-panel" hidden>
+                        <div class="totp-qr-wrap" id="totpQrWrap" hidden>
+                            <img id="totpQrImg" class="totp-qr-img" alt="QR-код для настройки двухфакторной аутентификации">
+                        </div>
+                        <div>
+                            <div class="totp-field-hint" style="margin-bottom: 4px;">Ключ для ручного ввода (Base32):</div>
+                            <div class="totp-secret-row">
+                                <code id="totpSecretCode" class="totp-secret-code"></code>
+                                <span class="copy-wrap">
+                                    <button type="button" id="btnCopyTotpSecret" class="copy-button" command="--copy" commandfor="totpSecretCode">Копировать</button>
+                                    <span id="totpCopyTip" class="copy-tip" role="status"></span>
+                                </span>
+                            </div>
+                        </div>
+                        <form id="totpEnableForm" style="display: flex; flex-direction: column; gap: 8px;">
+                            <label for="totpSetupCodeInput" class="totp-field-label">Подтверждение подключения</label>
+                            <p id="totpSetupCodeHint" class="totp-field-hint">Отсканируйте QR-код или введите ключ, затем укажите текущий 6-значный код.</p>
+                            <input type="text" id="totpSetupCodeInput" name="totp_setup_code" class="otp-code-input" placeholder="000000" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" aria-describedby="totpSetupCodeHint" required>
+                            <div class="security-inline-actions">
+                                <button type="submit" id="btnConfirmTotpEnable" class="security-primary-btn" style="flex: 1;">Включить 2FA</button>
+                                <button type="button" class="security-secondary-btn" data-action="cancelTotpSetup">Отмена</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div id="totpDisablePanel" class="totp-disable-panel" hidden>
+                        <form id="totpDisableForm" style="display: flex; flex-direction: column; gap: 8px;">
+                            <label for="totpDisableCodeInput" class="totp-field-label">Подтвердите отключение 2FA</label>
+                            <p id="totpDisableHint" class="totp-field-hint">Введите текущий 6-значный код из приложения-аутентификатора.</p>
+                            <input type="text" id="totpDisableCodeInput" name="totp_disable_code" class="otp-code-input" placeholder="000000" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" aria-describedby="totpDisableHint">
+                            <div id="totpDisableLocalPinWrap" class="totp-local-pin-wrap" hidden>
+                                <label for="totpDisablePinInput" class="totp-field-hint">Или локальный PIN-код (только с этого ПК):</label>
+                                <input type="password" id="totpDisablePinInput" class="security-pin-input" placeholder="Текущий PIN" inputmode="numeric" maxlength="16" autocomplete="off">
+                            </div>
+                            <div class="security-inline-actions">
+                                <button type="submit" id="btnConfirmTotpDisable" class="security-danger-btn" style="flex: 1;">Подтвердить отключение</button>
+                                <button type="button" class="security-secondary-btn" data-action="toggleTotpDisablePanel" data-arg="false">Отмена</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div id="securityStatusMsg" class="security-status-msg" role="status" aria-live="polite"></div>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">ДОВЕРЕННЫЕ УСТРОЙСТВА (30 ДНЕЙ)</div>
+                    <p class="totp-field-hint" style="margin-bottom: 8px;">Освобождают от повторного ввода кода 2FA при входе по PIN на этом браузере.</p>
+                    <div id="trustedDevicesList" class="trusted-devices-list"></div>
+                    <button type="button" id="btnRevokeAllDevices" class="security-danger-btn" data-action="revokeAllTrustedDevices" style="display: none;">
+                        Отозвать все устройства
+                    </button>
                 </div>
             </div>
 
@@ -1281,6 +1381,6 @@
         </div>
     </div>
 
-    <script type="module" src="./webapp.js?v=2.26.0"></script>
+    <script type="module" src="./webapp.js?v=2.27.0"></script>
 </body>
 </html>

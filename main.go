@@ -53,6 +53,9 @@ type SignalMessage struct {
 	Type              string                   `json:"type"`
 	T                 string                   `json:"t,omitempty"`
 	Pin               string                   `json:"pin,omitempty"`
+	TOTPCode          string                   `json:"totp_code,omitempty"`
+	TrustDevice       bool                     `json:"trust_device,omitempty"`
+	DeviceClaim       string                   `json:"device_claim,omitempty"`
 	SessionToken      string                   `json:"session_token,omitempty"`
 	LoginToken        string                   `json:"login_token,omitempty"`
 	PINChangeRequired bool                     `json:"pin_change_required,omitempty"`
@@ -323,7 +326,18 @@ func main() {
 	httpPortFlag := flag.Int("http-port", cfg.GetHTTPPort(), "Локальный HTTP порт сервера (по умолчанию 8080)")
 	tlsPortFlag := flag.Int("tls-port", cfg.GetTLSPort(), "Локальный HTTPS порт сервера (по умолчанию 8443)")
 	noTLSFlag := flag.Bool("no-tls", cfg.DisableTLS, "Отключить встроенный HTTPS/TLS сервер")
+	resetTOTPFlag := flag.Bool("reset-totp", false, "Сбросить двухфакторную аутентификацию (TOTP) в config.json и выйти")
 	flag.Parse()
+	if *resetTOTPFlag {
+		cfg.TOTPEnabled = false
+		cfg.TOTPSecret = ""
+		if err := saveConfig(cfg); err != nil {
+			logToFile(fmt.Sprintf("[Security] Не удалось сбросить TOTP через -reset-totp: %v", err))
+			os.Exit(1)
+		}
+		logToFile("[Security] Двухфакторная аутентификация (TOTP) сброшена флагом -reset-totp.")
+		os.Exit(0)
+	}
 	pinWasExplicit := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "pin" {

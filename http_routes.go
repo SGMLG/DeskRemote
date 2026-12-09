@@ -353,6 +353,12 @@ func setupHTTPRoutes(cfg Config) http.Handler {
 		}
 	})
 	mux.HandleFunc("/api/auth/pin", handlePINChangeAPI)
+	mux.HandleFunc("/api/auth/security", handleSecurityStatusAPI)
+	mux.HandleFunc("/api/auth/totp/setup", handleTOTPSetupAPI)
+	mux.HandleFunc("/api/auth/totp/enable", handleTOTPEnableAPI)
+	mux.HandleFunc("/api/auth/totp/disable", handleTOTPDisableAPI)
+	mux.HandleFunc("/api/auth/trusted-device/claim", handleTrustedDeviceClaimAPI)
+	mux.HandleFunc("/api/auth/trusted-devices/revoke", handleTrustedDeviceRevokeAPI)
 	mux.HandleFunc("/api/windows", func(w http.ResponseWriter, r *http.Request) {
 		handleWindowsListAPI(w, r, routeConfig(cfg))
 	})

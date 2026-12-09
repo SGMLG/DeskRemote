@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.0] - 2026-12-09
+
+### Added (Phase 4b — Опциональная 2FA TOTP и доверенные устройства на 30 дней)
+- **RFC 6238 TOTP и офлайн QR SVG ([totp.go](file:///c:/DeskRemote/totp.go), [go.mod](file:///c:/DeskRemote/go.mod))**:
+  - Реализована генерация 160-битных Base32-секретов, `otpauth://totp/...` URI и constant-time проверка 6-значных кодов HMAC-SHA1 (шаг 30 с, окно `±1` шаг) с защитой от повторного использования кода (`totpReplayState`).
+  - Добавлена локальная офлайн-генерация QR SVG (`data:image/svg+xml;base64,...`, без внешних сетевых запросов и в рамках текущего CSP `img-src 'self' blob: data:`) на базе минимального пакета `rsc.io/qr@v0.2.0` (0 транзитивных зависимостей).
+  - Незавершённые мастера настройки хранятся только в памяти (`pendingTOTPSetups`, TTL 10 мин) и не записываются в `config.json` до подтверждения валидного 6-значного кода.
+  - Секрет `totp_secret` в [config.go](file:///c:/DeskRemote/config.go) автоматически шифруется через Windows DPAPI и не логируется; в [main.go](file:///c:/DeskRemote/main.go) добавлен флаг аварийного сброса `-reset-totp`.
+- **Доверенные устройства на 30 дней ([trusted_devices.go](file:///c:/DeskRemote/trusted_devices.go))**:
+  - Реализовано хранение только SHA-256 хэшей токенов доверенных браузеров (`trusted_devices`, TTL 30 дней, лимит 16 устройств с вытеснением самого старого по `last_used_at`, нормализованные подписи `Браузер · ОС`).
+  - После успешной авторизации по WebSocket с `trust_device: true` выдаётся одноразовый `device_claim` (TTL 60 с), который обменивается через `POST /api/auth/trusted-device/claim` на cookie `deskremote_device` (`HttpOnly; SameSite=Strict`, `Secure` при TLS/Cloudflare). Доверенное устройство освобождает от повторного ввода TOTP при входе по PIN; при `logout` доверие сохраняется и отзывается явно.
+- **Независимый rate-limiting и WebSocket/HTTP API ([auth.go](file:///c:/DeskRemote/auth.go), [auth_security_api.go](file:///c:/DeskRemote/auth_security_api.go), [http_routes.go](file:///c:/DeskRemote/http_routes.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Выделен отдельный `totpRateLimiter` (через общий `CheckAndVerifyFunc`), чтобы повторная отправка верного PIN не могла сбрасывать счётчик неверных попыток 2FA.
+  - Сервер не раскрывает факт включения TOTP до проверки корректного PIN; при нехватке второго фактора возвращает `type: "totp_required"`. Одноразовые ссылки входа Telegram `/link` (out-of-band) сохраняют вход в один шаг.
+  - Добавлены защищённые `session_token` (`X-PIN`) маршруты `/api/auth/security`, `/api/auth/totp/setup`, `/api/auth/totp/enable`, `/api/auth/totp/disable` (удалённо требует TOTP-код; с `localhost` также принимает PIN), `/api/auth/trusted-device/claim` и `/api/auth/trusted-devices/revoke`.
+- **Веб-интерфейс и тесты ([index.html](file:///c:/DeskRemote/index.html), [webapp.js](file:///c:/DeskRemote/webapp.js), [webapp.css](file:///c:/DeskRemote/webapp.css), [web/copy-command.js](file:///c:/DeskRemote/web/copy-command.js), [totp_test.go](file:///c:/DeskRemote/totp_test.go))**:
+  - В `#authForm` добавлен условный блок `#totpFieldGroup` с единым `<input type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6">` и чекбоксом `#trustDeviceCheckbox` (с `color-scheme: dark`, `accent-color` и `@supports not` fallback).
+  - В `#settingsCard` добавлен подраздел «Безопасность (2FA)» (`#settingsSecurityView`) с QR-кодом, кнопкой копирования через новый ES-модуль `web/copy-command.js` (Invoker Commands `command="--copy"` + click fallback + `legacyCopy` для LAN HTTP), формой отключения 2FA и безопасным списком доверенных устройств (`createElement`/`textContent`, отзыв одного или всех).
+  - Добавлен набор тестов [totp_test.go](file:///c:/DeskRemote/totp_test.go) (RFC 6238 Appendix B векторы, окно `±1`, anti-replay, QR SVG, DPAPI round-trip, lifecycle доверенных устройств и сквозной HTTP/WS сценарий с cookie и lockout).
+
 ## [2.26.0] - 2026-12-09
 
 ### Added (Phase 4a — Выбор монитора на лету, TASK-130)

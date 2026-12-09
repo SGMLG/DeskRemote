@@ -84,37 +84,49 @@ var rateLimiter = &PinRateLimiter{
 	lockouts:     make(map[string]time.Time),
 }
 
+// totpRateLimiter tracks 2FA TOTP failures independently so re-submitting a valid PIN
+// alongside a guessed 6-digit TOTP code can never reset the TOTP lockout or backoff counters.
+var totpRateLimiter = &PinRateLimiter{
+	attempts:     make(map[string]int),
+	attemptTimes: make(map[string]time.Time),
+	lockouts:     make(map[string]time.Time),
+}
+
+func cleanupRateLimiter(limiter *PinRateLimiter, now time.Time) {
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	for ip, lockUntil := range limiter.lockouts {
+		if now.After(lockUntil) {
+			delete(limiter.lockouts, ip)
+			delete(limiter.attempts, ip)
+			if limiter.attemptTimes != nil {
+				delete(limiter.attemptTimes, ip)
+			}
+		}
+	}
+	if limiter.attemptTimes != nil {
+		for ip, t := range limiter.attemptTimes {
+			if now.Sub(t) > 10*time.Minute {
+				delete(limiter.attempts, ip)
+				delete(limiter.attemptTimes, ip)
+			}
+		}
+	}
+	if limiter.globalExtFails > 0 && now.Sub(limiter.globalExtLastFail) > globalExtFailDecay {
+		limiter.globalExtFails = 0
+		limiter.globalExtLastFail = time.Time{}
+		limiter.globalExtNextAllowed = time.Time{}
+	}
+}
+
 func init() {
 	// Background cleanup of expired RateLimiter entries to prevent memory leak
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
-		for range ticker.C {
-			rateLimiter.mu.Lock()
-			now := time.Now()
-			for ip, lockUntil := range rateLimiter.lockouts {
-				if now.After(lockUntil) {
-					delete(rateLimiter.lockouts, ip)
-					delete(rateLimiter.attempts, ip)
-					if rateLimiter.attemptTimes != nil {
-						delete(rateLimiter.attemptTimes, ip)
-					}
-				}
-			}
-			if rateLimiter.attemptTimes != nil {
-				for ip, t := range rateLimiter.attemptTimes {
-					if now.Sub(t) > 10*time.Minute {
-						delete(rateLimiter.attempts, ip)
-						delete(rateLimiter.attemptTimes, ip)
-					}
-				}
-			}
-			if rateLimiter.globalExtFails > 0 && now.Sub(rateLimiter.globalExtLastFail) > globalExtFailDecay {
-				rateLimiter.globalExtFails = 0
-				rateLimiter.globalExtLastFail = time.Time{}
-				rateLimiter.globalExtNextAllowed = time.Time{}
-			}
-			rateLimiter.mu.Unlock()
+		for now := range ticker.C {
+			cleanupRateLimiter(rateLimiter, now)
+			cleanupRateLimiter(totpRateLimiter, now)
 		}
 	}()
 }
@@ -145,6 +157,17 @@ func getClientIP(r *http.Request) string {
 }
 
 func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expectedPin string) (bool, string) {
+	return limiter.CheckAndVerifyFunc(r, "Неверный PIN-код", func() bool {
+		return expectedPin != "" && subtle.ConstantTimeCompare([]byte(providedPin), []byte(expectedPin)) == 1
+	})
+}
+
+// CheckAndVerifyFunc applies per-IP lockout (5 failures / 5 min) and global progressive external backoff
+// around an arbitrary constant-time credential predicate without logging credential values.
+func (limiter *PinRateLimiter) CheckAndVerifyFunc(r *http.Request, invalidMsg string, verify func() bool) (bool, string) {
+	if invalidMsg == "" {
+		invalidMsg = "Неверный код подтверждения"
+	}
 	ip := getClientIP(r)
 
 	limiter.mu.Lock()
@@ -196,7 +219,7 @@ func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expe
 		}
 	}
 
-	valid := expectedPin != "" && subtle.ConstantTimeCompare([]byte(providedPin), []byte(expectedPin)) == 1
+	valid := verify != nil && verify()
 	if !valid {
 		limiter.attempts[ip]++
 		limiter.attemptTimes[ip] = now
@@ -210,11 +233,11 @@ func (limiter *PinRateLimiter) CheckAndVerify(r *http.Request, providedPin, expe
 		}
 		if count >= 5 {
 			limiter.lockouts[ip] = now.Add(5 * time.Minute)
-			logToFile(fmt.Sprintf("[Security] IP %s заблокирован на 5 минут после %d неудачных попыток ввода PIN", ip, count))
+			logToFile(fmt.Sprintf("[Security] IP %s заблокирован на 5 минут после %d неудачных попыток (%s)", ip, count, invalidMsg))
 			return false, "Слишком много неверных попыток. Доступ заблокирован на 5 минут."
 		}
-		logToFile(fmt.Sprintf("[Security] Неверный PIN от IP %s (попытка %d/5)", ip, count))
-		return false, "Неверный PIN-код"
+		logToFile(fmt.Sprintf("[Security] %s от IP %s (попытка %d/5)", invalidMsg, ip, count))
+		return false, invalidMsg
 	}
 
 	delete(limiter.attempts, ip)

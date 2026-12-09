@@ -1,4 +1,5 @@
 import { safeStorageSet, safeStorageGet, safeStorageRemove, escapeHtml, escapeAttr } from './web/storage.js';
+import { bindCopyCommands } from './web/copy-command.js';
 import {
     calcWsReconnectDelay,
     normalizeTurnUrlsForClient,
@@ -2474,6 +2475,7 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             if (theme) theme.style.display = page === 'theme' ? 'block' : 'none';
             if (page === 'tunnel') loadTunnelSettings();
             if (page === 'monitor') renderMonitorsList();
+            if (page === 'security') loadSecuritySettings();
         }
 
         function showSettingsMainMenu() {
@@ -2639,6 +2641,315 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             }
             openSettingsSubpage('monitor');
             refreshMonitorsList();
+        }
+
+        /* ─── БЕЗОПАСНОСТЬ: 2FA (TOTP) И ДОВЕРЕННЫЕ УСТРОЙСТВА ─── */
+        let pendingTotpSetupId = null;
+        let isSecurityLocalOrigin = false;
+
+        function setSecurityStatusMsg(text, kind = '') {
+            const el = document.getElementById('securityStatusMsg');
+            if (!el) return;
+            el.textContent = text || '';
+            el.className = kind ? `security-status-msg ${kind}` : 'security-status-msg';
+        }
+
+        function resetTotpChallengeUI() {
+            const group = document.getElementById('totpFieldGroup');
+            const input = document.getElementById('totpInput');
+            const trustCb = document.getElementById('trustDeviceCheckbox');
+            if (group) group.hidden = true;
+            if (input) {
+                input.required = false;
+                input.value = '';
+            }
+            if (trustCb) trustCb.checked = false;
+        }
+
+        function showTotpChallengeUI(message, isError = false) {
+            const group = document.getElementById('totpFieldGroup');
+            const input = document.getElementById('totpInput');
+            hideConnectingOverlay();
+            document.documentElement.classList.remove('stream-active');
+            authModal.style.display = 'flex';
+            if (group) group.hidden = false;
+            if (input) {
+                input.required = true;
+                input.value = '';
+                requestAnimationFrame(() => input.focus());
+            }
+            loginBtn.textContent = 'Подтвердить вход';
+            loginBtn.disabled = false;
+            authError.textContent = message || 'Введите 6-значный код из приложения-аутентификатора';
+            if (isError) {
+                authForm.classList.add('shake');
+                setTimeout(() => authForm.classList.remove('shake'), 500);
+                setStatus('Ошибка 2FA', 'error');
+            } else {
+                setStatus('Ожидание кода 2FA...', 'normal');
+            }
+        }
+
+        async function claimTrustedDevice(claim, sessionTok) {
+            if (!claim || !sessionTok) return;
+            try {
+                await fetch('/api/auth/trusted-device/claim', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json', 'X-PIN': sessionTok },
+                    body: JSON.stringify({ claim }),
+                });
+            } catch (e) {
+                console.warn('[Security] Failed to register trusted device:', e);
+            }
+        }
+
+        function formatShortDate(iso) {
+            if (!iso) return '—';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '—';
+            return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+        }
+
+        function renderTrustedDevices(devices) {
+            const listEl = document.getElementById('trustedDevicesList');
+            const revokeAllBtn = document.getElementById('btnRevokeAllDevices');
+            if (!listEl) return;
+            listEl.replaceChildren();
+            const items = Array.isArray(devices) ? devices : [];
+            if (revokeAllBtn) {
+                revokeAllBtn.style.display = items.length > 0 ? '' : 'none';
+            }
+            if (items.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'monitor-empty-hint';
+                empty.style.marginTop = '0';
+                empty.textContent = 'Нет доверенных устройств.';
+                listEl.appendChild(empty);
+                return;
+            }
+            for (const dev of items) {
+                const row = document.createElement('div');
+                row.className = 'trusted-device-item';
+
+                const info = document.createElement('div');
+                info.className = 'trusted-device-info';
+
+                const title = document.createElement('div');
+                title.className = 'trusted-device-title';
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = dev.label || 'Браузер';
+                title.appendChild(nameSpan);
+                if (dev.current) {
+                    const badge = document.createElement('span');
+                    badge.className = 'monitor-badge primary';
+                    badge.textContent = 'Это устройство';
+                    title.appendChild(badge);
+                }
+
+                const meta = document.createElement('div');
+                meta.className = 'trusted-device-meta';
+                meta.textContent = `Вход: ${formatShortDate(dev.last_used_at)} · до ${formatShortDate(dev.expires_at)}`;
+
+                info.appendChild(title);
+                info.appendChild(meta);
+                row.appendChild(info);
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'trusted-revoke-btn';
+                btn.dataset.action = 'revokeTrustedDevice';
+                btn.dataset.arg = dev.id;
+                btn.textContent = 'Отозвать';
+                row.appendChild(btn);
+
+                listEl.appendChild(row);
+            }
+        }
+
+        function updateSecuritySummaryUI(data) {
+            const enabled = Boolean(data && data.totp_enabled);
+            isSecurityLocalOrigin = Boolean(data && data.is_local);
+            const menuVal = document.getElementById('settingsSecurityVal');
+            if (menuVal) {
+                menuVal.textContent = enabled ? '2FA вкл.' : '2FA выкл.';
+                menuVal.style.color = enabled ? 'var(--accent-green, #34d399)' : 'var(--text-muted)';
+            }
+            const badge = document.getElementById('totpStatusBadge');
+            if (badge) {
+                badge.textContent = enabled ? 'Включена' : 'Выкл.';
+                badge.className = enabled ? 'security-badge on' : 'security-badge off';
+            }
+            const startBtn = document.getElementById('btnStartTotpSetup');
+            const openDisableBtn = document.getElementById('btnOpenTotpDisable');
+            if (startBtn) startBtn.style.display = enabled ? 'none' : '';
+            if (openDisableBtn) openDisableBtn.style.display = enabled ? '' : 'none';
+            if (enabled) cancelTotpSetup(false);
+            else toggleTotpDisablePanel(false);
+            const localPinWrap = document.getElementById('totpDisableLocalPinWrap');
+            if (localPinWrap) localPinWrap.hidden = !isSecurityLocalOrigin;
+            renderTrustedDevices(data && data.trusted_devices);
+        }
+
+        async function loadSecuritySettings(silent = false) {
+            const tok = getCurrentPIN();
+            if (!tok) return;
+            if (!silent) setSecurityStatusMsg('');
+            try {
+                const resp = await fetch('/api/auth/security', {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    headers: { 'X-PIN': tok },
+                });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const data = await resp.json();
+                updateSecuritySummaryUI(data);
+            } catch (err) {
+                if (!silent) setSecurityStatusMsg(`Не удалось загрузить статус безопасности: ${err.message}`, 'error');
+            }
+        }
+
+        async function startTotpSetup() {
+            const tok = getCurrentPIN();
+            if (!tok) return;
+            setSecurityStatusMsg('Генерация секретного ключа...');
+            try {
+                const resp = await fetch('/api/auth/totp/setup', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'X-PIN': tok },
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+                pendingTotpSetupId = data.setup_id;
+                const secretEl = document.getElementById('totpSecretCode');
+                if (secretEl) {
+                    secretEl.textContent = data.secret_formatted || data.secret || '';
+                    secretEl.dataset.copyValue = data.secret || '';
+                }
+                const qrWrap = document.getElementById('totpQrWrap');
+                const qrImg = document.getElementById('totpQrImg');
+                if (qrWrap && qrImg && data.qr_data_uri) {
+                    qrImg.src = data.qr_data_uri;
+                    qrWrap.hidden = false;
+                } else if (qrWrap) {
+                    qrWrap.hidden = true;
+                }
+                const panel = document.getElementById('totpSetupPanel');
+                const codeInput = document.getElementById('totpSetupCodeInput');
+                if (panel) panel.hidden = false;
+                if (codeInput) {
+                    codeInput.value = '';
+                    requestAnimationFrame(() => codeInput.focus());
+                }
+                setSecurityStatusMsg('');
+            } catch (err) {
+                setSecurityStatusMsg(`Ошибка генерации 2FA: ${err.message}`, 'error');
+            }
+        }
+
+        function cancelTotpSetup(clearStatus = true) {
+            pendingTotpSetupId = null;
+            const panel = document.getElementById('totpSetupPanel');
+            const secretEl = document.getElementById('totpSecretCode');
+            const qrImg = document.getElementById('totpQrImg');
+            const codeInput = document.getElementById('totpSetupCodeInput');
+            if (panel) panel.hidden = true;
+            if (secretEl) {
+                secretEl.textContent = '';
+                delete secretEl.dataset.copyValue;
+            }
+            if (qrImg) qrImg.removeAttribute('src');
+            if (codeInput) codeInput.value = '';
+            if (clearStatus) setSecurityStatusMsg('');
+        }
+
+        async function submitTotpEnable() {
+            const tok = getCurrentPIN();
+            const codeInput = document.getElementById('totpSetupCodeInput');
+            const code = codeInput ? codeInput.value.replace(/\D/g, '') : '';
+            if (!tok || !pendingTotpSetupId) return;
+            if (!/^\d{6}$/.test(code)) {
+                setSecurityStatusMsg('Введите ровно 6 цифр из приложения-аутентификатора.', 'error');
+                if (codeInput) codeInput.focus();
+                return;
+            }
+            setSecurityStatusMsg('Проверка кода...');
+            try {
+                const resp = await fetch('/api/auth/totp/enable', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json', 'X-PIN': tok },
+                    body: JSON.stringify({ setup_id: pendingTotpSetupId, code }),
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+                cancelTotpSetup(false);
+                await loadSecuritySettings(true);
+                setSecurityStatusMsg('Двухфакторная аутентификация (2FA) включена.', 'ok');
+            } catch (err) {
+                setSecurityStatusMsg(err.message || 'Неверный код 2FA.', 'error');
+            }
+        }
+
+        function toggleTotpDisablePanel(show) {
+            const panel = document.getElementById('totpDisablePanel');
+            const codeInput = document.getElementById('totpDisableCodeInput');
+            const pinEl = document.getElementById('totpDisablePinInput');
+            if (panel) panel.hidden = !show;
+            if (codeInput) codeInput.value = '';
+            if (pinEl) pinEl.value = '';
+            if (show) {
+                setSecurityStatusMsg('');
+                if (codeInput) requestAnimationFrame(() => codeInput.focus());
+            }
+        }
+
+        async function submitTotpDisable() {
+            const tok = getCurrentPIN();
+            if (!tok) return;
+            const codeEl = document.getElementById('totpDisableCodeInput');
+            const pinEl = document.getElementById('totpDisablePinInput');
+            const code = codeEl ? codeEl.value.replace(/\D/g, '') : '';
+            const pin = pinEl ? pinEl.value.trim() : '';
+            if (!code && !(isSecurityLocalOrigin && pin)) {
+                setSecurityStatusMsg(isSecurityLocalOrigin ? 'Укажите 6-значный код 2FA или текущий PIN.' : 'Введите текущий 6-значный код 2FA.', 'error');
+                return;
+            }
+            setSecurityStatusMsg('Отключение 2FA...');
+            try {
+                const resp = await fetch('/api/auth/totp/disable', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json', 'X-PIN': tok },
+                    body: JSON.stringify({ code, pin }),
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+                toggleTotpDisablePanel(false);
+                await loadSecuritySettings(true);
+                setSecurityStatusMsg('Двухфакторная аутентификация отключена.', 'ok');
+            } catch (err) {
+                setSecurityStatusMsg(err.message || 'Не удалось отключить 2FA.', 'error');
+            }
+        }
+
+        async function revokeTrustedDevice(id, all = false) {
+            const tok = getCurrentPIN();
+            if (!tok) return;
+            try {
+                const resp = await fetch('/api/auth/trusted-devices/revoke', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json', 'X-PIN': tok },
+                    body: JSON.stringify(all ? { all: true } : { id }),
+                });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                await loadSecuritySettings(true);
+                setSecurityStatusMsg(all ? 'Все доверенные устройства отозваны.' : 'Устройство отозвано.', 'ok');
+            } catch (err) {
+                setSecurityStatusMsg(`Не удалось отозвать устройство: ${err.message}`, 'error');
+            }
         }
 
         /* ─── УПРАВЛЕНИЕ ДИЗАЙН-ТЕМАТИКОЙ ─── */
@@ -4108,6 +4419,9 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
             updateCurtainUI(false, false);
             document.documentElement.classList.remove('stream-active');
             authModal.style.display = 'flex';
+            resetTotpChallengeUI();
+            cancelTotpSetup(true);
+            toggleTotpDisablePanel(false);
             pinInput.value = '';
             pinInput.focus();
             setStatus("Отключено", 'normal');
@@ -4117,11 +4431,13 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
         /* ─── СЕТЬ И АВТОРИЗАЦИЯ ─── */
         let isAuthenticating = false;
 
-        function initConnection(pin, oneTimeLoginToken = null) {
+        function initConnection(pin, oneTimeLoginToken = null, totpCode = '', trustDevice = false) {
             isUserLoggedOut = false;
             let pendingLoginTok = (typeof oneTimeLoginToken === 'string' && oneTimeLoginToken.length === 64)
                 ? oneTimeLoginToken.toLowerCase()
                 : null;
+            const pendingTotp = typeof totpCode === 'string' ? totpCode.trim() : '';
+            const wantsTrustDevice = Boolean(trustDevice);
             clearTimeout(reconnectTimer);
             authError.textContent = "";
             authForm.classList.remove('shake');
@@ -4168,6 +4484,8 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                         authPayload.session_token = savedSession;
                     } else {
                         authPayload.pin = pin;
+                        if (pendingTotp) authPayload.totp_code = pendingTotp;
+                        if (wantsTrustDevice) authPayload.trust_device = true;
                     }
                     ws.send(JSON.stringify(authPayload));
                 };
@@ -4183,7 +4501,14 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                             wsReconnectAttempt = 0;
                             isAuthenticating = false;
                             authError.textContent = "";
+                            resetTotpChallengeUI();
                             if (msg.session_token) safeStorageSet('deskremote_pin', msg.session_token);
+                            if (msg.device_claim && msg.session_token) {
+                                claimTrustedDevice(msg.device_claim, msg.session_token);
+                            }
+                            if (msg.session_token) {
+                                loadSecuritySettings(true);
+                            }
                             if (msg.pin_change_required) {
                                 const newPin = window.prompt('Это первый запуск. Задайте новый PIN из 6–16 цифр, чтобы открыть удалённый доступ:');
                                 if (!newPin || /^\d{6,16}$/.test(newPin) === false) {
@@ -4270,8 +4595,24 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                             }
                             return;
                         }
+                        if (msg.type === "totp_required" || msg.t === "totp_required") {
+                            isAuthenticating = false;
+                            if (wsHeartbeatInterval) {
+                                clearInterval(wsHeartbeatInterval);
+                                wsHeartbeatInterval = null;
+                            }
+                            if (ws) {
+                                ws.onclose = null;
+                                ws.onerror = null;
+                                try { ws.close(); } catch(e) {}
+                                ws = null;
+                            }
+                            showTotpChallengeUI(msg.message, Boolean(msg.error));
+                            return;
+                        }
                         if (msg.type === "session_expired" || msg.t === "session_expired") {
                             isAuthenticating = false;
+                            resetTotpChallengeUI();
                             safeStorageRemove('deskremote_pin');
                             loginBtn.textContent = "Подключиться";
                             loginBtn.disabled = false;
@@ -4409,8 +4750,22 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 try {
                     toggleFullScreen();
                 } catch (e) {}
-                showConnectingOverlay("Проверка PIN-кода...");
-                initConnection(pin);
+                const totpGroup = document.getElementById('totpFieldGroup');
+                const totpInputEl = document.getElementById('totpInput');
+                const trustCb = document.getElementById('trustDeviceCheckbox');
+                const totpActive = Boolean(totpGroup && !totpGroup.hidden);
+                const totpCode = totpActive && totpInputEl ? totpInputEl.value.replace(/\D/g, '') : '';
+                if (totpActive && !/^\d{6}$/.test(totpCode)) {
+                    isAuthenticating = false;
+                    authError.textContent = "Введите 6-значный код из приложения-аутентификатора";
+                    authForm.classList.add('shake');
+                    setTimeout(() => authForm.classList.remove('shake'), 500);
+                    if (totpInputEl) totpInputEl.focus();
+                    return;
+                }
+                const trustDevice = Boolean(totpActive && trustCb && trustCb.checked);
+                showConnectingOverlay(totpActive ? "Проверка кода 2FA..." : "Проверка PIN-кода...");
+                initConnection(pin, null, totpCode, trustDevice);
             } else {
                 authError.textContent = "Введите PIN-код";
                 authForm.classList.add('shake');
@@ -6713,6 +7068,11 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 refreshMonitorsList: () => refreshMonitorsList(),
                 selectMonitor: (_el, _event, arg) => selectMonitor(arg),
                 openMonitorPicker: (el) => openMonitorPicker(el),
+                startTotpSetup: () => startTotpSetup(),
+                cancelTotpSetup: () => cancelTotpSetup(true),
+                toggleTotpDisablePanel: (_el, _event, arg) => toggleTotpDisablePanel(arg === 'true'),
+                revokeTrustedDevice: (_el, _event, arg) => revokeTrustedDevice(arg, false),
+                revokeAllTrustedDevices: () => revokeTrustedDevice('', true),
                 selectCursorMode: (_el, _event, arg) => selectCursorMode(arg === 'true'),
                 toggleGenieCard: (el, _event, arg) => toggleGenieCard(arg, el),
                 triggerMacro: (_el, _event, arg) => triggerMacro(arg),
@@ -6755,6 +7115,32 @@ import { bindDeclarativeActions } from './web/dom-actions.js';
                 input: inputActions,
                 enter: enterActions,
             });
+            bindCopyCommands(document);
+
+            const totpEnableForm = document.getElementById('totpEnableForm');
+            if (totpEnableForm) {
+                totpEnableForm.addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    submitTotpEnable();
+                });
+            }
+            const totpDisableForm = document.getElementById('totpDisableForm');
+            if (totpDisableForm) {
+                totpDisableForm.addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    submitTotpDisable();
+                });
+            }
+            if (pinInput) {
+                pinInput.addEventListener('input', () => {
+                    const group = document.getElementById('totpFieldGroup');
+                    if (group && !group.hidden) {
+                        resetTotpChallengeUI();
+                        loginBtn.textContent = 'Подключиться';
+                        authError.textContent = '';
+                    }
+                });
+            }
 
             const customFpsInput = document.getElementById('customFpsInput');
             if (customFpsInput) {

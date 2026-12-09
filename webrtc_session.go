@@ -62,6 +62,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		return
 	}
 	sessionToken := authMsg.SessionToken
+	var deviceClaim string
 	if sessionToken != "" && validSessionToken(sessionToken) {
 		// Valid active session token
 	} else if authMsg.LoginToken != "" {
@@ -75,6 +76,11 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 			sendWS(SignalMessage{Type: "error", Message: "Не удалось создать сессию"})
 			return
 		}
+		if authMsg.TrustDevice && findValidTrustedDevice(cfg.TrustedDevices, readTrustedDeviceCookie(r), time.Now()) < 0 {
+			if claim, cErr := issueDeviceClaimToken(deriveDeviceLabel(r.UserAgent(), "")); cErr == nil {
+				deviceClaim = claim
+			}
+		}
 		logToFile("[Security] Успешная авторизация по одноразовой ссылке входа (TTL 3 мин)")
 	} else {
 		if authMsg.Pin == "" {
@@ -87,6 +93,58 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		if !ok {
 			sendWS(SignalMessage{Type: "error", Message: errMsg})
 			return
+		}
+		now := time.Now()
+		trustedIdx := findValidTrustedDevice(cfg.TrustedDevices, readTrustedDeviceCookie(r), now)
+		if cfg.TOTPEnabled && cfg.TOTPSecret != "" {
+			if trustedIdx >= 0 {
+				if now.Sub(cfg.TrustedDevices[trustedIdx].LastUsedAt) >= trustedDeviceTouchInterval {
+					devID := cfg.TrustedDevices[trustedIdx].ID
+					globalCfgMu.Lock()
+					for i := range globalCfg.TrustedDevices {
+						if globalCfg.TrustedDevices[i].ID == devID {
+							globalCfg.TrustedDevices[i].LastUsedAt = now.UTC()
+							updated := globalCfg
+							globalCfgMu.Unlock()
+							if updated.PIN != "" {
+								go func(c Config) { _ = saveConfig(c) }(updated)
+							}
+							goto trustedTouched
+						}
+					}
+					globalCfgMu.Unlock()
+				}
+			trustedTouched:
+			} else {
+				if strings.TrimSpace(authMsg.TOTPCode) == "" {
+					// Never advertise TOTP before PIN verification passes.
+					sendWS(SignalMessage{
+						Type:    "totp_required",
+						Message: "Введите 6-значный код из приложения-аутентификатора",
+					})
+					return
+				}
+				totpOK, totpErr := totpRateLimiter.CheckAndVerifyFunc(r, "Неверный 6-значный код 2FA", func() bool {
+					return verifyAndConsumeTOTP(cfg.TOTPSecret, authMsg.TOTPCode, now)
+				})
+				if !totpOK {
+					sendWS(SignalMessage{
+						Type:    "totp_required",
+						Error:   totpErr,
+						Message: totpErr,
+					})
+					return
+				}
+				if authMsg.TrustDevice {
+					if claim, cErr := issueDeviceClaimToken(deriveDeviceLabel(r.UserAgent(), "")); cErr == nil {
+						deviceClaim = claim
+					}
+				}
+			}
+		} else if authMsg.TrustDevice && trustedIdx < 0 {
+			if claim, cErr := issueDeviceClaimToken(deriveDeviceLabel(r.UserAgent(), "")); cErr == nil {
+				deviceClaim = claim
+			}
 		}
 		var issueErr error
 		sessionToken, issueErr = issueSessionToken()
@@ -158,6 +216,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	sendWS(SignalMessage{
 		Type:              "auth_ok",
 		SessionToken:      sessionToken,
+		DeviceClaim:       deviceClaim,
 		PINChangeRequired: cfg.PINChangeRequired,
 		StaticVFR:         &staticVFR,
 		LANURL:            lanURL,

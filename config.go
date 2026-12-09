@@ -26,10 +26,13 @@ type Config struct {
 	QualityPreset     string   `json:"quality_preset,omitempty"`
 	PINChangeRequired bool     `json:"pin_change_required,omitempty"`
 	FileAccessRoots   []string `json:"file_access_roots,omitempty"`
-	HTTPPort          int      `json:"http_port,omitempty"`
-	TLSPort           int      `json:"tls_port,omitempty"`
-	DisableTLS        bool     `json:"disable_tls,omitempty"`
-	TunnelProtocol    string   `json:"tunnel_protocol,omitempty"`
+	HTTPPort          int             `json:"http_port,omitempty"`
+	TLSPort           int             `json:"tls_port,omitempty"`
+	DisableTLS        bool            `json:"disable_tls,omitempty"`
+	TunnelProtocol    string          `json:"tunnel_protocol,omitempty"`
+	TOTPEnabled       bool            `json:"totp_enabled,omitempty"`
+	TOTPSecret        string          `json:"totp_secret,omitempty"`
+	TrustedDevices    []TrustedDevice `json:"trusted_devices,omitempty"`
 }
 
 // IsIPv6Enabled reports whether ICE IPv6 UDP6 host/srflx candidates are enabled (default true).
@@ -81,7 +84,12 @@ func generateInitialPIN() (string, error) {
 	return fmt.Sprintf("%08d", n.Int64()), nil
 }
 
+var configPathOverride string
+
 func getConfigPath() string {
+	if configPathOverride != "" {
+		return configPathOverride
+	}
 	return filepath.Join(getExecutableDir(), "config.json")
 }
 
@@ -154,6 +162,9 @@ func encryptConfigSecrets(cfg Config) (Config, error) {
 	if out.TURNPassword, err = protectSecretString(cfg.TURNPassword); err != nil {
 		return cfg, fmt.Errorf("turn_password: %w", err)
 	}
+	if out.TOTPSecret, err = protectSecretString(cfg.TOTPSecret); err != nil {
+		return cfg, fmt.Errorf("totp_secret: %w", err)
+	}
 	return out, nil
 }
 
@@ -177,6 +188,7 @@ func decryptConfigSecrets(cfg Config) (Config, bool) {
 	out.TunnelToken = decryptField("tunnel_token", cfg.TunnelToken)
 	out.TelegramBotToken = decryptField("telegram_bot_token", cfg.TelegramBotToken)
 	out.TURNPassword = decryptField("turn_password", cfg.TURNPassword)
+	out.TOTPSecret = decryptField("totp_secret", cfg.TOTPSecret)
 	return out, needsMigration
 }
 
