@@ -591,3 +591,112 @@ func TestDPAPIConfigSecretEncryptionAndACL(t *testing.T) {
 		t.Fatalf("owner could not read ACL-restricted file: data=%q err=%v", string(got), err)
 	}
 }
+
+func TestOneTimeLoginTokenSingleUseAndExpiry(t *testing.T) {
+	tok, err := issueOneTimeLoginToken()
+	if err != nil {
+		t.Fatalf("issueOneTimeLoginToken failed: %v", err)
+	}
+	if len(tok) != 64 {
+		t.Fatalf("expected 64-char hex token, got len=%d (%q)", len(tok), tok)
+	}
+	if !consumeOneTimeLoginToken(tok) {
+		t.Fatal("expected first consumeOneTimeLoginToken call to succeed")
+	}
+	if consumeOneTimeLoginToken(tok) {
+		t.Fatal("expected replay consumeOneTimeLoginToken call to fail")
+	}
+	if consumeOneTimeLoginToken("short") {
+		t.Fatal("expected malformed short token to be rejected")
+	}
+
+	expiredTok, err := issueOneTimeLoginToken()
+	if err != nil {
+		t.Fatalf("issueOneTimeLoginToken (expired fixture) failed: %v", err)
+	}
+	oneTimeLoginTokens.Lock()
+	oneTimeLoginTokens.expires[expiredTok] = time.Now().Add(-1 * time.Second)
+	oneTimeLoginTokens.Unlock()
+	if consumeOneTimeLoginToken(expiredTok) {
+		t.Fatal("expected expired one-time login token to be rejected")
+	}
+}
+
+func TestTelegramAccessLinksNoPlaintextPIN(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	if got := appendOneTimeLoginFragment("https://demo.trycloudflare.com#old", tok); got != "https://demo.trycloudflare.com#login="+tok {
+		t.Fatalf("unexpected fragment URL: %q", got)
+	}
+	const namedLabel = "Cloudflare Named Tunnel (Активен)"
+	if got := appendOneTimeLoginFragment(namedLabel, tok); got != namedLabel {
+		t.Fatalf("expected non-HTTP label to stay untouched, got %q", got)
+	}
+
+	msg := formatTelegramAccessLinks("https://demo.trycloudflare.com", "http://192.168.1.10:8080", "https://192.168.1.10:8443", tok)
+	if !strings.Contains(msg, "https://demo.trycloudflare.com#login="+tok) {
+		t.Fatalf("expected WAN URL with #login fragment, got: %s", msg)
+	}
+	if !strings.Contains(msg, "https://192.168.1.10:8443#login="+tok) {
+		t.Fatalf("expected LAN HTTPS URL with #login fragment, got: %s", msg)
+	}
+	if strings.Contains(msg, "?login=") || strings.Contains(msg, "?pin=") {
+		t.Fatalf("login token must use URL fragment (#login=), not query string: %s", msg)
+	}
+}
+
+func TestWebSocketOneTimeLoginAuth(t *testing.T) {
+	tok, err := issueOneTimeLoginToken()
+	if err != nil {
+		t.Fatalf("issueOneTimeLoginToken failed: %v", err)
+	}
+	testCfg := Config{PIN: "987654"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handleSignaling(w, r, testCfg)
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+
+	// 1. Valid one-time login token exchanges for auth_ok + 64-char session_token
+	ws1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws1 failed: %v", err)
+	}
+	defer ws1.Close()
+
+	payload := fmt.Sprintf(`{"type":"auth","login_token":"%s"}`, tok)
+	if err := ws1.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+		t.Fatalf("write auth to ws1 failed: %v", err)
+	}
+	_ = ws1.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, resp1, err := ws1.ReadMessage()
+	if err != nil {
+		t.Fatalf("read ws1 auth response failed: %v", err)
+	}
+	var msg1 SignalMessage
+	if err := json.Unmarshal(resp1, &msg1); err != nil || msg1.Type != "auth_ok" || len(msg1.SessionToken) != 64 {
+		t.Fatalf("expected auth_ok with 64-char session_token, got: %s", string(resp1))
+	}
+	defer revokeSessionToken(msg1.SessionToken)
+	ws1.Close()
+
+	// 2. Replaying the same one-time token is rejected with type "error"
+	ws2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws2 failed: %v", err)
+	}
+	defer ws2.Close()
+
+	if err := ws2.WriteMessage(websocket.TextMessage, []byte(payload)); err != nil {
+		t.Fatalf("write replay auth to ws2 failed: %v", err)
+	}
+	_ = ws2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, resp2, err := ws2.ReadMessage()
+	if err != nil {
+		t.Fatalf("read ws2 replay response failed: %v", err)
+	}
+	var msg2 SignalMessage
+	if err := json.Unmarshal(resp2, &msg2); err != nil || msg2.Type != "error" {
+		t.Fatalf("expected error on replayed login_token, got: %s", string(resp2))
+	}
+}

@@ -54,6 +54,7 @@ type SignalMessage struct {
 	T                 string                   `json:"t,omitempty"`
 	Pin               string                   `json:"pin,omitempty"`
 	SessionToken      string                   `json:"session_token,omitempty"`
+	LoginToken        string                   `json:"login_token,omitempty"`
 	PINChangeRequired bool                     `json:"pin_change_required,omitempty"`
 	SDP               string                   `json:"sdp,omitempty"`
 	ICERestart        bool                     `json:"ice_restart,omitempty"`

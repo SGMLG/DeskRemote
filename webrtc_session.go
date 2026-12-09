@@ -378,6 +378,18 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	sessionToken := authMsg.SessionToken
 	if sessionToken != "" && validSessionToken(sessionToken) {
 		// Valid active session token
+	} else if authMsg.LoginToken != "" {
+		if !consumeOneTimeLoginToken(authMsg.LoginToken) {
+			sendWS(SignalMessage{Type: "error", Message: "Одноразовая ссылка недействительна или истекла. Запросите новую через /link в Telegram."})
+			return
+		}
+		var issueErr error
+		sessionToken, issueErr = issueSessionToken()
+		if issueErr != nil {
+			sendWS(SignalMessage{Type: "error", Message: "Не удалось создать сессию"})
+			return
+		}
+		logToFile("[Security] Успешная авторизация по одноразовой ссылке входа (TTL 3 мин)")
 	} else {
 		if authMsg.Pin == "" {
 			// Client attempted session resumption with an expired token and no PIN provided.

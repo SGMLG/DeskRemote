@@ -4344,8 +4344,11 @@
         /* ─── СЕТЬ И АВТОРИЗАЦИЯ ─── */
         let isAuthenticating = false;
 
-        function initConnection(pin) {
+        function initConnection(pin, oneTimeLoginToken = null) {
             isUserLoggedOut = false;
+            let pendingLoginTok = (typeof oneTimeLoginToken === 'string' && oneTimeLoginToken.length === 64)
+                ? oneTimeLoginToken.toLowerCase()
+                : null;
             clearTimeout(reconnectTimer);
             authError.textContent = "";
             authForm.classList.remove('shake');
@@ -4385,8 +4388,14 @@
 
                     const savedSession = safeStorageGet('deskremote_pin');
                     const authPayload = { type: "auth", codec: getPreferredCodec() };
-                    if (savedSession && pin === savedSession) authPayload.session_token = savedSession;
-                    else authPayload.pin = pin;
+                    if (pendingLoginTok) {
+                        authPayload.login_token = pendingLoginTok;
+                        pendingLoginTok = null;
+                    } else if (savedSession && pin === savedSession) {
+                        authPayload.session_token = savedSession;
+                    } else {
+                        authPayload.pin = pin;
+                    }
                     ws.send(JSON.stringify(authPayload));
                 };
 
@@ -4609,8 +4618,18 @@
             handleLogin();
         });
 
+        const loginHashMatch = location.hash.match(/^#login=([0-9a-fA-F]{64})$/);
         const savedPin = safeStorageGet('deskremote_pin');
-        if (savedPin) {
+        if (loginHashMatch) {
+            const oneTimeToken = loginHashMatch[1].toLowerCase();
+            try {
+                history.replaceState(null, '', location.pathname + location.search);
+            } catch (e) {
+                location.hash = '';
+            }
+            showConnectingOverlay("Авторизация по одноразовой ссылке...");
+            initConnection(null, oneTimeToken);
+        } else if (savedPin) {
             initConnection(savedPin);
         }
 

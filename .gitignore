@@ -45,5 +45,6 @@ deskremote.log.old
 *.pem
 *.crt
 *.key
+*.dpapi
 
 

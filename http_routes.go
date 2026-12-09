@@ -295,6 +295,7 @@ func handleTLSCertificateDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
 	w.Header().Set("Content-Disposition", "attachment; filename=\"deskremote-ca.crt\"")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-DeskRemote-TLS-Model", "ca-v2")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(certPEM)
 }

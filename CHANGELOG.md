@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.22.0] - 2026-12-09
+
+### Security (Phase 1b — Двухуровневый TLS Root CA / Leaf и одноразовые ссылки Telegram)
+- **Двухуровневый локальный TLS ([tls_cert.go](file:///c:/DeskRemote/tls_cert.go), [http_routes.go](file:///c:/DeskRemote/http_routes.go), [.gitignore](file:///c:/DeskRemote/.gitignore))**:
+  - Заменена одноуровневая самоподписанная схема на долгоживущий локальный Root CA ECDSA P-256 (`ca-cert.pem`, 10 лет, `IsCA=true`, `MaxPathLen=0`) с приватным ключом `ca-key.dpapi`, защищённым Windows DPAPI + NTFS ACL, и серверный leaf-сертификат (`cert.pem` + `key.pem`, 365 дней, `IsCA=false`, `ExtKeyUsageServerAuth`, `≤ 825` дн.).
+  - `GetTLSConfig()` теперь подключает динамический `GetCertificate` для бесшовного перевыпуска leaf-сертификата без перезапуска сервера при смене LAN IP (DHCP) с сохранением исходного Root CA.
+  - Эндпоинты `/cert.crt` и `/api/tls/cert` отдают Root CA PEM с заголовками `X-DeskRemote-TLS-Model: ca-v2` и `Cache-Control: no-cache`.
+  - В `.gitignore` добавлен шаблон `*.dpapi`.
+  - **Миграция**: при обнаружении устаревшего одноуровневого `cert.pem` (`IsCA=true`) он автоматически заменяется цепочкой `[leaf, RootCA]` с записью в лог; пользователям, ранее добавлявшим `/cert.crt` в доверенные корневые центры, необходимо **однократно переустановить `/cert.crt`**.
+- **Одноразовые ссылки входа для Telegram с TTL 3 минуты ([auth.go](file:///c:/DeskRemote/auth.go), [main.go](file:///c:/DeskRemote/main.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [bot.go](file:///c:/DeskRemote/bot.go), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - `NotifyTunnelReady`, `/start`, `/help`, `/link` и `/pin` больше не отправляют постоянный PIN в открытом виде в историю Telegram-чата; вместо него генерируется одноразовый 256-битный hex-токен (`issueOneTimeLoginToken` / атомарный `consumeOneTimeLoginToken`, TTL 3 мин, пул до 16 токенов), передаваемый во фрагменте URL `#login=<token>` (не попадает в HTTP/Cloudflare-логи и заголовок `Referer`).
+  - Клиент [webapp.js](file:///c:/DeskRemote/webapp.js) при загрузке считывает `#login=<64-hex>`, сразу очищает фрагмент из адресной строки (`history.replaceState`) и однократно обменивает `login_token` по WebSocket `/ws` на стандартный 12-часовой `session_token` без повторной отправки при реконнекте.
+  - В [bot.go](file:///c:/DeskRemote/bot.go) удалено/замаскировано (`[REDACTED]`) логирование открытого PIN при выполнении `/pin <newPIN>`.
+- **Тесты ([tls_test.go](file:///c:/DeskRemote/tls_test.go), [auth_test.go](file:///c:/DeskRemote/auth_test.go))**:
+  - Изолированы файловые TLS-тесты во временных директориях (`t.TempDir()`), добавлены `TestGenerateTwoTierTLS`, `TestTLSLeafRotationAndLegacyMigration`, `TestOneTimeLoginTokenSingleUseAndExpiry`, `TestTelegramAccessLinksNoPlaintextPIN` и `TestWebSocketOneTimeLoginAuth`.
+
 ## [2.21.2] - 2026-12-09
 
 ### Security (Phase 1a — DPAPI шифрование `config.json`, NTFS ACL и глобальный backoff PIN)

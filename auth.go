@@ -18,6 +18,8 @@ const (
 	globalExtBackoffThreshold = 3
 	globalExtFailDecay        = 15 * time.Minute
 	globalExtMaxBackoff       = 30 * time.Second
+	oneTimeLoginTTL           = 3 * time.Minute
+	maxOneTimeLoginTokens     = 16
 )
 
 func validPIN(pin string) bool {
@@ -283,4 +285,54 @@ func revokeSessionToken(token string) {
 	sessionTokens.Lock()
 	delete(sessionTokens.expires, token)
 	sessionTokens.Unlock()
+}
+
+var oneTimeLoginTokens = struct {
+	sync.Mutex
+	expires map[string]time.Time
+}{expires: make(map[string]time.Time)}
+
+// issueOneTimeLoginToken generates a single-use 32-byte hex login token with a 3-minute TTL
+// intended for Telegram URL fragments (#login=<token>) instead of sharing the static PIN in chat history.
+func issueOneTimeLoginToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(raw[:])
+	now := time.Now()
+	oneTimeLoginTokens.Lock()
+	for k, exp := range oneTimeLoginTokens.expires {
+		if now.After(exp) {
+			delete(oneTimeLoginTokens.expires, k)
+		}
+	}
+	if len(oneTimeLoginTokens.expires) >= maxOneTimeLoginTokens {
+		var oldest string
+		var oldestExp time.Time
+		for k, exp := range oneTimeLoginTokens.expires {
+			if oldest == "" || exp.Before(oldestExp) {
+				oldest, oldestExp = k, exp
+			}
+		}
+		delete(oneTimeLoginTokens.expires, oldest)
+	}
+	oneTimeLoginTokens.expires[token] = now.Add(oneTimeLoginTTL)
+	oneTimeLoginTokens.Unlock()
+	return token, nil
+}
+
+// consumeOneTimeLoginToken atomically validates and deletes a single-use login token.
+func consumeOneTimeLoginToken(token string) bool {
+	if len(token) != 64 {
+		return false
+	}
+	oneTimeLoginTokens.Lock()
+	defer oneTimeLoginTokens.Unlock()
+	exp, ok := oneTimeLoginTokens.expires[token]
+	if !ok {
+		return false
+	}
+	delete(oneTimeLoginTokens.expires, token)
+	return !time.Now().After(exp)
 }

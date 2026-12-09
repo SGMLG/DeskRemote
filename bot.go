@@ -155,7 +155,44 @@ func (b *TelegramBot) getActivePIN() string {
 	return b.pin
 }
 
-// NotifyTunnelReady sends automatic notification with fresh link and PIN to the owner.
+func appendOneTimeLoginFragment(rawURL, token string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || token == "" {
+		return trimmed
+	}
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return trimmed
+	}
+	if hashIdx := strings.IndexByte(trimmed, '#'); hashIdx >= 0 {
+		trimmed = trimmed[:hashIdx]
+	}
+	return trimmed + "#login=" + token
+}
+
+func formatTelegramAccessLinks(wanURL, lanURL, lanHTTPS, loginToken string) string {
+	var sb strings.Builder
+	if lanHTTPS != "" || lanURL != "" {
+		sb.WriteString("\n🏠 <b>В одной сети Wi-Fi (1-2 мс):</b>\n")
+		if lanHTTPS != "" {
+			sb.WriteString(fmt.Sprintf("🔒 <b>LAN (HTTPS):</b> %s\n", html.EscapeString(appendOneTimeLoginFragment(lanHTTPS, loginToken))))
+		}
+		if lanURL != "" {
+			sb.WriteString(fmt.Sprintf("🌐 <b>LAN (HTTP):</b> %s\n", html.EscapeString(appendOneTimeLoginFragment(lanURL, loginToken))))
+		}
+	}
+	if wanURL != "" {
+		sb.WriteString(fmt.Sprintf("\n🌍 <b>Вне дома (через Интернет):</b>\n%s\n", html.EscapeString(appendOneTimeLoginFragment(wanURL, loginToken))))
+	}
+	if loginToken != "" {
+		sb.WriteString("\n⏱ <i>Одноразовая ссылка входа действует 3 минуты (токен передаётся в #fragment и не попадает в HTTP-логи). Для безопасности постоянный PIN в чат не отправляется — он хранится в config.json на ПК.</i>")
+	} else {
+		sb.WriteString("\n🔐 <i>Для безопасности постоянный PIN в чат не отправляется — введите PIN из config.json на ПК.</i>")
+	}
+	return sb.String()
+}
+
+// NotifyTunnelReady sends automatic notification with a short-TTL one-time login link (no plaintext PIN).
 func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string, lanHTTPS ...string) {
 	var httpsURL string
 	if len(lanHTTPS) > 0 && lanHTTPS[0] != "" {
@@ -171,28 +208,15 @@ func (b *TelegramBot) NotifyTunnelReady(url string, lanURL string, pin string, l
 		return
 	}
 
-	lanLine := ""
-	if httpsURL != "" || lanURL != "" {
-		lanLine = "\n\n🏠 <b>В одной сети Wi-Fi (без задержек NAT, 1-2 мс):</b>"
-		if httpsURL != "" {
-			lanLine += fmt.Sprintf("\n🔒 <b>LAN (HTTPS):</b> %s", html.EscapeString(httpsURL))
-		}
-		if lanURL != "" {
-			lanLine += fmt.Sprintf("\n🌐 <b>LAN (HTTP):</b> %s", html.EscapeString(lanURL))
-		}
+	loginToken, err := issueOneTimeLoginToken()
+	if err != nil {
+		logToFile(fmt.Sprintf("[TelegramBot] Не удалось выпустить одноразовый токен входа: %v", err))
+		loginToken = ""
 	}
 
-	wanLine := ""
-	if url != "" {
-		wanLine = fmt.Sprintf("\n🌍 <b>Вне дома (через Интернет):</b>\n%s", html.EscapeString(url))
-	}
-
-	msg := fmt.Sprintf(
-		"🟢 <b>DeskRemote готов к подключению!</b>\n\n"+
-			"🔑 <b>PIN-код:</b> <code>%s</code>%s%s\n\n"+
-			"💡 <i>Если вы дома в одной Wi-Fi сети — открывайте локальную ссылку LAN для мгновенного отклика.</i>",
-		html.EscapeString(pin), wanLine, lanLine,
-	)
+	msg := "🟢 <b>DeskRemote готов к подключению!</b>\n" +
+		formatTelegramAccessLinks(url, lanURL, httpsURL, loginToken) +
+		"\n\n💡 <i>Чтобы получить новую одноразовую ссылку позже, нажмите «🔗 Ссылка» или отправьте /link.</i>"
 
 	_ = b.sendMessage(b.allowedChatID, msg, b.mainKeyboard())
 }
@@ -329,14 +353,19 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 	// Strip Unicode variation selector FE0F (common across iOS/Android emoji pickers)
 	cleanText := strings.ReplaceAll(rawText, "\ufe0f", "")
 	cleanLower := strings.ToLower(strings.TrimSpace(cleanText))
-	logToFile(fmt.Sprintf("[TelegramBot] Команда от владельца: %s", rawText))
+	logText := rawText
+	if (strings.HasPrefix(cleanLower, "/pin ") || strings.HasPrefix(cleanLower, "pin ") || strings.HasPrefix(cleanLower, "пин ")) && len(strings.Fields(rawText)) > 1 {
+		logText = strings.Fields(rawText)[0] + " [REDACTED]"
+	}
+	logToFile(fmt.Sprintf("[TelegramBot] Команда от владельца: %s", logText))
 
 	switch {
 	case cleanLower == "/start" || cleanLower == "/help" || cleanLower == "меню" || strings.Contains(cleanLower, "главное меню"):
 		welcome := "👋 <b>Панель управления DeskRemote</b>\n\n" +
 			"Используйте кнопки меню для удаленного контроля компьютера.\n\n" +
 			"🔑 <b>Управление доступом:</b>\n" +
-			"• <code>/pin</code> — показать текущий PIN-код\n" +
+			"• <code>/link</code> — выпустить одноразовую ссылку входа (3 мин)\n" +
+			"• <code>/pin</code> — получить одноразовую ссылку (постоянный PIN скрыт)\n" +
 			"• <code>/pin &lt;новый_пин&gt;</code> — задать новый PIN (от 6 до 16 цифр)\n" +
 			"• <code>/unban</code> — снять блокировку IP после неверных попыток"
 		_ = b.sendMessage(chatID, welcome, b.mainKeyboard())
@@ -349,27 +378,29 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 			_ = b.sendMessage(chatID, "⏳ Туннель и сеть инициализируются, подождите пару секунд...", b.mainKeyboard())
 			return
 		}
-		reply := "🔗 <b>Актуальные адреса подключения DeskRemote:</b>\n"
-		if lanHTTPS != "" || lanURL != "" {
-			reply += "\n🏠 <b>В одной сети Wi-Fi (1-2 мс):</b>\n"
-			if lanHTTPS != "" {
-				reply += fmt.Sprintf("🔒 <b>LAN (HTTPS):</b> %s\n", html.EscapeString(lanHTTPS))
-			}
-			if lanURL != "" {
-				reply += fmt.Sprintf("🌐 <b>LAN (HTTP):</b> %s\n", html.EscapeString(lanURL))
-			}
+		loginToken, err := issueOneTimeLoginToken()
+		if err != nil {
+			logToFile(fmt.Sprintf("[TelegramBot] Не удалось выпустить одноразовый токен входа: %v", err))
+			loginToken = ""
 		}
-		if url != "" {
-			reply += fmt.Sprintf("\n🌍 <b>Вне дома (через Интернет):</b>\n%s\n", html.EscapeString(url))
-		}
-		reply += fmt.Sprintf("\n🔑 <b>PIN-код:</b> <code>%s</code>", html.EscapeString(b.getActivePIN()))
+		reply := "🔗 <b>Одноразовая ссылка подключения DeskRemote:</b>\n" +
+			formatTelegramAccessLinks(url, lanURL, lanHTTPS, loginToken)
 		_ = b.sendMessage(chatID, reply, b.mainKeyboard())
 
 	case strings.HasPrefix(cleanLower, "/pin") || cleanLower == "пин" || cleanLower == "pin":
 		parts := strings.Fields(rawText)
 		if len(parts) <= 1 {
-			pin := b.getActivePIN()
-			_ = b.sendMessage(chatID, fmt.Sprintf("🔑 <b>Актуальный PIN-код:</b> <code>%s</code>\n\n<i>Чтобы изменить PIN, отправьте:</i> <code>/pin &lt;новый_пин&gt;</code> (от 6 до 16 цифр)", html.EscapeString(pin)), b.mainKeyboard())
+			url := b.GetURL()
+			lanURL := b.GetLANURL()
+			lanHTTPS := b.GetLANHTTPSURL()
+			reply := "🔐 <b>Для безопасности постоянный PIN-код не отображается в истории Telegram.</b>\n" +
+				"Посмотреть его можно локально в <code>config.json</code> на компьютере, а сменить командой <code>/pin &lt;новый_пин&gt;</code> (6–16 цифр)."
+			if url != "" || lanURL != "" || lanHTTPS != "" {
+				if loginToken, err := issueOneTimeLoginToken(); err == nil {
+					reply += "\n" + formatTelegramAccessLinks(url, lanURL, lanHTTPS, loginToken)
+				}
+			}
+			_ = b.sendMessage(chatID, reply, b.mainKeyboard())
 			return
 		}
 		newPIN := strings.TrimSpace(parts[1])
@@ -386,8 +417,8 @@ func (b *TelegramBot) handleMessage(msg *tgMessage) {
 		b.pin = newPIN
 		b.urlMu.Unlock()
 		rateLimiter.ResetAll()
-		logToFile(fmt.Sprintf("[TelegramBot] PIN-код успешно изменен владельцем через Telegram на %s", newPIN))
-		_ = b.sendMessage(chatID, fmt.Sprintf("✅ <b>PIN-код успешно изменен!</b>\n\n🔑 <b>Новый PIN:</b> <code>%s</code>\n🔓 Все ограничения попыток ввода сброшены.", html.EscapeString(newPIN)), b.mainKeyboard())
+		logToFile("[TelegramBot] PIN-код успешно изменен владельцем через Telegram (значение скрыто)")
+		_ = b.sendMessage(chatID, "✅ <b>PIN-код успешно изменен!</b>\n🔓 Все ограничения попыток ввода сброшены.\n<i>Для безопасности новое значение не дублируется в чате — при желании удалите своё сообщение с PIN и используйте /link для входа.</i>", b.mainKeyboard())
 
 	case cleanLower == "/unban" || strings.Contains(cleanLower, "разбан") || strings.Contains(cleanLower, "сброс блокировок"):
 		rateLimiter.ResetAll()
