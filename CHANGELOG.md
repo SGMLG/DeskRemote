@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.29.0] - 2026-12-09
+
+### Added & Fixed (Wave 3 / Stage 5.3 — Pure-Go Media Foundation Async HW MFT Encoder, TASK-119, TASK-121)
+- **Исправление парсера HEVC Annex-B ([hevc.go](file:///c:/DeskRemote/hevc.go))**:
+  - `EmitHEVCNALUs()` переведена на `findStartCode()`, корректно обрабатывая смешанные 3-байтные (`00 00 01`) и 4-байтные (`00 00 00 01`) start-коды, характерные для аппаратных энкодеров NVIDIA/AMD/Intel.
+- **Аппаратный энкодер Windows Media Foundation ([native_mf_encoder_windows.go](file:///c:/DeskRemote/native_mf_encoder_windows.go))**:
+  - Реализован `NativeMFEncoder` и кеширующий зонд `hasNativeHardwareMFT(codec)` со строгим флагом `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER` (`0x44`), привязкой `IMFDXGIDeviceManager` к `D3D11Device` и совпадением `MFT_ENUM_ADAPTER_LUID`.
+  - Асинхронный цикл событий `IMFMediaEventGenerator::GetEvent(0)` (`METransformNeedInput = 601`, `METransformHaveOutput = 602`, `METransformDrainComplete = 603`), Zero-Copy передача NV12 `ID3D11Texture2D` через `MFCreateDXGISurfaceBuffer` + `IMF2DBuffer::GetContiguousLength`, безопасное завершение без зависания при `Close()`.
+  - Настройки `ICodecAPI`: `AVEncCommonLowLatency=true`, `CBR`, `MeanBitRate`, `MaxBitRate`, `B=0`, `GOP`; динамическая смена битрейта `SetBitrate()` и мгновенный `ForceIDR()` без перезапуска процесса; `packAccessUnitSample()` для упаковки multi-slice AU в один WebRTC `media.Sample`, вырезания `AUD` и кеширования `VPS/SPS/PPS/lastIDR`.
+- **Тесты ([native_mf_encoder_test.go](file:///c:/DeskRemote/native_mf_encoder_test.go))**:
+  - Добавлены unit-тесты ABI-структур, `splitAnnexBNALs`/`EmitHEVCNALUs`, `packAccessUnitSample`, перечисления `hasNativeHardwareMFT` и живые аппаратные тесты `TestNativeMFEncodeH264AndControls` / `TestNativeMFEncodeHEVC`.
+
 ## [2.28.0] - 2026-12-09
 
 ### Added (Wave 3 / Stages 5.1–5.2 — Общий COM-слой и Pure-Go DXGI захват в NV12, TASK-118)

@@ -177,30 +177,36 @@ var hevcStartCode3 = []byte{0x00, 0x00, 0x01}
 // annexBNALUStartCode4 is standard 4-byte start code (0x00 0x00 0x00 0x01)
 var hevcStartCode4 = []byte{0x00, 0x00, 0x00, 0x01}
 
-// EmitHEVCNALUs splits an Annex B byte slice into distinct NAL units.
+// EmitHEVCNALUs splits an Annex B byte slice into distinct NAL units,
+// handling mixed 3-byte (00 00 01) and 4-byte (00 00 00 01) start codes in exact stream order.
 func EmitHEVCNALUs(stream []byte, emit func(nalu []byte)) {
-	start := 0
-	length := len(stream)
-
-	for start < length {
-		end := bytes.Index(stream[start:], hevcStartCode4)
-		offset := 4
-		if end == -1 {
-			end = bytes.Index(stream[start:], hevcStartCode3)
-			offset = 3
-		}
-		if end == -1 {
-			if len(stream[start:]) > 0 {
-				emit(stream[start:])
+	pos := 0
+	for pos < len(stream) {
+		start, scLen := findStartCode(stream[pos:])
+		if start == -1 {
+			if pos == 0 && len(stream) > 0 {
+				emit(stream)
+			} else if pos > 0 && pos < len(stream) {
+				emit(stream[pos:])
 			}
-			break
+			return
 		}
-
-		if end > 0 {
-			emit(stream[start : start+end])
+		if start > 0 && pos == 0 {
+			emit(stream[:start])
 		}
-
-		start += end + offset
+		nalStart := pos + start + scLen
+		if nalStart >= len(stream) {
+			return
+		}
+		next, _ := findStartCode(stream[nalStart:])
+		if next == -1 {
+			emit(stream[nalStart:])
+			return
+		}
+		if next > 0 {
+			emit(stream[nalStart : nalStart+next])
+		}
+		pos = nalStart + next
 	}
 }
 
