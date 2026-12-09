@@ -70,6 +70,88 @@ func isVirtualInterfaceName(name string) bool {
 	return false
 }
 
+// hasPhysicalInterface reports whether the host has at least one active, non-loopback,
+// non-virtual network adapter with a unicast non-link-local IP address.
+// On VM/cloud hosts exposing only virtual adapters it returns false so ICE does not filter everything out.
+func hasPhysicalInterface() bool {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isVirtualInterfaceName(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				continue
+			}
+			if ip.To4() != nil || ip.IsGlobalUnicast() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// GetGlobalIPv6Addresses returns active global unicast IPv6 addresses (excluding loopback, link-local, and ULA),
+// preferring physical network adapters and falling back to virtual interfaces if none are present.
+func GetGlobalIPv6Addresses() []string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var physical []string
+	var virtual []string
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		isVirtual := isVirtualInterfaceName(iface.Name)
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil || ip.To4() != nil {
+				continue
+			}
+			if ip.IsGlobalUnicast() && !IsPrivateOrLocalIP(ip) {
+				if !isVirtual {
+					physical = append(physical, ip.String())
+				} else {
+					virtual = append(virtual, ip.String())
+				}
+			}
+		}
+	}
+	if len(physical) > 0 {
+		return physical
+	}
+	return virtual
+}
+
 // GetLocalIPv4Addresses returns active IPv4 addresses belonging to real physical network adapters.
 func GetLocalIPv4Addresses() []string {
 	interfaces, err := net.Interfaces()

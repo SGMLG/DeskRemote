@@ -2219,15 +2219,21 @@ func TestDirectLANP2PFeature(t *testing.T) {
 	}
 	t.Logf("Detected primary local LAN IP: %s", primary)
 
-	// 3. Verify main.go configures SetNAT1To1IPs
+	// 3. Verify webrtc_session.go replaces SetNAT1To1IPs with SetInterfaceFilter + SetNetworkTypes
 	mainBytes, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatalf("Failed to read main.go: %v", err)
 	}
 	webrtcBytes, _ := os.ReadFile("webrtc_session.go")
 	mainSrc := string(mainBytes) + string(webrtcBytes)
-	if !strings.Contains(mainSrc, "settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)") {
-		t.Fatal("main.go/webrtc_session.go missing settingEngine.SetNAT1To1IPs for Direct LAN P2P")
+	if strings.Contains(string(webrtcBytes), "settingEngine.SetNAT1To1IPs(") {
+		t.Fatal("webrtc_session.go must not call legacy SetNAT1To1IPs (breaks multi-homed hosts with ErrInvalidNAT1To1IPMapping)")
+	}
+	if !strings.Contains(mainSrc, "settingEngine.SetInterfaceFilter(") {
+		t.Fatal("main.go/webrtc_session.go missing settingEngine.SetInterfaceFilter for Direct LAN P2P")
+	}
+	if !strings.Contains(mainSrc, "settingEngine.SetNetworkTypes(") {
+		t.Fatal("main.go/webrtc_session.go missing settingEngine.SetNetworkTypes for IPv4/IPv6 ICE control")
 	}
 	if !strings.Contains(mainSrc, "sameRequestOrigin(origin, r.Host)") && !strings.Contains(mainSrc, "IsPrivateIPv4(ip)") {
 		t.Fatal("main.go/webrtc_session.go upgrader missing secure origin check for LAN origins")
@@ -4671,11 +4677,14 @@ func TestStrictlyRealTelemetryValues(t *testing.T) {
 	}
 
 	// 6. Verify realistic network detection (LAN vs Relay vs WAN P2P)
-	if !strings.Contains(html, "Direct WAN (P2P NAT)") {
-		t.Fatal("Expected Direct WAN (P2P NAT) network type detection in index.html")
+	if !strings.Contains(html, "Direct WAN P2P") {
+		t.Fatal("Expected Direct WAN P2P network type detection in webapp.js")
 	}
-	if !strings.Contains(html, "WebRTC Relay (TURN)") {
-		t.Fatal("Expected WebRTC Relay (TURN) network type detection in index.html")
+	if !strings.Contains(html, "TURN Relay") {
+		t.Fatal("Expected TURN Relay network type detection in webapp.js")
+	}
+	if !strings.Contains(html, "classifyClientNATFromStats") {
+		t.Fatal("Expected classifyClientNATFromStats helper in webapp.js")
 	}
 
 	t.Log("Strictly real telemetry metrics successfully verified in index.html")

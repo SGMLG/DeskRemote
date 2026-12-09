@@ -55,8 +55,10 @@ func handlePINChangeAPI(w http.ResponseWriter, r *http.Request) {
 type configPublicResponse struct {
 	TunnelTokenSet bool   `json:"tunnel_token_set"`
 	TURNServer     string `json:"turn_server"`
+	TURNTLSServer  string `json:"turn_tls_server"`
 	TURNUsername   string `json:"turn_username"`
 	TURNPassword   string `json:"turn_password"`
+	EnableIPv6     bool   `json:"enable_ipv6"`
 	QualityPreset  string `json:"quality_preset"`
 	TLSEnabled     bool   `json:"tls_enabled"`
 	TLSPort        int    `json:"tls_port"`
@@ -78,7 +80,9 @@ func handleConfigGetAPI(w http.ResponseWriter, r *http.Request) {
 	resp := configPublicResponse{
 		TunnelTokenSet: cfg.TunnelToken != "",
 		TURNServer:     cfg.TURNServer,
+		TURNTLSServer:  cfg.TURNTLSServer,
 		TURNUsername:   cfg.TURNUsername,
+		EnableIPv6:     cfg.IsIPv6Enabled(),
 		TLSEnabled:     !cfg.DisableTLS,
 		TLSPort:        cfg.GetTLSPort(),
 		HTTPPort:       cfg.GetHTTPPort(),
@@ -114,8 +118,10 @@ func handleConfigGetAPI(w http.ResponseWriter, r *http.Request) {
 type configUpdateRequest struct {
 	TunnelToken   *string `json:"tunnel_token"`
 	TURNServer    *string `json:"turn_server"`
+	TURNTLSServer *string `json:"turn_tls_server"`
 	TURNUsername  *string `json:"turn_username"`
 	TURNPassword  *string `json:"turn_password"`
+	EnableIPv6    *bool   `json:"enable_ipv6"`
 	QualityPreset *string `json:"quality_preset"`
 }
 
@@ -151,11 +157,18 @@ func handleConfigSetAPI(w http.ResponseWriter, r *http.Request) {
 	if req.TURNServer != nil {
 		globalCfg.TURNServer = *req.TURNServer
 	}
+	if req.TURNTLSServer != nil {
+		globalCfg.TURNTLSServer = *req.TURNTLSServer
+	}
 	if req.TURNUsername != nil {
 		globalCfg.TURNUsername = *req.TURNUsername
 	}
 	if req.TURNPassword != nil && *req.TURNPassword != "••••••••" {
 		globalCfg.TURNPassword = *req.TURNPassword
+	}
+	if req.EnableIPv6 != nil {
+		v := *req.EnableIPv6
+		globalCfg.EnableIPv6 = &v
 	}
 	if req.QualityPreset != nil {
 		p := *req.QualityPreset

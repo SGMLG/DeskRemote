@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.23.0] - 2026-12-09
+
+### Added & Improved (Wave 2a — TURN over TLS 443, диагностика NAT через `pion/stun/v4` и IPv6)
+- **RFC 5780 диагностика NAT хоста ([nat_probe.go](file:///c:/DeskRemote/nat_probe.go), [main.go](file:///c:/DeskRemote/main.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Добавлена односокетная `udp4` STUN-проба на `github.com/pion/stun/v4` (опрос `stun.cloudflare.com:3478` и `stun.l.google.com:19302` с таймаутом `2.5 с`, повтором при потере пакета и 5-минутным кэшем с коалесированием запросов), классифицирующая хост как `open`, `cone`, `symmetric` или `udp_blocked` с флагом `has_ipv6`.
+  - Результат передаётся клиенту мгновенно в `auth_ok` (при горячем кэше) либо асинхронно отдельным сообщением `type: "nat_info"` без задержки старта соединения.
+- **TURN over TLS (порт 443), IPv6 и фильтрация виртуальных NIC ([config.go](file:///c:/DeskRemote/config.go), [config_api.go](file:///c:/DeskRemote/config_api.go), [network_lan.go](file:///c:/DeskRemote/network_lan.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - В `Config` и `GET/POST /api/config` добавлены `turn_tls_server` (`turns:host:443?transport=tcp`) и `enable_ipv6` (`*bool`, по умолчанию `true`).
+  - Добавлен хелпер `parseTURNURLs(turnServer, turnTLSServer)`: поддержка списков через запятую/точку с запятой/перенос строки, валидация `turn:`/`turns:`, авто-добавление `?transport=tcp` (или `&transport=tcp`) к `turns:` без явного транспорта, дедупликация и сборка единого `webrtc.ICEServer`.
+  - В [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go) удалён проблемный `settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)` (вызывал `ErrInvalidNAT1To1IPMapping` на ПК с `≥ 2` локальными адресами); вместо него при `hasPhysicalInterface()` применяется `settingEngine.SetInterfaceFilter(!isVirtualInterfaceName)` с безопасным fallback для VM/облака.
+  - Явное управление IPv6-кандидатами через `settingEngine.SetNetworkTypes` (`UDP4` + `UDP6` при `enable_ipv6`, иначе `UDP4`; `pion/ice/v4@v4.4.9` обрабатывает TURN TCP/TLS независимо через `turnNetworkTypesForURL`).
+  - Список STUN-серверов сокращён с 7 до 3 (`cloudflare`, `google`, `google1`) для ускорения ICE gathering.
+  - В [network_lan.go](file:///c:/DeskRemote/network_lan.go) добавлены `hasPhysicalInterface()` и `GetGlobalIPv6Addresses()`.
+- **Интерфейс настроек и диагностики ([index.html](file:///c:/DeskRemote/index.html), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - В `#settingsTunnelView` добавлены поле `TURN over TLS (порт 443)` с подсказкой (`aria-describedby`) и валидацией URI на `blur`/сохранении (`aria-invalid`), чекбокс `IPv6-кандидаты (прямой P2P в обход CGNAT)` и кнопка `Проверить TURN` (временный `RTCPeerConnection` с `iceTransportPolicy: 'relay'`, вывод протокола и времени отклика в `role="status"` / `aria-live="polite"`, подключение через `addEventListener` без `onclick`).
+  - В `#statsCard` неточная подпись `Cloudflare Tunnel (P2P)` заменена на реальный маршрут (`Direct LAN IPv4/IPv6`, `Direct WAN P2P IPv4/IPv6`, `TURN Relay TLS 443 / TCP / UDP`), добавлена строка `Тип NAT` (`Хост: … · Клиент: …`, клиентский классификатор `classifyClientNATFromStats` с fallback для mDNS/Safari) и предупреждение `#natWarningRow` при `Symmetric + Symmetric` или `UDP Blocked`.
+- **Тесты ([nat_probe_test.go](file:///c:/DeskRemote/nat_probe_test.go), [backend_test.go](file:///c:/DeskRemote/backend_test.go))**:
+  - Добавлены `TestParseTURNURLs`, `TestClassifyHostNAT`, `TestProbeHostNATSingleSocket` (на локальных mock UDP STUN-сокетах) и `TestConfigEnableIPv6DefaultAndOverride`; `TestDirectLANP2PFeature` обновлён на проверку `SetInterfaceFilter` / `SetNetworkTypes` и отсутствие `SetNAT1To1IPs`.
+
 ## [2.22.1] - 2026-12-09
 
 ### Security & Maintenance (Phase 1c — Обновление Pion WebRTC v4, `govulncheck` и синхронизация документации)

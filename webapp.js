@@ -2103,7 +2103,67 @@
             setTimeout(() => document.addEventListener('pointerdown', dismiss, true), 50);
         }
 
-        // ─── Tunnel/TURN Settings ───
+        // ─── Tunnel/TURN & IPv6 Settings ───
+        function normalizeTurnUrlsForClient(raw) {
+            if (!raw || typeof raw !== 'string') return { urls: [], invalid: [] };
+            const parts = raw.split(/[,;\r\n]+/).map(s => s.trim()).filter(Boolean);
+            const urls = [];
+            const invalid = [];
+            const seen = new Set();
+            for (let entry of parts) {
+                if (/\s/.test(entry)) { invalid.push(entry); continue; }
+                const lower = entry.toLowerCase();
+                let isTLS = false;
+                let rest = '';
+                if (lower.startsWith('turns:')) {
+                    isTLS = true;
+                    rest = entry.slice(6);
+                } else if (lower.startsWith('turn:')) {
+                    rest = entry.slice(5);
+                } else {
+                    invalid.push(entry);
+                    continue;
+                }
+                const hostPart = rest.split('?')[0].trim();
+                if (!hostPart || hostPart.startsWith('//') || hostPart.startsWith(':')) {
+                    invalid.push(entry);
+                    continue;
+                }
+                if (isTLS && !rest.toLowerCase().includes('transport=')) {
+                    entry += entry.includes('?') ? '&transport=tcp' : '?transport=tcp';
+                }
+                const key = entry.toLowerCase();
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    urls.push(entry);
+                }
+            }
+            return { urls, invalid };
+        }
+
+        function validateTurnInputField(inputEl, statusEl) {
+            if (!inputEl) return true;
+            const val = inputEl.value.trim();
+            if (!val) {
+                inputEl.removeAttribute('aria-invalid');
+                inputEl.style.borderColor = 'rgba(255,255,255,0.12)';
+                return true;
+            }
+            const parsed = normalizeTurnUrlsForClient(val);
+            if (parsed.invalid.length > 0) {
+                inputEl.setAttribute('aria-invalid', 'true');
+                inputEl.style.borderColor = '#f87171';
+                if (statusEl) {
+                    statusEl.style.color = '#fca5a5';
+                    statusEl.textContent = `⚠️ Неверный формат TURN URI: ${parsed.invalid[0]} (ожидается turn:host:3478 или turns:host:443?transport=tcp)`;
+                }
+                return false;
+            }
+            inputEl.removeAttribute('aria-invalid');
+            inputEl.style.borderColor = 'rgba(255,255,255,0.12)';
+            return true;
+        }
+
         async function loadTunnelSettings() {
             const pin = getCurrentPIN();
             const statusEl = document.getElementById('cfTunnelStatus');
@@ -2115,13 +2175,25 @@
 
                 const tokenInput = document.getElementById('cfTunnelTokenInput');
                 const turnServerInput = document.getElementById('turnServerInput');
+                const turnTLSServerInput = document.getElementById('turnTLSServerInput');
                 const turnUsernameInput = document.getElementById('turnUsernameInput');
                 const turnPasswordInput = document.getElementById('turnPasswordInput');
+                const enableIPv6Checkbox = document.getElementById('enableIPv6Checkbox');
 
                 if (tokenInput) tokenInput.value = data.tunnel_token_set ? '••••••••' : '';
-                if (turnServerInput) turnServerInput.value = data.turn_server || '';
+                if (turnServerInput) {
+                    turnServerInput.value = data.turn_server || '';
+                    turnServerInput.removeAttribute('aria-invalid');
+                    turnServerInput.style.borderColor = 'rgba(255,255,255,0.12)';
+                }
+                if (turnTLSServerInput) {
+                    turnTLSServerInput.value = data.turn_tls_server || '';
+                    turnTLSServerInput.removeAttribute('aria-invalid');
+                    turnTLSServerInput.style.borderColor = 'rgba(255,255,255,0.12)';
+                }
                 if (turnUsernameInput) turnUsernameInput.value = data.turn_username || '';
                 if (turnPasswordInput) turnPasswordInput.value = data.turn_password || '';
+                if (enableIPv6Checkbox) enableIPv6Checkbox.checked = data.enable_ipv6 !== false;
 
                 if (statusEl) {
                     statusEl.style.color = data.tunnel_token_set ? '#34d399' : 'var(--text-muted)';
@@ -2131,7 +2203,7 @@
                     tunnelValEl.textContent = data.tunnel_token_set ? 'Именованный' : 'Quick Tunnel';
                     tunnelValEl.style.color = data.tunnel_token_set ? '#34d399' : 'var(--text-muted)';
                 }
-                if (data.turn_server && tunnelValEl) {
+                if ((data.turn_server || data.turn_tls_server) && tunnelValEl) {
                     tunnelValEl.textContent += ' + TURN';
                 }
             } catch (err) {
@@ -2143,15 +2215,29 @@
             const pin = getCurrentPIN();
             const tokenInput = document.getElementById('cfTunnelTokenInput');
             const turnServerInput = document.getElementById('turnServerInput');
+            const turnTLSServerInput = document.getElementById('turnTLSServerInput');
             const turnUsernameInput = document.getElementById('turnUsernameInput');
             const turnPasswordInput = document.getElementById('turnPasswordInput');
+            const enableIPv6Checkbox = document.getElementById('enableIPv6Checkbox');
             const statusEl = document.getElementById('cfTunnelStatus');
+            const turnStatusEl = document.getElementById('turnTestStatus');
+
+            if (!validateTurnInputField(turnServerInput, turnStatusEl)) {
+                turnServerInput.focus();
+                return;
+            }
+            if (!validateTurnInputField(turnTLSServerInput, turnStatusEl)) {
+                turnTLSServerInput.focus();
+                return;
+            }
 
             const payload = {};
             if (tokenInput) payload.tunnel_token = tokenInput.value.trim();
             if (turnServerInput) payload.turn_server = turnServerInput.value.trim();
+            if (turnTLSServerInput) payload.turn_tls_server = turnTLSServerInput.value.trim();
             if (turnUsernameInput) payload.turn_username = turnUsernameInput.value.trim();
             if (turnPasswordInput) payload.turn_password = turnPasswordInput.value;
+            if (enableIPv6Checkbox) payload.enable_ipv6 = enableIPv6Checkbox.checked;
 
             showQualityToast('Сохранение настроек...', 'loading', 0);
             try {
@@ -2169,13 +2255,141 @@
                     // Reload tunnel status after 5s
                     setTimeout(() => loadTunnelSettings(), 5000);
                 } else {
-                    showQualityToast('✓ Настройки сохранены', 'success', 2500);
+                    showQualityToast('✓ Настройки сохранены (TURN/IPv6 применятся при следующем подключении)', 'success', 3000);
                     await loadTunnelSettings();
                 }
             } catch (err) {
                 showQualityToast('Ошибка сохранения: ' + err.message, 'warning', 4000);
             }
         }
+
+        async function runTurnRelayTest() {
+            const btn = document.getElementById('btnTestTurn');
+            const statusEl = document.getElementById('turnTestStatus');
+            const turnServerInput = document.getElementById('turnServerInput');
+            const turnTLSServerInput = document.getElementById('turnTLSServerInput');
+            const turnUsernameInput = document.getElementById('turnUsernameInput');
+            const turnPasswordInput = document.getElementById('turnPasswordInput');
+            if (!statusEl) return;
+
+            if (!validateTurnInputField(turnServerInput, statusEl)) {
+                turnServerInput.focus();
+                return;
+            }
+            if (!validateTurnInputField(turnTLSServerInput, statusEl)) {
+                turnTLSServerInput.focus();
+                return;
+            }
+
+            const p1 = normalizeTurnUrlsForClient(turnServerInput ? turnServerInput.value : '');
+            const p2 = normalizeTurnUrlsForClient(turnTLSServerInput ? turnTLSServerInput.value : '');
+            const urls = [...new Set([...p1.urls, ...p2.urls])];
+            if (urls.length === 0) {
+                statusEl.style.color = '#fcd34d';
+                statusEl.textContent = '⚠️ Укажите хотя бы один адрес TURN или TURN over TLS.';
+                if (turnTLSServerInput) turnTLSServerInput.focus();
+                return;
+            }
+
+            let username = turnUsernameInput ? turnUsernameInput.value.trim() : '';
+            let credential = turnPasswordInput ? turnPasswordInput.value : '';
+            if (credential === '••••••••' && typeof iceConfig !== 'undefined' && Array.isArray(iceConfig.iceServers)) {
+                const activeTurn = iceConfig.iceServers.find(s => Array.isArray(s.urls) && s.urls.some(u => /^turns?:/i.test(u)));
+                if (activeTurn && activeTurn.credential) {
+                    credential = activeTurn.credential;
+                    if (!username && activeTurn.username) username = activeTurn.username;
+                }
+            }
+
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Проверка TURN (до 5 с)...';
+            }
+            statusEl.style.color = 'var(--text-muted)';
+            statusEl.textContent = `⏳ Выделение relay-кандидата (${urls.length})...`;
+
+            const serverEntry = { urls };
+            if (username) serverEntry.username = username;
+            if (credential && credential !== '••••••••') serverEntry.credential = credential;
+
+            let testPc = null;
+            let timerId = null;
+            let finished = false;
+            const startedAt = performance.now();
+
+            const finish = (ok, text, color) => {
+                if (finished) return;
+                finished = true;
+                if (timerId) { clearTimeout(timerId); timerId = null; }
+                if (testPc) {
+                    testPc.onicecandidate = null;
+                    testPc.onicecandidateerror = null;
+                    testPc.onicegatheringstatechange = null;
+                    try { testPc.close(); } catch (e) {}
+                    testPc = null;
+                }
+                statusEl.style.color = color;
+                statusEl.textContent = text;
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '🧪 Проверить TURN';
+                }
+            };
+
+            let lastErrorDetail = '';
+            try {
+                testPc = new RTCPeerConnection({ iceServers: [serverEntry], iceTransportPolicy: 'relay' });
+                testPc.createDataChannel('turn-probe');
+                testPc.onicecandidateerror = (ev) => {
+                    if (ev && (ev.errorCode || ev.errorText)) {
+                        lastErrorDetail = `${ev.errorCode || ''} ${ev.errorText || ''}`.trim();
+                    }
+                };
+                testPc.onicecandidate = (ev) => {
+                    if (!ev.candidate) {
+                        if (!finished) {
+                            const hint = lastErrorDetail ? ` (${lastErrorDetail})` : '';
+                            finish(false, `❌ Relay-кандидат не получен${hint}. Проверьте логин, пароль, порт и TLS-сертификат.`, '#fca5a5');
+                        }
+                        return;
+                    }
+                    const cand = ev.candidate;
+                    const sdp = cand.candidate || '';
+                    if (cand.type === 'relay' || /\btyp relay\b/i.test(sdp)) {
+                        const rttMs = Math.max(1, Math.round(performance.now() - startedAt));
+                        const proto = (cand.relayProtocol || cand.protocol || (urls.some(u => /^turns:/i.test(u)) ? 'tls' : 'udp')).toUpperCase();
+                        finish(true, `✅ TURN Relay доступен (${proto}, ~${rttMs} мс)`, '#34d399');
+                    }
+                };
+                timerId = setTimeout(() => {
+                    const hint = lastErrorDetail ? ` (${lastErrorDetail})` : '';
+                    finish(false, `❌ Таймаут 5 с: relay-кандидат не получен${hint}.`, '#fca5a5');
+                }, 5000);
+                const offer = await testPc.createOffer();
+                await testPc.setLocalDescription(offer);
+            } catch (err) {
+                finish(false, `❌ Ошибка проверки TURN: ${err.message || err}`, '#fca5a5');
+            }
+        }
+
+        (function wireTurnSettingsControls() {
+            const btn = document.getElementById('btnTestTurn');
+            const statusEl = document.getElementById('turnTestStatus');
+            const turnInput = document.getElementById('turnServerInput');
+            const turnTLSInput = document.getElementById('turnTLSServerInput');
+            if (btn) btn.addEventListener('click', runTurnRelayTest);
+            for (const inp of [turnInput, turnTLSInput]) {
+                if (!inp) continue;
+                inp.addEventListener('blur', () => validateTurnInputField(inp, statusEl));
+                inp.addEventListener('input', () => {
+                    if (inp.getAttribute('aria-invalid') === 'true') {
+                        inp.removeAttribute('aria-invalid');
+                        inp.style.borderColor = 'rgba(255,255,255,0.12)';
+                        if (statusEl && statusEl.textContent.startsWith('⚠️')) statusEl.textContent = '';
+                    }
+                });
+            }
+        })();
 
         function toggleCfTokenVisibility() {
             const inp = document.getElementById('cfTunnelTokenInput');
@@ -4460,8 +4674,19 @@
                                     try { pc.setConfiguration(getPeerConnectionConfig()); } catch(err){}
                                 }
                             }
+                            if (msg.nat_info) {
+                                hostNatInfo = msg.nat_info;
+                                updateNatDiagnosticsUI();
+                            }
                             setupWebRTC();
                             startSessionTimer();
+                            return;
+                        }
+                        if (msg.type === "nat_info" || msg.t === "nat_info") {
+                            if (msg.nat_info) {
+                                hostNatInfo = msg.nat_info;
+                                updateNatDiagnosticsUI();
+                            }
                             return;
                         }
                         if (msg.type === "session_expired" || msg.t === "session_expired") {
@@ -5214,6 +5439,138 @@
             if (brArea) brArea.setAttribute('d', bitrateAreaD);
         }
 
+        let hostNatInfo = null;
+        let clientNatInfo = { type: 'unknown', hasIPv6: false };
+        let lastActiveRouteLabel = '';
+
+        function isIPv6AddressStr(addr) {
+            if (!addr || typeof addr !== 'string') return false;
+            const clean = addr.trim().replace(/^\[|\]$/g, '').split('%')[0];
+            return clean.includes(':') && !clean.endsWith('.local');
+        }
+
+        function formatActiveRouteLabel({ isLan, isRelay, isWanP2p, localCand, remoteCand }) {
+            const localAddr = (localCand && (localCand.address || localCand.ip)) || '';
+            const remoteAddr = (remoteCand && (remoteCand.address || remoteCand.ip)) || '';
+            const family = (isIPv6AddressStr(remoteAddr) || isIPv6AddressStr(localAddr))
+                ? 'IPv6'
+                : ((remoteAddr || localAddr) ? 'IPv4' : '');
+            if (isRelay) {
+                const relayCand = (localCand && localCand.candidateType === 'relay') ? localCand : remoteCand;
+                const protoRaw = (relayCand && (relayCand.relayProtocol || relayCand.protocol)) || '';
+                const proto = protoRaw ? protoRaw.toUpperCase() : '';
+                const port = relayCand && relayCand.port;
+                if (proto === 'TLS') {
+                    return `TURN Relay TLS ${port === 443 || !port ? '443' : port}`;
+                }
+                return proto ? `TURN Relay ${proto}` : 'TURN Relay';
+            }
+            if (isLan) {
+                return family ? `Direct LAN ${family}` : 'Direct LAN P2P';
+            }
+            if (isWanP2p) {
+                return family ? `Direct WAN P2P ${family}` : 'Direct WAN P2P';
+            }
+            return 'Подключение (ICE)...';
+        }
+
+        function classifyClientNATFromStats(stats) {
+            let hasHost = false;
+            let hasPublicIPv4Host = false;
+            let hasMDNSHost = false;
+            let hasRelay = false;
+            let hasIPv6 = false;
+            let srflxCount = 0;
+            const mappingsByBase = new Map();
+
+            if (!stats || typeof stats.forEach !== 'function') {
+                return { type: 'unknown', hasIPv6: false };
+            }
+            stats.forEach((entry) => {
+                if (!entry || entry.type !== 'local-candidate') return;
+                const addr = entry.address || entry.ip || '';
+                const cType = entry.candidateType || '';
+                if (isIPv6AddressStr(addr) && !isPrivateOrLocalAddress(addr)) {
+                    hasIPv6 = true;
+                }
+                if (cType === 'host') {
+                    hasHost = true;
+                    if (addr.toLowerCase().endsWith('.local')) {
+                        hasMDNSHost = true;
+                    } else if (addr && !isIPv6AddressStr(addr) && !isPrivateOrLocalAddress(addr)) {
+                        hasPublicIPv4Host = true;
+                    }
+                } else if (cType === 'relay') {
+                    hasRelay = true;
+                } else if (cType === 'srflx') {
+                    srflxCount++;
+                    const baseKey = (entry.relatedPort !== undefined && entry.relatedPort !== null)
+                        ? `${entry.relatedAddress || ''}:${entry.relatedPort}`
+                        : (entry.protocol || 'udp');
+                    const extKey = `${addr}:${entry.port || ''}`;
+                    if (addr && entry.port) {
+                        if (!mappingsByBase.has(baseKey)) mappingsByBase.set(baseKey, new Set());
+                        mappingsByBase.get(baseKey).add(extKey);
+                    }
+                }
+            });
+
+            if (srflxCount > 0) {
+                for (const extSet of mappingsByBase.values()) {
+                    if (extSet.size >= 2) {
+                        return { type: 'symmetric', hasIPv6 };
+                    }
+                }
+                return { type: 'cone', hasIPv6 };
+            }
+            if (hasPublicIPv4Host) return { type: 'open', hasIPv6 };
+            if (hasRelay && !hasHost) return { type: 'udp_blocked', hasIPv6 };
+            if (hasMDNSHost) return { type: 'restricted_mdns', hasIPv6 };
+            if (hasRelay) return { type: 'udp_blocked', hasIPv6 };
+            return { type: 'unknown', hasIPv6 };
+        }
+
+        function formatNatTypeLabel(info) {
+            if (!info || !info.type || info.type === 'unknown') return 'Определение…';
+            const map = {
+                open: 'Open',
+                cone: info.probed_servers === 1 ? 'Cone (1 STUN)' : 'Cone',
+                symmetric: 'Symmetric',
+                udp_blocked: 'UDP Blocked',
+                restricted_mdns: 'mDNS скрыт',
+            };
+            const base = map[info.type] || info.type;
+            const ipv6 = (info.has_ipv6 || info.hasIPv6) ? ' + IPv6' : '';
+            return base + ipv6;
+        }
+
+        function updateNatDiagnosticsUI() {
+            const natEl = document.getElementById('statNatType');
+            const warnEl = document.getElementById('natWarningRow');
+            if (natEl) {
+                natEl.textContent = `Хост: ${formatNatTypeLabel(hostNatInfo)} · Клиент: ${formatNatTypeLabel(clientNatInfo)}`;
+            }
+            if (warnEl) {
+                const h = hostNatInfo ? hostNatInfo.type : 'unknown';
+                const c = clientNatInfo ? clientNatInfo.type : 'unknown';
+                let hint = '';
+                if (h === 'udp_blocked' || c === 'udp_blocked') {
+                    hint = '⚠️ UDP заблокирован файрволом. Настройте TURN over TLS (порт 443) в разделе «Туннель и TURN».';
+                } else if (h === 'symmetric' && c === 'symmetric') {
+                    hint = '⚠️ Symmetric + Symmetric NAT: прямой IPv4 P2P невозможен. Включите IPv6 или настройте TURN over TLS (443).';
+                } else if (h === 'symmetric' && c === 'restricted_mdns') {
+                    hint = 'ℹ️ Хост за Symmetric NAT (браузер скрыл локальные кандидаты mDNS). При сбоях подключения укажите TURN over TLS (443).';
+                }
+                if (hint) {
+                    warnEl.textContent = hint;
+                    warnEl.style.display = 'flex';
+                } else {
+                    warnEl.textContent = '';
+                    warnEl.style.display = 'none';
+                }
+            }
+        }
+
         function updateDiagnostics({ isLan, now }) {
             const diagIcon = document.getElementById('diagStatusIcon');
             const diagTitle = document.getElementById('diagStatusTitle');
@@ -5267,7 +5624,9 @@
                     if (nodeICE) nodeICE.className = 'diag-node node-warn';
                     isWarning = true;
                 } else {
-                    iceMsg = isLan ? 'Прямой P2P LAN (пинг ~1 мс)' : 'WebRTC маршрут активен (Cloudflare Tunnel)';
+                    iceMsg = isLan
+                        ? `${lastActiveRouteLabel || 'Direct LAN P2P'} (пинг ~1 мс)`
+                        : `WebRTC маршрут активен (${lastActiveRouteLabel || 'Direct WAN P2P'})`;
                 }
             }
 
@@ -5352,7 +5711,7 @@
                 } else {
                     diagIcon.textContent = '🟢';
                     diagTitle.textContent = 'Все системы работают в штатном режиме';
-                    diagDesc.textContent = `${isLan ? 'Прямой P2P LAN' : 'Cloudflare Tunnel'}: нулевые задержки, видеопоток и ввод стабильны. ${decoderMsg}.`;
+                    diagDesc.textContent = `${lastActiveRouteLabel || (isLan ? 'Direct LAN P2P' : 'Direct WAN P2P')}: видеопоток и ввод стабильны. ${decoderMsg}.`;
                 }
             }
 
@@ -5513,7 +5872,11 @@
                             }
                         }
                         updateAdaptiveJitterBuffer(isLan, currentExactRtt, currentJitterMs);
+                        lastActiveRouteLabel = formatActiveRouteLabel({ isLan, isRelay, isWanP2p, localCand, remoteCand });
+                    } else {
+                        lastActiveRouteLabel = 'Подключение (ICE)...';
                     }
+                    clientNatInfo = classifyClientNATFromStats(stats);
 
                     if (currentExactRtt !== null) addTelemetrySample('rtt', currentExactRtt);
                     if (currentJitterBufferMs !== null && telemetryJitterBufferFresh) addTelemetrySample('jitterBuffer', currentJitterBufferMs);
@@ -5864,16 +6227,9 @@
                     }
                     const statNet = document.getElementById('statNetworkType');
                     if (statNet) {
-                        if (isLan) {
-                            statNet.textContent = 'Direct LAN (P2P)';
-                        } else if (isRelay) {
-                            statNet.textContent = 'WebRTC Relay (TURN)';
-                        } else if (isWanP2p) {
-                            statNet.textContent = 'Direct WAN (P2P NAT)';
-                        } else {
-                            statNet.textContent = 'Cloudflare Tunnel (P2P)';
-                        }
+                        statNet.textContent = lastActiveRouteLabel || 'Подключение (ICE)...';
                     }
+                    updateNatDiagnosticsUI();
                     updateLanRecommendation();
 
                     const statTotal = document.getElementById('statTotalBytes');

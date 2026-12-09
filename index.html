@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="DeskRemote">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     <link rel="apple-touch-icon" href="/icon.svg">
-    <link rel="stylesheet" href="./webapp.css?v=2.22.1">
+    <link rel="stylesheet" href="./webapp.css?v=2.23.0">
     <script>
         (function() {
             var t = 'classic';
@@ -363,7 +363,7 @@
                             <span>DeskRemote</span>
                         </div>
                         <div class="settings-row-right">
-                            <span class="version-badge">v2.22.1</span>
+                            <span class="version-badge">v2.23.0</span>
                         </div>
                     </div>
 
@@ -685,27 +685,55 @@
                     <div id="cfTunnelStatus" style="font-size:11px; color:var(--text-muted); margin-top:6px; min-height:16px;"></div>
                 </div>
 
-                <!-- TURN Server -->
+                <!-- TURN Server & IPv6 -->
                 <div class="settings-section" style="margin-top:4px;">
-                    <div class="settings-section-title">🔄 TURN-СЕРВЕР (КОРПОРАТИВНЫЙ NAT)</div>
+                    <div class="settings-section-title">🔄 TURN-СЕРВЕР И IPv6 (КОРПОРАТИВНЫЙ NAT)</div>
                     <div style="font-size:11px; color:var(--text-muted); margin-bottom:10px; line-height:1.5;">
-                        Для сетей с Symmetric NAT (корпоративный Wi-Fi, VPN). Формат: <code style="color:#a5b4fc;">turn:host:3478</code>
+                        Для сетей с Symmetric NAT или блокировкой UDP (офисный Wi-Fi, 4G/CGNAT, VPN).
                     </div>
                     <div style="display:flex; flex-direction:column; gap:8px;">
-                        <input type="text" id="turnServerInput" placeholder="turn:your.server.com:3478"
-                            style="background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); border-radius:10px;
-                                   color:#fff; padding:10px 12px; font-size:12px; outline:none; font-family:monospace;"
-                            autocomplete="off" spellcheck="false">
+                        <div style="display:flex; flex-direction:column; gap:4px;">
+                            <label for="turnServerInput" style="font-size:11px; color:var(--text-main); font-weight:500;">TURN (UDP / TCP)</label>
+                            <input type="text" id="turnServerInput" name="turn_server" placeholder="turn:your.server.com:3478"
+                                style="background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); border-radius:10px;
+                                       color:#fff; padding:10px 12px; font-size:12px; outline:none; font-family:monospace;"
+                                autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:4px;">
+                            <label for="turnTLSServerInput" style="font-size:11px; color:var(--text-main); font-weight:500;">TURN over TLS (порт 443)</label>
+                            <input type="text" id="turnTLSServerInput" name="turn_tls_server" placeholder="turns:turn.example.com:443?transport=tcp"
+                                aria-describedby="turnTLSHint"
+                                style="background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); border-radius:10px;
+                                       color:#fff; padding:10px 12px; font-size:12px; outline:none; font-family:monospace;"
+                                autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                            <span id="turnTLSHint" style="font-size:10px; color:var(--text-muted); line-height:1.4;">
+                                Нужен домен с доверенным TLS-сертификатом (IP без сертификата браузер отклонит). Параметр <code style="color:#a5b4fc;">?transport=tcp</code> добавляется автоматически.
+                            </span>
+                        </div>
                         <div style="display:flex; gap:8px;">
-                            <input type="text" id="turnUsernameInput" placeholder="Имя пользователя"
+                            <input type="text" id="turnUsernameInput" name="turn_username" placeholder="Имя пользователя"
                                 style="flex:1; background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); border-radius:10px;
                                        color:#fff; padding:10px 12px; font-size:12px; outline:none;"
-                                autocomplete="off">
-                            <input type="password" id="turnPasswordInput" placeholder="Пароль"
+                                autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                            <input type="password" id="turnPasswordInput" name="turn_password" placeholder="Пароль"
                                 style="flex:1; background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); border-radius:10px;
                                        color:#fff; padding:10px 12px; font-size:12px; outline:none;"
                                 autocomplete="off">
                         </div>
+                        <div style="display:flex; align-items:center; gap:8px; padding:6px 2px;">
+                            <input type="checkbox" id="enableIPv6Checkbox" name="enable_ipv6" checked
+                                style="width:16px; height:16px; accent-color:#38bdf8; cursor:pointer; flex-shrink:0;">
+                            <label for="enableIPv6Checkbox" style="font-size:11px; color:var(--text-main); cursor:pointer; line-height:1.35;">
+                                IPv6-кандидаты (прямой P2P в обход CGNAT)
+                            </label>
+                        </div>
+                        <button type="button" id="btnTestTurn"
+                            style="background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.38); border-radius:10px;
+                                   color:#38bdf8; padding:8px 12px; font-size:12px; font-weight:600; cursor:pointer;">
+                            🧪 Проверить TURN
+                        </button>
+                        <div id="turnTestStatus" role="status" aria-live="polite"
+                            style="font-size:11px; color:var(--text-muted); min-height:16px; line-height:1.4;"></div>
                     </div>
                 </div>
 
@@ -1029,8 +1057,13 @@
                 </div>
                 <div class="stats-detail-row">
                     <span class="stat-detail-name">Тип сети</span>
-                    <span class="stat-detail-val" id="statNetworkType">Cloudflare Tunnel</span>
+                    <span class="stat-detail-val" id="statNetworkType">Определение...</span>
                 </div>
+                <div class="stats-detail-row">
+                    <span class="stat-detail-name">Тип NAT</span>
+                    <span class="stat-detail-val" id="statNatType">Определение...</span>
+                </div>
+                <div class="stats-detail-row" id="natWarningRow" role="status" aria-live="polite" style="display: none; font-size: 11px; color: #fcd34d; background: rgba(245, 158, 11, 0.10); border: 1px dashed rgba(245, 158, 11, 0.42); border-radius: 8px; padding: 6px 10px; margin: 2px 0; line-height: 1.4;"></div>
                 <div class="stats-detail-row">
                     <span class="stat-detail-name">Wi-Fi QoS</span>
                     <span class="stat-detail-val" id="statQoS" style="color: var(--primary); font-weight: 500;">AF41 (WMM Video)</span>
@@ -1198,6 +1231,6 @@
         </div>
     </div>
 
-    <script src="./webapp.js?v=2.22.1"></script></script></script></script></script></script>
+    <script src="./webapp.js?v=2.23.0"></script></script></script></script></script></script>
 </body>
 </html>

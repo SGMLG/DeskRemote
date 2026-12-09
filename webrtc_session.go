@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -340,6 +341,8 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		return
 	}
 	defer ws.Close()
+	wsCtx, wsCancel := context.WithCancel(r.Context())
+	defer wsCancel()
 
 	var wsMutex sync.Mutex
 	sendWS := func(msg SignalMessage) {
@@ -410,28 +413,24 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		}
 	}
 
-	iceServers := []webrtc.ICEServer{
-		{URLs: []string{
-			"stun:stun.cloudflare.com:3478",
-			"stun:stun.l.google.com:19302",
-			"stun:stun1.l.google.com:19302",
-			"stun:stun2.l.google.com:19302",
-			"stun:stun3.l.google.com:19302",
-			"stun:stun4.l.google.com:19302",
-			"stun:stun.sipnet.ru:3478",
-		}},
+	iceCfg := cfg
+	if iceCfg.TURNServer == "" && iceCfg.TURNTLSServer == "" && iceCfg.EnableIPv6 == nil {
+		iceCfg = routeConfig(cfg)
 	}
-	if cfg.TURNServer != "" {
+	iceServers := []webrtc.ICEServer{
+		{URLs: append([]string(nil), defaultSTUNServers...)},
+	}
+	if turnURLs := parseTURNURLs(iceCfg.TURNServer, iceCfg.TURNTLSServer); len(turnURLs) > 0 {
 		turnServer := webrtc.ICEServer{
-			URLs: []string{cfg.TURNServer},
+			URLs: turnURLs,
 		}
-		if cfg.TURNUsername != "" {
-			turnServer.Username = cfg.TURNUsername
-			turnServer.Credential = cfg.TURNPassword
+		if iceCfg.TURNUsername != "" {
+			turnServer.Username = iceCfg.TURNUsername
+			turnServer.Credential = iceCfg.TURNPassword
 			turnServer.CredentialType = webrtc.ICECredentialTypePassword
 		}
 		iceServers = append(iceServers, turnServer)
-		logToFile(fmt.Sprintf("[WebRTC] Добавлен TURN-сервер реле: %s (пользователь: %s)", cfg.TURNServer, cfg.TURNUsername))
+		logToFile(fmt.Sprintf("[WebRTC] Добавлены TURN-серверы реле: %s (пользователь: %s)", strings.Join(turnURLs, ", "), iceCfg.TURNUsername))
 	}
 
 	var clientICEServers []ICEServerInfo
@@ -465,6 +464,7 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	if !cfg.DisableTLS {
 		lanHTTPSURL = fmt.Sprintf("https://%s:%d", primaryLAN, cfg.GetTLSPort())
 	}
+	cachedNAT := PeekCachedHostNATInfo()
 	sendWS(SignalMessage{
 		Type:              "auth_ok",
 		SessionToken:      sessionToken,
@@ -474,7 +474,20 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 		QoS:               "AF41 (WMM Video)",
 		Codec:             activeCodecStr,
 		ICEServers:        clientICEServers,
+		NATInfo:           cachedNAT,
 	})
+	if cachedNAT == nil {
+		go func() {
+			info := GetCachedHostNATInfo(wsCtx)
+			if wsCtx.Err() != nil {
+				return
+			}
+			sendWS(SignalMessage{
+				Type:    "nat_info",
+				NATInfo: &info,
+			})
+		}()
+	}
 	CancelCurtainFailsafe()
 
 	config := webrtc.Configuration{
@@ -614,10 +627,21 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 			logToFile(fmt.Sprintf("[QoS] Предупреждение: не удалось инициализировать QoSNet: %v", err))
 		}
 
-		// Direct LAN P2P: Register local LAN IPs as Host candidates so clients in same subnet connect with 1-2 ms latency
-		if localIPs := GetLocalIPv4Addresses(); len(localIPs) > 0 {
-			settingEngine.SetNAT1To1IPs(localIPs, webrtc.ICECandidateTypeHost)
+		// Filter out virtual/container adapters (Hyper-V, WSL, Docker, VirtualBox, etc.) when at least
+		// one active physical interface exists. Replaces legacy SetNAT1To1IPs which failed with
+		// ErrInvalidNAT1To1IPMapping on multi-homed hosts with >= 2 local IPv4 addresses.
+		if hasPhysicalInterface() {
+			settingEngine.SetInterfaceFilter(func(name string) bool {
+				return !isVirtualInterfaceName(name)
+			})
 		}
+
+		// Explicitly manage UDP4/UDP6 host & srflx gathering (pion/ice v4.4+ handles TURN TCP/TLS separately).
+		networkTypes := []webrtc.NetworkType{webrtc.NetworkTypeUDP4}
+		if iceCfg.IsIPv6Enabled() {
+			networkTypes = append(networkTypes, webrtc.NetworkTypeUDP6)
+		}
+		settingEngine.SetNetworkTypes(networkTypes)
 
 		api := webrtc.NewAPI(
 			webrtc.WithMediaEngine(mediaEngine),

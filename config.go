@@ -18,8 +18,10 @@ type Config struct {
 	ForceDXGI         bool     `json:"force_dxgi"`
 	DrawMouse         bool     `json:"draw_mouse"`
 	TURNServer        string   `json:"turn_server,omitempty"`
+	TURNTLSServer     string   `json:"turn_tls_server,omitempty"`
 	TURNUsername      string   `json:"turn_username,omitempty"`
 	TURNPassword      string   `json:"turn_password,omitempty"`
+	EnableIPv6        *bool    `json:"enable_ipv6,omitempty"`
 	QualityPreset     string   `json:"quality_preset,omitempty"`
 	PINChangeRequired bool     `json:"pin_change_required,omitempty"`
 	FileAccessRoots   []string `json:"file_access_roots,omitempty"`
@@ -27,6 +29,11 @@ type Config struct {
 	TLSPort           int      `json:"tls_port,omitempty"`
 	DisableTLS        bool     `json:"disable_tls,omitempty"`
 	TunnelProtocol    string   `json:"tunnel_protocol,omitempty"`
+}
+
+// IsIPv6Enabled reports whether ICE IPv6 UDP6 host/srflx candidates are enabled (default true).
+func (c Config) IsIPv6Enabled() bool {
+	return c.EnableIPv6 == nil || *c.EnableIPv6
 }
 
 // GetTunnelProtocol returns the normalized cloudflared transport protocol ("auto", "quic", or "http2").
