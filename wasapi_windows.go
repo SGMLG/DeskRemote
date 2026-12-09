@@ -5,27 +5,9 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
-
-var (
-	modOle32             = windows.NewLazySystemDLL("ole32.dll")
-	procCoInitializeEx   = modOle32.NewProc("CoInitializeEx")
-	procCoUninitialize   = modOle32.NewProc("CoUninitialize")
-	procCoCreateInstance = modOle32.NewProc("CoCreateInstance")
-	procCoTaskMemFree    = modOle32.NewProc("CoTaskMemFree")
-)
-
-type comGUID struct {
-	Data1 uint32
-	Data2 uint16
-	Data3 uint16
-	Data4 [8]byte
-}
 
 var (
 	clsidMMDeviceEnumerator = comGUID{0xBCDE0395, 0xE52F, 0x467C, [8]byte{0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}}
@@ -35,8 +17,6 @@ var (
 )
 
 const (
-	comCLSCTX_ALL              = 23
-	comCOINIT_MULTITHREADED    = 0x0
 	comERender                 = 0
 	comEConsole                = 0
 	audclntShareModeShared     = 0
@@ -52,22 +32,6 @@ type waveFormatEx struct {
 	NBlockAlign     uint16
 	WBitsPerSample  uint16
 	CbSize          uint16
-}
-
-type comVtbl *[1024]uintptr
-
-// comCall executes a method from an interface vtable in a GC-safe manner.
-func comCall(obj unsafe.Pointer, index int, args ...uintptr) uintptr {
-	if obj == nil {
-		return 0x80004003 // E_POINTER
-	}
-	vtable := *(*comVtbl)(obj)
-	method := vtable[index]
-	var buf [8]uintptr
-	buf[0] = uintptr(obj)
-	n := copy(buf[1:], args)
-	r1, _, _ := syscall.SyscallN(method, buf[:1+n]...)
-	return r1
 }
 
 // WASAPIAudioFormat describes the native playback stream format.

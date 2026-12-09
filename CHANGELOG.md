@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.28.0] - 2026-12-09
+
+### Added (Wave 3 / Stages 5.1–5.2 — Общий COM-слой и Pure-Go DXGI захват в NV12, TASK-118)
+- **Общий слой COM и переключение десктопа ([com_windows.go](file:///c:/DeskRemote/com_windows.go), [wasapi_windows.go](file:///c:/DeskRemote/wasapi_windows.go))**:
+  - Объявления `comGUID`, `comVtbl`, `comCall` (буфер расширен с `[8]uintptr` до `[16]uintptr` для вызовов D3D11/MF) и обёртки `comAddRef`/`comRelease`/`comQueryInterface`/`coInitMTA`/`hrError` вынесены из `wasapi_windows.go` в общий `com_windows.go`.
+  - Добавлена функция `attachThreadToInputDesktop()` (`OpenInputDesktop` → `SetThreadDesktop` → `CloseDesktop`) для устойчивой работы выделенного `LockOSThread()` потока захвата при UAC и `Win+L`.
+- **Нативный DXGI Desktop Duplication + `ID3D11VideoProcessor` ([native_dxgi_windows.go](file:///c:/DeskRemote/native_dxgi_windows.go), [native_dxgi_test.go](file:///c:/DeskRemote/native_dxgi_test.go))**:
+  - Реализован `NativeDXGICapturer`: `ID3D10Multithread::SetMultithreadProtected(TRUE)`, приоритетная инициализация `IDXGIOutput5::DuplicateOutput1` (HDR→SDR на GPU через `B8G8R8A8_UNORM`) с fallback на `IDXGIOutput1::DuplicateOutput`, учёт поворота `DXGI_OUTDUPL_DESC.Rotation` через `VideoProcessorSetStreamRotation`.
+  - Выделена промежуточная VRAM-текстура `stagingBGRA` (мгновенный `CopyResource` + `ReleaseFrame` без удержания блокировки DWM), преобразование `BGRA (Full RGB) → NV12 (BT.709 Studio)` и аппаратное масштабирование через `ID3D11VideoProcessor` в кольцевой пул из 6 `ID3D11Texture2D` `NV12` текстур с `ID3D11DeviceContext::Flush()`.
+  - Опциональный серверный курсор (`drawMouse == true`) рисуется через `IDXGISurface1::GetDC` + `DrawIconEx` без ручных масок, а при `drawMouse == false` накладные расходы нулевые.
+  - Добавлены ABI-тесты размеров структур и живой аппаратный тест `TestNativeDXGICaptureNV12`.
+
 ## [2.27.2] - 2026-12-09
 
 ### Security & Dependencies (Go 1.26.12 + `golang.org/x/*` upgrade)
