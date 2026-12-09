@@ -1991,7 +1991,9 @@ func TestArtifactPreventionKeyframeAndDecoderSafety(t *testing.T) {
 		framesSinceIDR: 5,
 	}
 	b.updateCachedTracksLocked()
-	b.RequestKeyframe()
+	if delivered := b.RequestKeyframe(); delivered {
+		t.Fatal("Expected RequestKeyframe() to return false when framesSinceIDR > 0 (queued for next GOP)")
+	}
 	if !b.keyframeRequested.Load() {
 		t.Fatal("Expected keyframeRequested to be true")
 	}
@@ -2001,12 +2003,20 @@ func TestArtifactPreventionKeyframeAndDecoderSafety(t *testing.T) {
 
 	// 3. Verify RequestKeyframe DOES deliver bundled Annex-B IDR when framesSinceIDR == 0
 	b.framesSinceIDR = 0
-	b.RequestKeyframe()
+	if delivered := b.RequestKeyframe(); !delivered {
+		t.Fatal("Expected RequestKeyframe() to return true when cached IDR is broadcast immediately")
+	}
 	if len(mt.samples) != 1 || !bytes.Equal(mt.samples[0].Data, expected) {
 		t.Fatalf("Expected 1 bundled Annex-B sample when framesSinceIDR == 0, got %d samples", len(mt.samples))
 	}
 	if b.keyframeRequested.Load() {
 		t.Fatal("Expected keyframeRequested to be false when IDR was delivered immediately")
+	}
+	if got := formatKeyframeStatusPayload(true); got != `{"t":"keyframe_status","delivered":true,"mode":"cached_idr"}` {
+		t.Fatalf("unexpected delivered keyframe status payload: %s", got)
+	}
+	if got := formatKeyframeStatusPayload(false); got != `{"t":"keyframe_status","delivered":false,"mode":"queued_next_gop"}` {
+		t.Fatalf("unexpected queued keyframe status payload: %s", got)
 	}
 
 	// 4. Verify WebCodecs worker resets workerHasKeyFrame when dropping a delta frame and reconfigures on reset

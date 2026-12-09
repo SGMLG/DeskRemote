@@ -798,16 +798,17 @@ func (b *ScreenBroadcaster) IsAdaptiveFPS() bool {
 	return b.adaptiveFPS
 }
 
-// RequestKeyframe marks a keyframe request and broadcasts cached parameter sets + IDR
-// ONLY when no P-frames have been emitted since that IDR (avoiding stale-reference artifacts).
-func (b *ScreenBroadcaster) RequestKeyframe() {
+// RequestKeyframe replays cached parameter sets + IDR immediately ONLY when no P-frames have been emitted
+// since that IDR (returning true). Otherwise it marks keyframeRequested so the next GOP IDR includes fresh
+// parameter sets (returning false), because FFmpeg pipe capture cannot force an out-of-band IDR mid-GOP.
+func (b *ScreenBroadcaster) RequestKeyframe() bool {
 	b.mu.Lock()
 	if b.externalSource {
 		b.mu.Unlock()
 		if globalSessionMgr != nil {
 			_ = globalSessionMgr.RequestKeyframe()
 		}
-		return
+		return false
 	}
 	var sample []byte
 	if b.framesSinceIDR == 0 && len(b.lastIDR) > 0 {
@@ -824,12 +825,14 @@ func (b *ScreenBroadcaster) RequestKeyframe() {
 
 	if len(sample) > 0 {
 		b.broadcastSample(media.Sample{Data: sample, Duration: 0})
+		return true
 	}
+	return false
 }
 
-// ForceKeyframe requests an immediate IDR keyframe without restarting the capture pipeline.
+// ForceKeyframe delegates to RequestKeyframe without restarting the capture pipeline.
 func (b *ScreenBroadcaster) ForceKeyframe() {
-	b.RequestKeyframe()
+	_ = b.RequestKeyframe()
 }
 
 // AddFallbackListener registers a callback invoked when FFmpeg fails on an unsupported mode and rolls back.

@@ -78,11 +78,11 @@
 
 ---
 
-## Phase 4 — Функциональность
+## Phase 4 — Функциональность ✅ *(Выполнено в v2.26.0 – v2.27.1, `TASK-130`)*
 
-- Выбор монитора (`TASK-130`).
-- Доверенные устройства или TOTP.
-- Честный `keyframe_ack` (или удаление фиктивного подтверждения до нативного энкодера).
+- **Phase 4a (`v2.26.0`, `b0aa6af`, `TASK-130` — выбор монитора на лету)**: гибридное перечисление `dxgi.dll` (`EnumAdapters1(0)` → `EnumOutputs(i)`) + Win32 `EnumDisplayMonitors`/`GetMonitorInfoW` в `monitors_windows.go`, `BuildCaptureFilterForMonitor` (`ddagrab=output_idx=N`, для вторичных GPU авто-fallback на `gdigrab -offset_x -offset_y -video_size`), подключение `FFmpegPipeline.SetMonitor`, сброс явного масштаба к нативному при смене соотношения сторон, исправление знакового расширения `int(int32(...))` в `refreshScreenBounds()`, `mapCoordsToMonitor` с clamping в границы активного дисплея, Worker IPC (`0x13`, `0x2B`, `0x2C`), сигналинг `auth_ok` / `get_monitors` / `select_monitor`, подраздел `#settingsMonitorView` и контекстная кнопка `#pillMonitor` (только при `monitors.length > 1`).
+- **Phase 4b (`v2.27.0`, `5c6873a` — опциональная 2FA TOTP и доверенные устройства)**: RFC 6238 SHA-1 TOTP (`totp.go`, 160-битный Base32 под Windows DPAPI, окно `±1` шаг, anti-replay, офлайн QR SVG через `rsc.io/qr@v0.2.0` без внешних запросов, флаг `-reset-totp`), 30-дневные доверенные устройства (`trusted_devices.go`, SHA-256 хэши, одноразовый `device_claim` → `HttpOnly; SameSite=Strict` cookie `deskremote_device`, освобождающий от повторного ввода TOTP при входе по PIN), независимый `totpRateLimiter` (валидный PIN не сбрасывает счётчик 2FA), скрытие факта 2FA до верного PIN (`totp_required`), API `/api/auth/security`, `/api/auth/totp/{setup,enable,disable}`, `/api/auth/trusted-device/claim`, `/api/auth/trusted-devices/revoke`, UI `#totpFieldGroup` + `#settingsSecurityView` и ES-модуль `web/copy-command.js`.
+- **Phase 4c (`v2.27.1` — честный `keyframe_status`)**: `ScreenBroadcaster.RequestKeyframe()` возвращает `bool` (`true` только при немедленной доставке свежего кэшированного `VPS/SPS/PPS + IDR` при `framesSinceIDR == 0`), безусловное фиктивное `{"t":"keyframe_ack"}` в `webrtc_datachannel.go` заменено на `{"t":"keyframe_status","delivered":...,"mode":"cached_idr"|"queued_next_gop"}`.
 
 ---
 

@@ -429,7 +429,8 @@ func (sm *SessionManager) StopCapture() error {
 	return sm.safeWrite(ipcMsgStopCapture, nil)
 }
 
-// RequestKeyframe requests an immediate IDR keyframe from the worker encoder.
+// RequestKeyframe forwards a keyframe request to the worker over IPC (under FFmpeg this queues
+// parameter-set injection for the next GOP IDR rather than guaranteeing an immediate IDR frame).
 func (sm *SessionManager) RequestKeyframe() error {
 	if sm == nil {
 		return nil
@@ -437,7 +438,7 @@ func (sm *SessionManager) RequestKeyframe() error {
 	return sm.safeWrite(ipcMsgKeyframeReq, nil)
 }
 
-// ForceKeyframe requests an immediate IDR keyframe from the worker encoder without restarting the pipeline.
+// ForceKeyframe forwards a keyframe request to the worker without restarting the pipeline.
 func (sm *SessionManager) ForceKeyframe() error {
 	return sm.RequestKeyframe()
 }

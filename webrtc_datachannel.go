@@ -24,6 +24,13 @@ func isSelectedICEPairPrivateLAN(sender *webrtc.RTPSender) bool {
 	return isPrivateOrLocalAddressStr(pair.Local.Address) && isPrivateOrLocalAddressStr(pair.Remote.Address)
 }
 
+func formatKeyframeStatusPayload(delivered bool) string {
+	if delivered {
+		return `{"t":"keyframe_status","delivered":true,"mode":"cached_idr"}`
+	}
+	return `{"t":"keyframe_status","delivered":false,"mode":"queued_next_gop"}`
+}
+
 func sendCurtainAck(dc *webrtc.DataChannel, opErr error) {
 	sActive, iActive := GetCurtainState()
 	ackMap := map[string]interface{}{
@@ -96,12 +103,13 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 	rawStr := strings.TrimSpace(string(data))
 	if rawStr == "request_keyframe" || rawStr == "force-keyframe" || rawStr == "force_keyframe" {
 		broadcaster.RecordUserActivity()
+		delivered := false
 		if useWorker {
 			_ = globalSessionMgr.RequestKeyframe()
 		} else {
-			broadcaster.RequestKeyframe()
+			delivered = broadcaster.RequestKeyframe()
 		}
-		_ = dc.SendText(`{"t":"keyframe_ack"}`)
+		_ = dc.SendText(formatKeyframeStatusPayload(delivered))
 		return
 	}
 
@@ -196,12 +204,13 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 		cancelCurtainFailsafe()
 		ResetCurtainModeFailsafe()
 	case "request_keyframe", "force-keyframe", "force_keyframe":
+		delivered := false
 		if useWorker {
 			_ = globalSessionMgr.RequestKeyframe()
 		} else {
-			broadcaster.RequestKeyframe()
+			delivered = broadcaster.RequestKeyframe()
 		}
-		_ = dc.SendText(`{"t":"keyframe_ack"}`)
+		_ = dc.SendText(formatKeyframeStatusPayload(delivered))
 	case "get_layout":
 		curLang := getHostLayoutCode()
 		payload, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})

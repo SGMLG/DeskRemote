@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.27.1] - 2026-12-09
+
+### Changed (Phase 4c — Честный статус `keyframe_status` и синхронизация документации)
+- **Честное подтверждение запроса ключевого кадра ([capture.go](file:///c:/DeskRemote/capture.go), [webrtc_datachannel.go](file:///c:/DeskRemote/webrtc_datachannel.go), [service_windows.go](file:///c:/DeskRemote/service_windows.go))**:
+  - `ScreenBroadcaster.RequestKeyframe()` теперь возвращает `bool`: `true` только если свежий кэшированный `VPS/SPS/PPS + IDR` действительно был отправлен немедленно (`framesSinceIDR == 0`), и `false`, если запрос поставлен в очередь (`keyframeRequested`) до ближайшего GOP IDR либо асинхронно переслан в Worker.
+  - В обеих ветках `dispatchControlDataChannelMessage` (строковая и JSON-команда) безусловное фиктивное `{"t":"keyframe_ack"}` заменено на структурированный `formatKeyframeStatusPayload(delivered)`: `{"t":"keyframe_status","delivered":true,"mode":"cached_idr"}` или `{"t":"keyframe_status","delivered":false,"mode":"queued_next_gop"}`.
+  - Уточнены docstrings `RequestKeyframe` / `ForceKeyframe` в `capture.go` и `service_windows.go`.
+- **Тесты и документация ([capture_test.go](file:///c:/DeskRemote/capture_test.go), [implementation_plan.md](file:///c:/DeskRemote/implementation_plan.md), [TASKS_150.md](file:///c:/DeskRemote/TASKS_150.md), [PROJECT_STATUS.md](file:///c:/DeskRemote/PROJECT_STATUS.md), [README.md](file:///c:/DeskRemote/README.md))**:
+  - В `TestArtifactPreventionKeyframeAndDecoderSafety` добавлены проверки возвращаемого `bool` из `RequestKeyframe()` и обоих ответов `formatKeyframeStatusPayload`.
+  - В дорожной карте Phase 4 отмечена выполненной (`v2.26.0`–`v2.27.1`), `TASK-130` переведён в `✅`, актуализированы `PROJECT_STATUS.md` и `README.md`.
+
 ## [2.27.0] - 2026-12-09
 
 ### Added (Phase 4b — Опциональная 2FA TOTP и доверенные устройства на 30 дней)
