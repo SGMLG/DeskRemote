@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.25.1] - 2026-12-09
+
+### Refactored (Phase 3b — Нативные ES-модули без сборщика, TASK-116)
+- **Выделение 5 автономных ES-модулей в `web/`**:
+  - [web/storage.js](file:///c:/DeskRemote/web/storage.js) — `safeStorageGet`/`Set`/`Remove`, `escapeHtml`, `escapeAttr`.
+  - [web/net-utils.js](file:///c:/DeskRemote/web/net-utils.js) — `calcWsReconnectDelay`, `normalizeTurnUrlsForClient`, `validateTurnInputField`, `isPrivateOrLocalAddress`, `isIPv6AddressStr`, `formatActiveRouteLabel`, `classifyClientNATFromStats`, `formatNatTypeLabel`.
+  - [web/input-protocol.js](file:///c:/DeskRemote/web/input-protocol.js) — zero-alloc бинарные кодировщики мыши `encodeMouseMove`, `encodeMouseButton`, `encodeMouseWheel`, `encodeMouseRelative` (`0x01`–`0x05`).
+  - [web/telemetry.js](file:///c:/DeskRemote/web/telemetry.js) — `telemetryHistory`, `sparklineHistory`, перцентили `p50`/`p95`, единая `formatBytes` (устранён дубль в `webapp.js`), `getResolutionLabel`, `calculateTargetBitrateKbps`, SVG sparkline.
+  - [web/dom-actions.js](file:///c:/DeskRemote/web/dom-actions.js) — декларативный делегатор `bindDeclarativeActions`.
+- **Entry-point и встроенная раздача ([index.html](file:///c:/DeskRemote/index.html), [webapp.js](file:///c:/DeskRemote/webapp.js), [http_routes.go](file:///c:/DeskRemote/http_routes.go))**:
+  - [index.html](file:///c:/DeskRemote/index.html) подключает [webapp.js](file:///c:/DeskRemote/webapp.js) как `<script type="module" src="./webapp.js?v=2.25.1"></script>`.
+  - `APP_ASSET_VERSION` переведён с `document.currentScript` (всегда `null` в ES-модулях) на `import.meta.url`.
+  - Явно экспортирована `window.applyZoomTransform` для совместимости с [tests/test_e2e.py](file:///c:/DeskRemote/tests/test_e2e.py).
+  - В [http_routes.go](file:///c:/DeskRemote/http_routes.go) расширен `//go:embed` до `web/*.js`, каждый встроенный модуль регистрируется явно на `/web/<name>.js` через `cachedStaticAsset` (gzip + `ETag`, `application/javascript; charset=utf-8`, без риска path traversal).
+- **Тесты ([ui_smoke_test.go](file:///c:/DeskRemote/ui_smoke_test.go))**:
+  - Добавлена проверка маршрутов всех 5 `/web/*.js`, HTTP `404` для `/web/nonexistent.js` и наличия `<script type="module"`.
+
 ## [2.25.0] - 2026-12-09
 
 ### Security & Refactored (Phase 3a — Удаление inline `on*=`, вынос `render-worker.js` и строгий CSP, TASK-142)

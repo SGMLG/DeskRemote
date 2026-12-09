@@ -109,6 +109,11 @@ func TestUIAssetRoutesCachingAndGzip(t *testing.T) {
 		{"/webapp.css", "text/css"},
 		{"/webapp.js", "application/javascript"},
 		{"/render-worker.js", "application/javascript"},
+		{"/web/storage.js", "application/javascript"},
+		{"/web/net-utils.js", "application/javascript"},
+		{"/web/input-protocol.js", "application/javascript"},
+		{"/web/telemetry.js", "application/javascript"},
+		{"/web/dom-actions.js", "application/javascript"},
 		{"/manifest.json", "application/manifest+json"},
 		{"/icon.svg", "image/svg+xml"},
 	}
@@ -165,8 +170,8 @@ func TestUIAssetRoutesCachingAndGzip(t *testing.T) {
 		}
 	}
 
-	// Decommissioned comparison route remains 404
-	for _, gone := range []string{"/liquid-glass", "/compare-themes"} {
+	// Decommissioned comparison routes and unknown /web/ paths remain 404
+	for _, gone := range []string{"/liquid-glass", "/compare-themes", "/web/nonexistent.js", "/web/config.go"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, gone, nil))
 		if rec.Code != http.StatusNotFound {

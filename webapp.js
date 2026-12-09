@@ -1,3 +1,33 @@
+import { safeStorageSet, safeStorageGet, safeStorageRemove, escapeHtml, escapeAttr } from './web/storage.js';
+import {
+    calcWsReconnectDelay,
+    normalizeTurnUrlsForClient,
+    validateTurnInputField,
+    isPrivateOrLocalAddress,
+    isIPv6AddressStr,
+    formatActiveRouteLabel,
+    classifyClientNATFromStats,
+    formatNatTypeLabel,
+} from './web/net-utils.js';
+import {
+    encodeMouseMove,
+    encodeMouseButton,
+    encodeMouseWheel,
+    encodeMouseRelative,
+} from './web/input-protocol.js';
+import {
+    telemetryHistory,
+    sparklineHistory,
+    addTelemetrySample,
+    telemetryPercentiles,
+    formatPercentiles,
+    formatBytes,
+    getResolutionLabel,
+    calculateTargetBitrateKbps,
+    pushTelemetrySparklineSample,
+    updateTelemetrySparkline,
+} from './web/telemetry.js';
+import { bindDeclarativeActions } from './web/dom-actions.js';
 
         // WebCodecs remote canvas DOM element (anchor: const canvas = document.getElementById('remoteCanvas'))
         let canvas = document.getElementById('remoteCanvas');
@@ -470,7 +500,7 @@
         /* ─── External Dual WebGPU + WebGL 2.0 Render Worker (CSP worker-src 'self') ─── */
         const APP_ASSET_VERSION = (() => {
             try {
-                const srcUrl = (document.currentScript && document.currentScript.src) || '';
+                const srcUrl = import.meta.url || '';
                 return srcUrl ? (new URL(srcUrl, location.href).searchParams.get('v') || '') : '';
             } catch (e) {
                 return '';
@@ -701,12 +731,6 @@
                 iceRestartTimeoutTimer = null;
             }
             iceRestartInFlight = false;
-        }
-
-        function calcWsReconnectDelay(attempt) {
-            const exp = Math.min(Math.max(0, attempt || 0), 5);
-            const base = Math.min(30000, 1000 * Math.pow(2, exp));
-            return Math.round(base * (0.75 + Math.random() * 0.5));
         }
 
         function closePeerConnectionCleanly() {
@@ -940,9 +964,6 @@
             };
         }
 
-        function safeStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch(e){} }
-        function safeStorageGet(k) { try { return sessionStorage.getItem(k); } catch(e){ return null; } }
-        function safeStorageRemove(k) { try { sessionStorage.removeItem(k); } catch(e){} }
 
         /* ─── GENIE EFFECT УПРАВЛЕНИЕ ─── */
         function toggleGenieCard(cardId, triggerBtn) {
@@ -1039,24 +1060,6 @@
            АКТИВНЫЕ ОКНА И ДИСПЕТЧЕР ПЕРЕКЛЮЧЕНИЯ (TASK SWITCHER)
            ═══════════════════════════════════════════════════════════════════ */
         let isWindowsLoading = false;
-
-        function escapeHtml(str) {
-            if (!str) return '';
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-        }
-
-        function escapeAttr(str) {
-            if (!str) return '';
-            return String(str)
-                .replace(/\\/g, '\\\\')
-                .replace(/'/g, "\\'")
-                .replace(/"/g, '&quot;');
-        }
 
         async function loadWindowsList(showSpinner = true) {
             const grid = document.getElementById('windowsGrid');
@@ -1264,14 +1267,6 @@
 
         function getCurrentPIN() {
             return safeStorageGet('deskremote_pin') || (document.getElementById('pinInput') ? document.getElementById('pinInput').value.trim() : '');
-        }
-
-        function formatBytes(bytes) {
-            if (bytes === 0) return '0 B';
-            const k = 1024;
-            const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-            const i = Math.floor(Math.log(bytes) / Math.log(k));
-            return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
         }
 
         function getFileIcon(ext, isDir) {
@@ -1584,66 +1579,6 @@
         }
 
         // ─── Tunnel/TURN & IPv6 Settings ───
-        function normalizeTurnUrlsForClient(raw) {
-            if (!raw || typeof raw !== 'string') return { urls: [], invalid: [] };
-            const parts = raw.split(/[,;\r\n]+/).map(s => s.trim()).filter(Boolean);
-            const urls = [];
-            const invalid = [];
-            const seen = new Set();
-            for (let entry of parts) {
-                if (/\s/.test(entry)) { invalid.push(entry); continue; }
-                const lower = entry.toLowerCase();
-                let isTLS = false;
-                let rest = '';
-                if (lower.startsWith('turns:')) {
-                    isTLS = true;
-                    rest = entry.slice(6);
-                } else if (lower.startsWith('turn:')) {
-                    rest = entry.slice(5);
-                } else {
-                    invalid.push(entry);
-                    continue;
-                }
-                const hostPart = rest.split('?')[0].trim();
-                if (!hostPart || hostPart.startsWith('//') || hostPart.startsWith(':')) {
-                    invalid.push(entry);
-                    continue;
-                }
-                if (isTLS && !rest.toLowerCase().includes('transport=')) {
-                    entry += entry.includes('?') ? '&transport=tcp' : '?transport=tcp';
-                }
-                const key = entry.toLowerCase();
-                if (!seen.has(key)) {
-                    seen.add(key);
-                    urls.push(entry);
-                }
-            }
-            return { urls, invalid };
-        }
-
-        function validateTurnInputField(inputEl, statusEl) {
-            if (!inputEl) return true;
-            const val = inputEl.value.trim();
-            if (!val) {
-                inputEl.removeAttribute('aria-invalid');
-                inputEl.style.borderColor = 'rgba(255,255,255,0.12)';
-                return true;
-            }
-            const parsed = normalizeTurnUrlsForClient(val);
-            if (parsed.invalid.length > 0) {
-                inputEl.setAttribute('aria-invalid', 'true');
-                inputEl.style.borderColor = '#f87171';
-                if (statusEl) {
-                    statusEl.style.color = '#fca5a5';
-                    statusEl.textContent = `⚠️ Неверный формат TURN URI: ${parsed.invalid[0]} (ожидается turn:host:3478 или turns:host:443?transport=tcp)`;
-                }
-                return false;
-            }
-            inputEl.removeAttribute('aria-invalid');
-            inputEl.style.borderColor = 'rgba(255,255,255,0.12)';
-            return true;
-        }
-
         async function loadTunnelSettings() {
             const pin = getCurrentPIN();
             const statusEl = document.getElementById('cfTunnelStatus');
@@ -2388,39 +2323,6 @@
                 }
             }
             return null;
-        }
-
-        function getResolutionLabel(width, height) {
-            if (!width || !height) return '';
-            const w = Math.max(width, height);
-            const h = Math.min(width, height);
-
-            // Точные совпадения со стандартными разрешениями (буквенные аббревиатуры)
-            if (w === 1280 && h === 720) return 'HD';
-            if ((w === 1366 || w === 1360) && h === 768) return 'HD';
-            if (w === 1600 && h === 900) return 'HD+';
-            if (w === 1920 && h === 1080) return 'FHD';
-            if (w === 1920 && h === 1200) return 'FHD+';
-            if (w === 2560 && h === 1080) return 'UW-FHD';
-            if (w === 2560 && h === 1440) return 'QHD';
-            if (w === 2560 && h === 1600) return 'QHD+';
-            if (w === 3440 && h === 1440) return 'UW-QHD';
-            if (w === 3840 && h === 1600) return 'UW-QHD+';
-            if ((w === 3840 || w === 4096) && h === 2160) return 'UHD';
-            if (w === 5120 && h === 1440) return 'DU-QHD';
-            if (w === 5120 && h === 2160) return 'UW-5K';
-            if (w === 5120 && h === 2880) return '5K';
-            if (w === 7680 && h === 4320) return '8K';
-
-            // Категоризация по высоте для нестандартных разрешений
-            if (h >= 2100) return 'UHD';
-            if (h >= 1400) return 'QHD';
-            if (h >= 1000) return 'FHD';
-            if (h >= 850) return 'HD+';
-            if (h >= 700) return 'HD';
-            if (h >= 500) return 'qHD';
-            if (h >= 400) return 'SD';
-            return `${w}×${h}`;
         }
 
         function updateResolutionBadge(resStr) {
@@ -4380,22 +4282,6 @@
             }
         } catch(e) {}
 
-        function isPrivateOrLocalAddress(addr) {
-            if (!addr || typeof addr !== 'string') return false;
-            const s = addr.trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
-            if (!s) return false;
-            if (s.endsWith('.local') || s === 'localhost' || s === '::1') return true;
-            if (/^127\./.test(s) || /^10\./.test(s) || /^192\.168\./.test(s) || /^169\.254\./.test(s)) return true;
-            const m172 = s.match(/^172\.(\d{1,3})\./);
-            if (m172) {
-                const second = parseInt(m172[1], 10);
-                if (second >= 16 && second <= 31) return true;
-            }
-            // IPv6 link-local (fe80::/10) and ULA (fc00::/7); global IPv6 (2000::/3) returns false
-            if (/^fe[89ab][0-9a-f]:/.test(s) || /^f[cd][0-9a-f]{2}:/.test(s)) return true;
-            return false;
-        }
-
         function applyLowLatencyToReceiver(target) {
             if (!target) {
                 if (pc && typeof pc.getReceivers === 'function') {
@@ -4698,38 +4584,6 @@
         let lastInboundPacketsLost = null;
         let lastJitterBufferDelay = null;
         let lastJitterBufferEmitted = null;
-        const telemetryHistory = {
-            rtt: [],
-            jitterBuffer: [],
-            decode: [],
-            decodeOutput: [],
-            packetLoss: [],
-            captureEncode: [],
-            networkTransit: [],
-            clientRender: [],
-            totalE2E: []
-        };
-
-        function addTelemetrySample(key, value) {
-            if (!Number.isFinite(value) || value < 0 || !telemetryHistory[key]) return;
-            const samples = telemetryHistory[key];
-            samples.push(value);
-            if (samples.length > 120) samples.shift();
-        }
-
-        function telemetryPercentiles(key) {
-            const samples = telemetryHistory[key];
-            if (!samples || samples.length === 0) return null;
-            const sorted = [...samples].sort((a, b) => a - b);
-            const at = (p) => sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)];
-            return { p50: at(0.50), p95: at(0.95), count: sorted.length };
-        }
-
-        function formatPercentiles(key, suffix = 'ms') {
-            const result = telemetryPercentiles(key);
-            return result ? `${result.p50.toFixed(1)} / ${result.p95.toFixed(1)} ${suffix}` : `-- / -- ${suffix}`;
-        }
-
         function resetTelemetryHUD() {
             const latencyBadge = document.getElementById('latencyBadge');
             if (latencyBadge) { latencyBadge.style.display = 'none'; latencyBadge.textContent = '-- ms'; }
@@ -4842,220 +4696,9 @@
             if (statEncQueue) statEncQueue.textContent = '--';
         }
 
-        function formatBytes(bytes) {
-            if (!bytes || bytes <= 0) return '0 MB';
-            const mb = bytes / (1024 * 1024);
-            if (mb < 1000) return mb.toFixed(2) + ' MB';
-            return (mb / 1024).toFixed(2) + ' GB';
-        }
-
-        function calculateTargetBitrateKbps(res, fps) {
-            let height = 1080;
-            if (res) {
-                const parts = res.toLowerCase().replace('×', 'x').split('x');
-                if (parts.length === 2) {
-                    height = parseInt(parts[1], 10) || 1080;
-                }
-            }
-            const f = parseInt(fps, 10) || 60;
-            let bucketH = 1080;
-            if (height <= 720) bucketH = 720;
-            else if (height <= 900) bucketH = 900;
-            else if (height <= 1080) bucketH = 1080;
-            else if (height <= 1440) bucketH = 1440;
-            else bucketH = 2160;
-
-            const matrix = {
-                720:  { 30: 2000, 60: 4000, 90: 5500, 120: 7000, 144: 8000, 165: 9000 },
-                900:  { 30: 3000, 60: 5500, 90: 7500, 120: 9500, 144: 11000, 165: 12500 },
-                1080: { 30: 4500, 60: 8000, 90: 11000, 120: 14000, 144: 16500, 165: 18500 },
-                1440: { 30: 8000, 60: 14000, 90: 20000, 120: 25000, 144: 29000, 165: 33000 },
-                2160: { 30: 16000, 60: 26000, 90: 36000, 120: 44000, 144: 50000, 165: 56000 }
-            };
-            const row = matrix[bucketH] || matrix[1080];
-            if (row[f]) return row[f];
-            const stdFps = [30, 60, 90, 120, 144, 165];
-            if (f <= 30) return row[30];
-            if (f >= 165) return row[165];
-            for (let i = 0; i < stdFps.length - 1; i++) {
-                const low = stdFps[i], high = stdFps[i+1];
-                if (f >= low && f <= high) {
-                    const ratio = (f - low) / (high - low);
-                    return Math.round(row[low] + ratio * (row[high] - row[low]));
-                }
-            }
-            return 8000;
-        }
-
-        /* ─── ЖИВОЙ ГРАФИК ТЕЛЕМЕТРИИ (SVG SPARKLINE ЗА 30 СЕКУНД) ─── */
-        const sparklineHistory = []; // { rtt, bitrate } up to 30 samples
-
-        function pushTelemetrySparklineSample(rtt, bitrate) {
-            sparklineHistory.push({ rtt: Math.max(0, rtt), bitrate: Math.max(0, bitrate) });
-            if (sparklineHistory.length > 30) {
-                sparklineHistory.shift();
-            }
-        }
-
-        function updateTelemetrySparkline() {
-            const svg = document.getElementById('telemetrySparklineSvg');
-            if (!svg) return;
-
-            const latest = sparklineHistory.length > 0 ? sparklineHistory[sparklineHistory.length - 1] : null;
-            const rttValEl = document.getElementById('sparklineValRtt');
-            const brValEl = document.getElementById('sparklineValBitrate');
-            if (rttValEl && latest) rttValEl.textContent = latest.rtt > 0 ? (latest.rtt.toFixed(1) + ' ms') : '-- ms';
-            if (brValEl && latest) brValEl.textContent = latest.bitrate > 0 ? (latest.bitrate.toFixed(2) + ' Mbps') : '0 Mbps';
-
-            if (sparklineHistory.length < 2) return;
-
-            const w = 320;
-            const h = 60;
-            const padTop = 6;
-            const padBottom = 6;
-            const innerH = h - padTop - padBottom;
-
-            const maxRtt = Math.max(50, ...sparklineHistory.map(d => d.rtt)) * 1.15;
-            const maxBitrate = Math.max(6, ...sparklineHistory.map(d => d.bitrate)) * 1.15;
-
-            const rttPoints = [];
-            const bitratePoints = [];
-            const count = sparklineHistory.length;
-
-            for (let i = 0; i < count; i++) {
-                const x = (i / (count - 1)) * w;
-                const d = sparklineHistory[i];
-
-                const normRtt = Math.min(1, Math.max(0, d.rtt / maxRtt));
-                const yRtt = (h - padBottom) - (normRtt * innerH);
-                rttPoints.push(`${x.toFixed(1)},${yRtt.toFixed(1)}`);
-
-                const normBitrate = Math.min(1, Math.max(0, d.bitrate / maxBitrate));
-                const yBitrate = (h - padBottom) - (normBitrate * innerH);
-                bitratePoints.push(`${x.toFixed(1)},${yBitrate.toFixed(1)}`);
-            }
-
-            const rttLineD = 'M ' + rttPoints.join(' L ');
-            const rttAreaD = `M 0,${h} L ` + rttPoints.join(' L ') + ` L ${w},${h} Z`;
-
-            const bitrateLineD = 'M ' + bitratePoints.join(' L ');
-            const bitrateAreaD = `M 0,${h} L ` + bitratePoints.join(' L ') + ` L ${w},${h} Z`;
-
-            const rttLine = document.getElementById('sparklineRttLine');
-            const rttArea = document.getElementById('sparklineRttArea');
-            const brLine = document.getElementById('sparklineBitrateLine');
-            const brArea = document.getElementById('sparklineBitrateArea');
-
-            if (rttLine) rttLine.setAttribute('d', rttLineD);
-            if (rttArea) rttArea.setAttribute('d', rttAreaD);
-            if (brLine) brLine.setAttribute('d', bitrateLineD);
-            if (brArea) brArea.setAttribute('d', bitrateAreaD);
-        }
-
         let hostNatInfo = null;
         let clientNatInfo = { type: 'unknown', hasIPv6: false };
         let lastActiveRouteLabel = '';
-
-        function isIPv6AddressStr(addr) {
-            if (!addr || typeof addr !== 'string') return false;
-            const clean = addr.trim().replace(/^\[|\]$/g, '').split('%')[0];
-            return clean.includes(':') && !clean.endsWith('.local');
-        }
-
-        function formatActiveRouteLabel({ isLan, isRelay, isWanP2p, localCand, remoteCand }) {
-            const localAddr = (localCand && (localCand.address || localCand.ip)) || '';
-            const remoteAddr = (remoteCand && (remoteCand.address || remoteCand.ip)) || '';
-            const family = (isIPv6AddressStr(remoteAddr) || isIPv6AddressStr(localAddr))
-                ? 'IPv6'
-                : ((remoteAddr || localAddr) ? 'IPv4' : '');
-            if (isRelay) {
-                const relayCand = (localCand && localCand.candidateType === 'relay') ? localCand : remoteCand;
-                const protoRaw = (relayCand && (relayCand.relayProtocol || relayCand.protocol)) || '';
-                const proto = protoRaw ? protoRaw.toUpperCase() : '';
-                const port = relayCand && relayCand.port;
-                if (proto === 'TLS') {
-                    return `TURN Relay TLS ${port === 443 || !port ? '443' : port}`;
-                }
-                return proto ? `TURN Relay ${proto}` : 'TURN Relay';
-            }
-            if (isLan) {
-                return family ? `Direct LAN ${family}` : 'Direct LAN P2P';
-            }
-            if (isWanP2p) {
-                return family ? `Direct WAN P2P ${family}` : 'Direct WAN P2P';
-            }
-            return 'Подключение (ICE)...';
-        }
-
-        function classifyClientNATFromStats(stats) {
-            let hasHost = false;
-            let hasPublicIPv4Host = false;
-            let hasMDNSHost = false;
-            let hasRelay = false;
-            let hasIPv6 = false;
-            let srflxCount = 0;
-            const mappingsByBase = new Map();
-
-            if (!stats || typeof stats.forEach !== 'function') {
-                return { type: 'unknown', hasIPv6: false };
-            }
-            stats.forEach((entry) => {
-                if (!entry || entry.type !== 'local-candidate') return;
-                const addr = entry.address || entry.ip || '';
-                const cType = entry.candidateType || '';
-                if (isIPv6AddressStr(addr) && !isPrivateOrLocalAddress(addr)) {
-                    hasIPv6 = true;
-                }
-                if (cType === 'host') {
-                    hasHost = true;
-                    if (addr.toLowerCase().endsWith('.local')) {
-                        hasMDNSHost = true;
-                    } else if (addr && !isIPv6AddressStr(addr) && !isPrivateOrLocalAddress(addr)) {
-                        hasPublicIPv4Host = true;
-                    }
-                } else if (cType === 'relay') {
-                    hasRelay = true;
-                } else if (cType === 'srflx') {
-                    srflxCount++;
-                    const baseKey = (entry.relatedPort !== undefined && entry.relatedPort !== null)
-                        ? `${entry.relatedAddress || ''}:${entry.relatedPort}`
-                        : (entry.protocol || 'udp');
-                    const extKey = `${addr}:${entry.port || ''}`;
-                    if (addr && entry.port) {
-                        if (!mappingsByBase.has(baseKey)) mappingsByBase.set(baseKey, new Set());
-                        mappingsByBase.get(baseKey).add(extKey);
-                    }
-                }
-            });
-
-            if (srflxCount > 0) {
-                for (const extSet of mappingsByBase.values()) {
-                    if (extSet.size >= 2) {
-                        return { type: 'symmetric', hasIPv6 };
-                    }
-                }
-                return { type: 'cone', hasIPv6 };
-            }
-            if (hasPublicIPv4Host) return { type: 'open', hasIPv6 };
-            if (hasRelay && !hasHost) return { type: 'udp_blocked', hasIPv6 };
-            if (hasMDNSHost) return { type: 'restricted_mdns', hasIPv6 };
-            if (hasRelay) return { type: 'udp_blocked', hasIPv6 };
-            return { type: 'unknown', hasIPv6 };
-        }
-
-        function formatNatTypeLabel(info) {
-            if (!info || !info.type || info.type === 'unknown') return 'Определение…';
-            const map = {
-                open: 'Open',
-                cone: info.probed_servers === 1 ? 'Cone (1 STUN)' : 'Cone',
-                symmetric: 'Symmetric',
-                udp_blocked: 'UDP Blocked',
-                restricted_mdns: 'mDNS скрыт',
-            };
-            const base = map[info.type] || info.type;
-            const ipv6 = (info.has_ipv6 || info.hasIPv6) ? ' + IPv6' : '';
-            return base + ipv6;
-        }
 
         function updateNatDiagnosticsUI() {
             const natEl = document.getElementById('statNatType');
@@ -5800,13 +5443,6 @@
             }, 1000);
         }
 
-        const _buf_mm = new Uint8Array(5);
-        const _buf_mrel = new Uint8Array(5);
-        const _buf_md6 = new Uint8Array(6);
-        const _buf_md2 = new Uint8Array(2);
-        const _buf_mu6 = new Uint8Array(6);
-        const _buf_mu2 = new Uint8Array(2);
-        const _buf_mw = new Uint8Array(2);
 
         function getMouseSendChannel() {
             if (mouseChannel && mouseChannel.readyState === "open") return mouseChannel;
@@ -5830,17 +5466,7 @@
                         const ch = getMouseSendChannel();
                         if (!ch) return;
                         if (typeof data.x === 'number' && typeof data.y === 'number') {
-                            const normX = data.x > 1.0 ? data.x / (remoteCanvasWidth || 1920) : data.x;
-                            const normY = data.y > 1.0 ? data.y / (remoteCanvasHeight || 1080) : data.y;
-                            const x = Math.max(0, Math.min(65535, Math.round(normX * 65535)));
-                            const y = Math.max(0, Math.min(65535, Math.round(normY * 65535)));
-                            const buf = _buf_mm;
-                            buf[0] = 0x01;
-                            buf[1] = (x >> 8) & 0xff;
-                            buf[2] = x & 0xff;
-                            buf[3] = (y >> 8) & 0xff;
-                            buf[4] = y & 0xff;
-                            ch.send(buf);
+                            ch.send(encodeMouseMove(data.x, data.y, remoteCanvasWidth, remoteCanvasHeight));
                             return;
                         }
                         break;
@@ -5848,77 +5474,25 @@
                     case 'md': {
                         const ch = getControlSendChannel();
                         if (!ch) return;
-                        const b = (data.b || 0) & 0xff;
-                        if (typeof data.x === 'number' && typeof data.y === 'number') {
-                            const normX = data.x > 1.0 ? data.x / (remoteCanvasWidth || 1920) : data.x;
-                            const normY = data.y > 1.0 ? data.y / (remoteCanvasHeight || 1080) : data.y;
-                            const x = Math.max(0, Math.min(65535, Math.round(normX * 65535)));
-                            const y = Math.max(0, Math.min(65535, Math.round(normY * 65535)));
-                            const buf = _buf_md6;
-                            buf[0] = 0x02;
-                            buf[1] = b;
-                            buf[2] = (x >> 8) & 0xff;
-                            buf[3] = x & 0xff;
-                            buf[4] = (y >> 8) & 0xff;
-                            buf[5] = y & 0xff;
-                            ch.send(buf);
-                            return;
-                        } else {
-                            const buf = _buf_md2;
-                            buf[0] = 0x02;
-                            buf[1] = b;
-                            ch.send(buf);
-                            return;
-                        }
+                        ch.send(encodeMouseButton(true, data.b, data.x, data.y, remoteCanvasWidth, remoteCanvasHeight));
+                        return;
                     }
                     case 'mu': {
                         const ch = getControlSendChannel();
                         if (!ch) return;
-                        const b = (data.b || 0) & 0xff;
-                        if (typeof data.x === 'number' && typeof data.y === 'number') {
-                            const normX = data.x > 1.0 ? data.x / (remoteCanvasWidth || 1920) : data.x;
-                            const normY = data.y > 1.0 ? data.y / (remoteCanvasHeight || 1080) : data.y;
-                            const x = Math.max(0, Math.min(65535, Math.round(normX * 65535)));
-                            const y = Math.max(0, Math.min(65535, Math.round(normY * 65535)));
-                            const buf = _buf_mu6;
-                            buf[0] = 0x03;
-                            buf[1] = b;
-                            buf[2] = (x >> 8) & 0xff;
-                            buf[3] = x & 0xff;
-                            buf[4] = (y >> 8) & 0xff;
-                            buf[5] = y & 0xff;
-                            ch.send(buf);
-                            return;
-                        } else {
-                            const buf = _buf_mu2;
-                            buf[0] = 0x03;
-                            buf[1] = b;
-                            ch.send(buf);
-                            return;
-                        }
+                        ch.send(encodeMouseButton(false, data.b, data.x, data.y, remoteCanvasWidth, remoteCanvasHeight));
+                        return;
                     }
                     case 'mw': {
                         const ch = getControlSendChannel();
                         if (!ch) return;
-                        const w = Math.max(-128, Math.min(127, Math.round(data.wheel || 0)));
-                        const buf = _buf_mw;
-                        buf[0] = 0x04;
-                        buf[1] = w & 0xff;
-                        ch.send(buf);
+                        ch.send(encodeMouseWheel(data.wheel));
                         return;
                     }
                     case 'mrel': {
                         const ch = getMouseSendChannel();
                         if (!ch) return;
-                        const dx = Math.max(-32768, Math.min(32767, Math.round(data.dx || 0)));
-                        const dy = Math.max(-32768, Math.min(32767, Math.round(data.dy || 0)));
-                        const buf = _buf_mrel;
-                        buf[0] = 0x05;
-                        buf[1] = (dx >> 8) & 0xff;
-                        buf[2] = dx & 0xff;
-                        buf[3] = (dy >> 8) & 0xff;
-                        buf[4] = dy & 0xff;
-                        ch.send(buf);
+                        ch.send(encodeMouseRelative(data.dx, data.dy));
                         return;
                     }
                 }
@@ -6143,6 +5717,7 @@
             if (navigator.vibrate) navigator.vibrate(20);
         }
         window.resetZoom = resetZoom;
+        window.applyZoomTransform = applyZoomTransform;
 
         // Кинетическая инерция скролла (Momentum Scroll)
         let kineticInertiaRaf = null;
@@ -6991,33 +6566,11 @@
                 applyCustomFPS: (el) => applyCustomFPS(el),
             };
 
-            document.addEventListener('click', (event) => {
-                const el = event.target && event.target.closest ? event.target.closest('[data-action]') : null;
-                if (!el) return;
-                const fn = clickActions[el.dataset.action];
-                if (fn) fn(el, event, el.dataset.arg);
-            });
-
-            document.addEventListener('change', (event) => {
-                const el = event.target && event.target.closest ? event.target.closest('[data-change-action]') : null;
-                if (!el) return;
-                const fn = changeActions[el.dataset.changeAction];
-                if (fn) fn(el, event, el.dataset.arg);
-            });
-
-            document.addEventListener('input', (event) => {
-                const el = event.target && event.target.closest ? event.target.closest('[data-input-action]') : null;
-                if (!el) return;
-                const fn = inputActions[el.dataset.inputAction];
-                if (fn) fn(el, event, el.dataset.arg);
-            });
-
-            document.addEventListener('keydown', (event) => {
-                if (event.key !== 'Enter' || event.isComposing) return;
-                const el = event.target && event.target.closest ? event.target.closest('[data-enter-action]') : null;
-                if (!el) return;
-                const fn = enterActions[el.dataset.enterAction];
-                if (fn) fn(el, event, el.dataset.arg);
+            bindDeclarativeActions(document, {
+                click: clickActions,
+                change: changeActions,
+                input: inputActions,
+                enter: enterActions,
             });
 
             const customFpsInput = document.getElementById('customFpsInput');

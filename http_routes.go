@@ -15,7 +15,7 @@ import (
 	"sync"
 )
 
-//go:embed webapp.css webapp.js render-worker.js
+//go:embed webapp.css webapp.js render-worker.js web/*.js
 var webAssets embed.FS
 
 var (
@@ -309,6 +309,18 @@ func setupHTTPRoutes(cfg Config) http.Handler {
 	mux.Handle("/webapp.css", cssAsset)
 	mux.Handle("/webapp.js", jsAsset)
 	mux.Handle("/render-worker.js", workerAsset)
+	if entries, err := webAssets.ReadDir("web"); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".js") {
+				continue
+			}
+			assetName := "web/" + entry.Name()
+			mux.Handle("/"+assetName, &cachedStaticAsset{
+				name:        assetName,
+				contentType: "application/javascript; charset=utf-8",
+			})
+		}
+	}
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		handleSignaling(w, r, routeConfig(cfg))
 	})
