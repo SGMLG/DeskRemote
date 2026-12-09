@@ -61,6 +61,7 @@ type configPublicResponse struct {
 	EnableIPv6     bool   `json:"enable_ipv6"`
 	StaticVFR      bool   `json:"static_vfr"`
 	QualityPreset  string `json:"quality_preset"`
+	CaptureEngine  string `json:"capture_engine"`
 	TLSEnabled     bool   `json:"tls_enabled"`
 	TLSPort        int    `json:"tls_port"`
 	HTTPPort       int    `json:"http_port"`
@@ -85,6 +86,7 @@ func handleConfigGetAPI(w http.ResponseWriter, r *http.Request) {
 		TURNUsername:   cfg.TURNUsername,
 		EnableIPv6:     cfg.IsIPv6Enabled(),
 		StaticVFR:      cfg.IsStaticVFREnabled(),
+		CaptureEngine:  cfg.GetCaptureEngine(),
 		TLSEnabled:     !cfg.DisableTLS,
 		TLSPort:        cfg.GetTLSPort(),
 		HTTPPort:       cfg.GetHTTPPort(),
@@ -126,6 +128,7 @@ type configUpdateRequest struct {
 	EnableIPv6    *bool   `json:"enable_ipv6"`
 	StaticVFR     *bool   `json:"static_vfr"`
 	QualityPreset *string `json:"quality_preset"`
+	CaptureEngine *string `json:"capture_engine"`
 }
 
 // handleConfigSetAPI updates config.json and hot-restarts the tunnel when the token changes.
@@ -184,6 +187,11 @@ func handleConfigSetAPI(w http.ResponseWriter, r *http.Request) {
 			globalCfg.QualityPreset = p
 			broadcaster.SetQualityPreset(p)
 		}
+	}
+	if req.CaptureEngine != nil {
+		eng := normalizeCaptureEngine(*req.CaptureEngine)
+		globalCfg.CaptureEngine = eng
+		broadcaster.SetCaptureEngine(eng)
 	}
 
 	updatedCfg := globalCfg

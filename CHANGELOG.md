@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-09
+
+### Added & Changed (Wave 3 / Stage 5.4 — Нативный Pure-Go конвейер `NativeVideoPipeline` и zero-restart управление, TASK-118, TASK-119, TASK-121)
+- **Нативный оркестратор `NativeVideoPipeline` ([native_pipeline_windows.go](file:///c:/DeskRemote/native_pipeline_windows.go))**:
+  - Реализован контракт `VideoPipeline` в Pure Go (`CGO_ENABLED=0`) на базе `NativeDXGICapturer` + `NativeMFEncoder` с выделенным `runtime.LockOSThread()` потоком захвата, `coInitMTA()`, `attachThreadToInputDesktop()`, строгим порядком освобождения `encoder.Close() -> capturer.Close()`, 2-секундным watchdog первого кадра и восстановлением при `DXGI_ERROR_ACCESS_LOST` / `DEVICE_REMOVED` (TDR).
+  - Реализованы live-управление без перезапуска процесса (`SetBitrate`, `ForceIDR` с мгновенным пробуждением Static VFR, `SetDrawMouse`, `SetStaticVFR`) и реальная телеметрия (`CaptureMethod: "Native DXGI"`, `ZeroCopy: true`, `IsHardwareEncoder: true`, `EncoderQueueLagMs: 0`, P50/P95 интервалы, фактические FPS/битрейт).
+- **Интеграция в сервер и Worker IPC ([capture.go](file:///c:/DeskRemote/capture.go), [config.go](file:///c:/DeskRemote/config.go), [config_api.go](file:///c:/DeskRemote/config_api.go), [main.go](file:///c:/DeskRemote/main.go), [service_windows.go](file:///c:/DeskRemote/service_windows.go), [tunnel.go](file:///c:/DeskRemote/tunnel.go))**:
+  - Добавлена настройка `capture_engine` (`"auto"` по умолчанию, `"native"`, `"ffmpeg"`), CLI-флаг `-capture-engine` и проброс в Worker (`-capture-engine`) и HTTP API (`/api/config`).
+  - Zero-restart управление в `ScreenBroadcaster`: мгновенный GCC ABR (`SetDynamicBitrate`, троттлинг `>=250 мс` & `>=5%` или немедленно при резком падении), смена `draw_mouse`, `Static VFR` (`dup_frames`), смена битрейта по пресету, `<10 мс` переподключение клиента через `ForceIDR()`, а также anti-crashloop авто-деградация в `"auto"` на `FFmpegPipeline` при `>=2` предстабильных сбоях за 10 с или для GDI-мониторов.
+  - В `GetVideoStreamTelemetry()` исправлено вычисление `Active = b.running && (b.cmd != nil || b.activeNative != nil)`.
+  - `checkDependencies()` учитывает доступность аппаратного MFT H.264 при отсутствии `ffmpeg.exe`.
+- **WebRTC сигналинг и DataChannel ([webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go), [webrtc_datachannel.go](file:///c:/DeskRemote/webrtc_datachannel.go))**:
+  - Авто-детект аппаратного HEVC MFT при выборе кодека; в `keyframe_status` добавлены честные режимы `native_idr`, `cached_idr`, `queued_worker`, `queued_next_gop`.
+- **Тесты и документация ([native_pipeline_test.go](file:///c:/DeskRemote/native_pipeline_test.go))**:
+  - Добавлены unit-тесты нормализации `capture_engine`, режимов `keyframe_status`, anti-crashloop деградации и живой тест полного цикла `TestNativePipelineLiveLifecycle`. Обновлены [README.md](file:///c:/DeskRemote/README.md), [PROJECT_STATUS.md](file:///c:/DeskRemote/PROJECT_STATUS.md), [TASKS_150.md](file:///c:/DeskRemote/TASKS_150.md) и [implementation_plan.md](file:///c:/DeskRemote/implementation_plan.md).
+
 ## [2.29.0] - 2026-12-09
 
 ### Added & Fixed (Wave 3 / Stage 5.3 — Pure-Go Media Foundation Async HW MFT Encoder, TASK-119, TASK-121)

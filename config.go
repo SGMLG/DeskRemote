@@ -7,25 +7,27 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config holds persistent DeskRemote configuration options.
 type Config struct {
-	PIN               string   `json:"pin"`
-	TunnelToken       string   `json:"tunnel_token"`
-	TelegramBotToken  string   `json:"telegram_bot_token"`
-	TelegramChatID    int64    `json:"telegram_chat_id"`
-	ForceDXGI         bool     `json:"force_dxgi"`
-	DrawMouse         bool     `json:"draw_mouse"`
-	TURNServer        string   `json:"turn_server,omitempty"`
-	TURNTLSServer     string   `json:"turn_tls_server,omitempty"`
-	TURNUsername      string   `json:"turn_username,omitempty"`
-	TURNPassword      string   `json:"turn_password,omitempty"`
-	EnableIPv6        *bool    `json:"enable_ipv6,omitempty"`
-	StaticVFR         *bool    `json:"static_vfr,omitempty"`
-	QualityPreset     string   `json:"quality_preset,omitempty"`
-	PINChangeRequired bool     `json:"pin_change_required,omitempty"`
-	FileAccessRoots   []string `json:"file_access_roots,omitempty"`
+	PIN               string          `json:"pin"`
+	TunnelToken       string          `json:"tunnel_token"`
+	TelegramBotToken  string          `json:"telegram_bot_token"`
+	TelegramChatID    int64           `json:"telegram_chat_id"`
+	ForceDXGI         bool            `json:"force_dxgi"`
+	DrawMouse         bool            `json:"draw_mouse"`
+	TURNServer        string          `json:"turn_server,omitempty"`
+	TURNTLSServer     string          `json:"turn_tls_server,omitempty"`
+	TURNUsername      string          `json:"turn_username,omitempty"`
+	TURNPassword      string          `json:"turn_password,omitempty"`
+	EnableIPv6        *bool           `json:"enable_ipv6,omitempty"`
+	StaticVFR         *bool           `json:"static_vfr,omitempty"`
+	QualityPreset     string          `json:"quality_preset,omitempty"`
+	CaptureEngine     string          `json:"capture_engine,omitempty"`
+	PINChangeRequired bool            `json:"pin_change_required,omitempty"`
+	FileAccessRoots   []string        `json:"file_access_roots,omitempty"`
 	HTTPPort          int             `json:"http_port,omitempty"`
 	TLSPort           int             `json:"tls_port,omitempty"`
 	DisableTLS        bool            `json:"disable_tls,omitempty"`
@@ -33,6 +35,17 @@ type Config struct {
 	TOTPEnabled       bool            `json:"totp_enabled,omitempty"`
 	TOTPSecret        string          `json:"totp_secret,omitempty"`
 	TrustedDevices    []TrustedDevice `json:"trusted_devices,omitempty"`
+}
+
+func normalizeCaptureEngine(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "native":
+		return "native"
+	case "ffmpeg":
+		return "ffmpeg"
+	default:
+		return "auto"
+	}
 }
 
 // IsIPv6Enabled reports whether ICE IPv6 UDP6 host/srflx candidates are enabled (default true).
@@ -43,6 +56,11 @@ func (c Config) IsIPv6Enabled() bool {
 // IsStaticVFREnabled reports whether DXGI static-frame skipping (dup_frames=false + -fps_mode vfr) is enabled (default true).
 func (c Config) IsStaticVFREnabled() bool {
 	return c.StaticVFR == nil || *c.StaticVFR
+}
+
+// GetCaptureEngine returns the normalized capture engine ("auto", "native", or "ffmpeg").
+func (c Config) GetCaptureEngine() string {
+	return normalizeCaptureEngine(c.CaptureEngine)
 }
 
 // GetTunnelProtocol returns the normalized cloudflared transport protocol ("auto", "quic", or "http2").

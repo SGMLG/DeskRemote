@@ -24,11 +24,28 @@ func isSelectedICEPairPrivateLAN(sender *webrtc.RTPSender) bool {
 	return isPrivateOrLocalAddressStr(pair.Local.Address) && isPrivateOrLocalAddressStr(pair.Remote.Address)
 }
 
-func formatKeyframeStatusPayload(delivered bool) string {
+func formatKeyframeStatusPayloadWithMode(delivered bool, mode string) string {
+	switch mode {
+	case "native_idr":
+		return `{"t":"keyframe_status","delivered":true,"mode":"native_idr"}`
+	case "cached_idr":
+		return `{"t":"keyframe_status","delivered":true,"mode":"cached_idr"}`
+	case "queued_worker":
+		return `{"t":"keyframe_status","delivered":false,"mode":"queued_worker"}`
+	case "queued_next_gop":
+		return `{"t":"keyframe_status","delivered":false,"mode":"queued_next_gop"}`
+	}
 	if delivered {
 		return `{"t":"keyframe_status","delivered":true,"mode":"cached_idr"}`
 	}
 	return `{"t":"keyframe_status","delivered":false,"mode":"queued_next_gop"}`
+}
+
+func formatKeyframeStatusPayload(delivered bool) string {
+	if delivered {
+		return formatKeyframeStatusPayloadWithMode(true, "cached_idr")
+	}
+	return formatKeyframeStatusPayloadWithMode(false, "queued_next_gop")
 }
 
 func sendCurtainAck(dc *webrtc.DataChannel, opErr error) {
@@ -104,12 +121,14 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 	if rawStr == "request_keyframe" || rawStr == "force-keyframe" || rawStr == "force_keyframe" {
 		broadcaster.RecordUserActivity()
 		delivered := false
+		mode := "queued_next_gop"
 		if useWorker {
 			_ = globalSessionMgr.RequestKeyframe()
+			mode = "queued_worker"
 		} else {
-			delivered = broadcaster.RequestKeyframe()
+			delivered, mode = broadcaster.RequestKeyframeWithMode()
 		}
-		_ = dc.SendText(formatKeyframeStatusPayload(delivered))
+		_ = dc.SendText(formatKeyframeStatusPayloadWithMode(delivered, mode))
 		return
 	}
 
@@ -205,12 +224,14 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 		ResetCurtainModeFailsafe()
 	case "request_keyframe", "force-keyframe", "force_keyframe":
 		delivered := false
+		mode := "queued_next_gop"
 		if useWorker {
 			_ = globalSessionMgr.RequestKeyframe()
+			mode = "queued_worker"
 		} else {
-			delivered = broadcaster.RequestKeyframe()
+			delivered, mode = broadcaster.RequestKeyframeWithMode()
 		}
-		_ = dc.SendText(formatKeyframeStatusPayload(delivered))
+		_ = dc.SendText(formatKeyframeStatusPayloadWithMode(delivered, mode))
 	case "get_layout":
 		curLang := getHostLayoutCode()
 		payload, _ := json.Marshal(InputMessage{Type: "layout", Lang: curLang})

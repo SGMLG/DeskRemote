@@ -187,8 +187,9 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	clientPreferredCodec := strings.ToLower(strings.TrimSpace(authMsg.Codec))
 	useHEVC := false
 	ffmpegPath := getFFmpegPath()
+	nativeHEVCReady := broadcaster.GetCaptureEngine() != "ffmpeg" && !broadcaster.IsNativeFallbackActive() && hasNativeHardwareMFT("hevc")
 	hevcEnc := detectBestHEVCVideoEncoder(ffmpegPath)
-	if hevcEnc.Encoder != "" {
+	if nativeHEVCReady || hevcEnc.Encoder != "" {
 		if clientPreferredCodec == "hevc" || clientPreferredCodec == "h265" {
 			useHEVC = true
 		}

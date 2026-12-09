@@ -1,16 +1,16 @@
 # Состояние проекта DeskRemote
 
-Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.27.2**).
+Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v3.0.0**).
 
 ## Текущая структура
 
-- `main.go` — запуск приложения, флаги CLI (включая `-pin`, `-reset-totp`), жизненный цикл и горячий перезапуск туннеля.
+- `main.go` — запуск приложения, флаги CLI (включая `-pin`, `-reset-totp`, `-capture-engine`), жизненный цикл и горячий перезапуск туннеля.
 - `http_routes.go` — HTTP-маршруты, строгий динамический SHA-256 CSP (`script-src 'self' 'sha256-...' 'report-sample'`, `worker-src 'self'`, `COOP`/`CORP`/`Permissions-Policy`), Origin-защита, выдача сжатых `index.html`, `webapp.css`, `webapp.js`, `render-worker.js`, `web/*.js` и `/cert.crt` (`X-DeskRemote-TLS-Model: ca-v2`).
-- `config.go`, `config_api.go` и `dpapi_windows.go` — конфигурация `config.json`, шифрование секретов (`tunnel_token`, `telegram_bot_token`, `turn_password`, `totp_secret`) через Windows DPAPI + NTFS ACL, генерация случайного 8-значного PIN и HTTP API настроек.
+- `config.go`, `config_api.go` и `dpapi_windows.go` — конфигурация `config.json` (включая `capture_engine`: `auto`/`native`/`ffmpeg`), шифрование секретов (`tunnel_token`, `telegram_bot_token`, `turn_password`, `totp_secret`) через Windows DPAPI + NTFS ACL, генерация случайного 8-значного PIN и HTTP API настроек.
 - `auth.go`, `totp.go`, `trusted_devices.go` и `auth_security_api.go` — независимые rate-limiter'ы для PIN и TOTP (per-IP и кросс-IP backoff внешних попыток), 12-часовые сессионные токены, одноразовые 3-минутные `login_token`, опциональная 2FA TOTP (RFC 6238, офлайн QR SVG через `rsc.io/qr@v0.2.0`, anti-replay) и 30-дневные доверенные устройства (SHA-256 хэши + `HttpOnly; SameSite=Strict` cookie `deskremote_device`).
 - `tls_cert.go` — двухуровневый ECDSA P-256 TLS для локального HTTPS/WSS на порту 8443: 10-летний Root CA (`ca-cert.pem` + `ca-key.dpapi` под DPAPI + ACL) и 365-дневный серверный leaf (`cert.pem` / `key.pem`) с авто-ротацией через `GetCertificate`.
-- `webrtc_session.go`, `webrtc_datachannel.go` и `nat_probe.go` — WebSocket-сигналинг, ICE/TURN over TLS/IPv6/GCC, RFC 5780 односокетная STUN-проба (`pion/stun/v4`), `peerSession`, диспетчеры DataChannel (`control` / `input-mouse`) и честный `keyframe_status`.
-- `capture.go`, `capture_pipeline.go`, `capture_readers.go`, `capture_presets.go`, `monitors_windows.go`, `encoder_detect.go`, `hevc.go`, `capture_audio.go` — интерфейс `VideoPipeline` / `FFmpegPipeline`, гибридное DXGI+Win32 перечисление и выбор монитора (`ddagrab=output_idx=N` / `gdigrab` offset fallback), захват экрана и звука (FFmpeg DXGI Static VFR / NVENC / AMF / QSV / libx264, DirectShow / WASAPI), адаптивный битрейт и H.264/HEVC reader-циклы.
+- `webrtc_session.go`, `webrtc_datachannel.go` и `nat_probe.go` — WebSocket-сигналинг, ICE/TURN over TLS/IPv6/GCC, RFC 5780 односокетная STUN-проба (`pion/stun/v4`), `peerSession`, диспетчеры DataChannel (`control` / `input-mouse`) и честный `keyframe_status` (`native_idr` / `cached_idr` / `queued_worker` / `queued_next_gop`).
+- `capture.go`, `capture_pipeline.go`, `native_dxgi_windows.go`, `native_mf_encoder_windows.go`, `native_pipeline_windows.go`, `com_windows.go`, `capture_readers.go`, `capture_presets.go`, `monitors_windows.go`, `encoder_detect.go`, `hevc.go`, `capture_audio.go` — нативный Pure-Go конвейер видеозахвата `NativeVideoPipeline` (`DXGI Desktop Duplication` + `ID3D11VideoProcessor` BGRA→NV12 Zero-Copy + Media Foundation Async HW MFT H.264/HEVC, zero-restart ABR/VFR/курсор/`ForceIDR`) с авто-fallback на `FFmpegPipeline`, гибридное DXGI+Win32 перечисление и выбор монитора, захват звука (DirectShow / WASAPI).
 - `wasapi_windows.go`, `input_windows.go`, `clipboard_windows.go`, `qos_windows.go` — Win32/COM-интеграция (WASAPI Loopback, `SendInput`, буфер обмена, DSCP QoS).
 - `windows_mgr.go` — диспетчер окон Task Switcher (список, кэш иконок `HICON`, параллельный захват миниатюр).
 - `curtain_windows.go` — режим приватности (шторка экрана `WDA_EXCLUDEFROMCAPTURE`, low-level хуки физического ввода, 7-секундный failsafe).

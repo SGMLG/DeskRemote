@@ -977,8 +977,7 @@ func spawnWorkerProcess(ipcAddr, token string, sessionID uint32) (*os.Process, e
 	}
 
 	// Security (HIGH-01): Pass token via secure environment variable rather than command-line arguments
-	cmdLine := fmt.Sprintf(`"%s" -worker -ipc %s -session-id %d`,
-		exePath, ipcAddr, sessionID)
+	cmdLine := fmt.Sprintf(`"%s" -worker -ipc %s -session-id %d -capture-engine %s`, exePath, ipcAddr, sessionID, broadcaster.GetCaptureEngine())
 	cmdLineUTF16, err := windows.UTF16PtrFromString(cmdLine)
 	if err != nil {
 		return nil, err

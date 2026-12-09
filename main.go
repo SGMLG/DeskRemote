@@ -163,12 +163,15 @@ func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc
 	timerCleanup := initSystemTimerResolution()
 	initWindowsQoS()
 
+	broadcaster.SetCaptureEngine(cfg.GetCaptureEngine())
 	broadcaster.SetForceDXGI(cfg.ForceDXGI)
 	broadcaster.SetDrawMouse(cfg.DrawMouse)
 	broadcaster.SetAdaptiveFPS(cfg.IsStaticVFREnabled())
 	if cfg.QualityPreset != "" {
 		broadcaster.SetQualityPreset(cfg.QualityPreset)
 	}
+	logToFile(fmt.Sprintf("[Capture] Движок захвата: %s (HW MFT H264=%v, HEVC=%v)",
+		cfg.GetCaptureEngine(), hasNativeHardwareMFT("h264"), hasNativeHardwareMFT("hevc")))
 	broadcaster.SetExternalSource(true)
 	audioBroadcaster.SetExternalSource(true)
 
@@ -326,6 +329,7 @@ func main() {
 	httpPortFlag := flag.Int("http-port", cfg.GetHTTPPort(), "Локальный HTTP порт сервера (по умолчанию 8080)")
 	tlsPortFlag := flag.Int("tls-port", cfg.GetTLSPort(), "Локальный HTTPS порт сервера (по умолчанию 8443)")
 	noTLSFlag := flag.Bool("no-tls", cfg.DisableTLS, "Отключить встроенный HTTPS/TLS сервер")
+	captureEngineFlag := flag.String("capture-engine", cfg.GetCaptureEngine(), "Движок захвата экрана: auto (Native DXGI+MFT с fallback), native, ffmpeg")
 	resetTOTPFlag := flag.Bool("reset-totp", false, "Сбросить двухфакторную аутентификацию (TOTP) в config.json и выйти")
 	flag.Parse()
 	if *resetTOTPFlag {
@@ -344,6 +348,9 @@ func main() {
 			pinWasExplicit = true
 		}
 	})
+
+	cfg.CaptureEngine = normalizeCaptureEngine(*captureEngineFlag)
+	broadcaster.SetCaptureEngine(cfg.GetCaptureEngine())
 
 	if *httpPortFlag > 0 {
 		cfg.HTTPPort = *httpPortFlag
@@ -424,6 +431,8 @@ func main() {
 	if cfg.QualityPreset != "" {
 		broadcaster.SetQualityPreset(cfg.QualityPreset)
 	}
+	logToFile(fmt.Sprintf("[Capture] Движок захвата: %s (HW MFT H264=%v, HEVC=%v)",
+		cfg.GetCaptureEngine(), hasNativeHardwareMFT("h264"), hasNativeHardwareMFT("hevc")))
 
 	// Store initial config globally so /api/config handlers can access it.
 	globalCfgMu.Lock()

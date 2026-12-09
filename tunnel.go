@@ -245,7 +245,11 @@ func fileExists(p string) bool {
 func checkDependencies() {
 	ffmpegPath := getFFmpegPath()
 	if !fileExists(ffmpegPath) {
-		logToFile("[ВНИМАНИЕ] ffmpeg.exe не найден! Захват экрана работать не будет.")
+		if hasNativeHardwareMFT("h264") {
+			logToFile("[Deps] ffmpeg.exe не найден — будет использоваться встроенный нативный движок (Native DXGI + Media Foundation HW MFT).")
+		} else {
+			logToFile("[ВНИМАНИЕ] ffmpeg.exe не найден и аппаратный Media Foundation MFT недоступен! Захват экрана работать не будет.")
+		}
 	} else {
 		logToFile(fmt.Sprintf("[Deps] ffmpeg обнаружен: %s", ffmpegPath))
 	}

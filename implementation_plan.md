@@ -86,10 +86,9 @@
 
 ---
 
-## Wave 3 / Phase 5 — v3.0.0 *(Нативный захват и кодирование, `TASK-118`, `TASK-119`, `TASK-121`)*
+## Wave 3 / Phase 5 — Нативный захват и кодирование ✅ *(Выполнено в v2.28.0 – v3.0.0, `TASK-118`, `TASK-119`, `TASK-121`)*
 
-- **5.1**: Интерфейс `VideoPipeline` (`capture_pipeline.go`), обёртка `FFmpegPipeline` как fallback, общий `com_windows.go` с расширенным `comCall` (`[16]uintptr`), выделенный OS-thread + `OpenInputDesktop`/`SetThreadDesktop`.
-- **5.2**: Pure-Go DXGI Desktop Duplication + Zero-Copy `BGRA → NV12` через `ID3D11VideoProcessor` (`native_dxgi_windows.go`), восстановление при `DXGI_ERROR_ACCESS_LOST`.
-- **5.3**: Pure-Go Windows Media Foundation Async Hardware MFT (`native_mf_encoder_windows.go`) с мгновенным `CODECAPI_AVEncCommonMeanBitRate` и честным `CODECAPI_AVEncVideoForceKeyFrame`.
-- **5.4** *(опционально)*: Прямые бэкенды `nvEncodeAPI64.dll` / `amfrt64.dll`.
-- **5.5** *(опционально)*: Замена `ffmpeg.exe` в аудио (`capture_audio.go`) на `opus.dll` через `syscall.NewLazyDLL`.
+- **5.1–5.2 (`v2.28.0`, `99f27ae`)**: Интерфейс `VideoPipeline` (`capture_pipeline.go`), обёртка `FFmpegPipeline` как fallback, общий `com_windows.go` (`[16]uintptr` `comCall`, `attachThreadToInputDesktop`), Pure-Go DXGI Desktop Duplication (`DuplicateOutput1`/`DuplicateOutput`) + Zero-Copy `BGRA → NV12` через `ID3D11VideoProcessor` (`native_dxgi_windows.go`) с 6-слотовым пулом и восстановлением при `DXGI_ERROR_ACCESS_LOST`.
+- **5.3 (`v2.29.0`, `3943a88`)**: Pure-Go Windows Media Foundation Async Hardware MFT (`native_mf_encoder_windows.go`, H.264/HEVC, `MF_SA_D3D11_AWARE` с флагом `0x44`), фикс парсинга смешанных 3/4-байтных start-кодов в `EmitHEVCNALUs` (`hevc.go`), мгновенный `CODECAPI_AVEncCommonMeanBitRate` и честный `CODECAPI_AVEncVideoForceKeyFrame`.
+- **5.4 (`v3.0.0`)**: Нативный оркестратор `NativeVideoPipeline` (`native_pipeline_windows.go`), интеграция в `ScreenBroadcaster`, `-capture-engine` (`auto`/`native`/`ffmpeg`), anti-crashloop fallback на `FFmpegPipeline`, zero-restart ABR/VFR/курсор/`<10 мс` `ForceIDR()` (`keyframe_status` → `native_idr`) и `native_pipeline_test.go`.
+- **Опциональные улучшения на `v3.1.0+`**: Прямые vendor SDK (`nvEncodeAPI64.dll` / `amfrt64.dll`) и замена аудиопроцесса `ffmpeg.exe` (`capture_audio.go`) на `opus.dll`.

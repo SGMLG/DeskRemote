@@ -16,7 +16,7 @@
 
 ## ✨ Основные возможности
 
-- ⚡ **Ультранизкая задержка WebRTC (до 60+ FPS)**: аппаратный H.264 захват экрана (NVIDIA NVENC, AMD AMF, Intel QuickSync или CPU fallback) с нулевым джиттер-буфером (0 ms) и WebCodecs декодером в браузере.
+- ⚡ **Ультранизкая задержка WebRTC (до 60+ FPS)**: нативный Pure-Go конвейер видеозахвата **DXGI Desktop Duplication + `ID3D11VideoProcessor` Zero-Copy + Windows Media Foundation Async HW MFT** (H.264/HEVC на GPU AMD/NVIDIA/Intel) с нулевым перезапуском при GCC ABR, Static VFR и мгновенным IDR (`-capture-engine auto|native|ffmpeg`, автоматический fallback на `ffmpeg`), нулевым джиттер-буфером (0 ms на LAN) и WebCodecs декодером в браузере.
 - 🔊 **Передача стереозвука**: захват системного звука Windows через DirectShow и трансляция Opus 48kHz с минимальной задержкой.
 - ⌨️ **Синхронизация клавиатуры и раскладки (RU/EN)**: автоопределение раскладки активного окна на хосте и поддержка всех комбинаций клавиш.
 - 🌐 **Работа через Cloudflare Tunnel**: автоматическое создание защищенного HTTPS/WSS туннеля. Работает через стандартный порт `443`, обходя любые строгие брандмауэры и прокси.

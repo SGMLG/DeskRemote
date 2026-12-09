@@ -172,6 +172,12 @@ type ScreenBroadcaster struct {
 	encoderQueueLagMs      float64
 	isHardwareEncoder      bool
 	lastOutputFrameAt      time.Time
+	captureEngine          string
+	activeNative           *NativeVideoPipeline
+	nativeFallbackActive   bool
+	nativePreStableFails   []time.Time
+	lastNativeBitrateAt    time.Time
+	lastNativeBitrateKbps  int
 }
 
 var (
@@ -201,6 +207,7 @@ var broadcaster = &ScreenBroadcaster{
 	videoCodec:        "h264",
 	preferredCodec:    "auto",
 	qualityPreset:     "auto",
+	captureEngine:     "auto",
 }
 
 func telemetryPercentileMs(values []float64, percentile float64) float64 {
@@ -246,7 +253,7 @@ func (b *ScreenBroadcaster) GetVideoStreamTelemetry() VideoStreamTelemetry {
 		return metrics
 	}
 	metrics := b.streamTelemetry
-	metrics.Active = b.running && b.cmd != nil
+	metrics.Active = b.running && (b.cmd != nil || b.activeNative != nil)
 	metrics.DynamicEstimateKbps = b.bandwidthEstimateKbps
 	metrics.FFmpegOutputIntervalP50Ms = telemetryPercentileMs(b.outputFrameIntervals, 0.50)
 	metrics.FFmpegOutputIntervalP95Ms = telemetryPercentileMs(b.outputFrameIntervals, 0.95)
@@ -332,7 +339,73 @@ func (b *ScreenBroadcaster) scheduleRestartLocked() {
 	})
 }
 
-// SetDrawMouse dynamically toggles server-side mouse cursor drawing in FFmpeg capture without breaking WebRTC.
+// SetCaptureEngine configures the active screen capture engine ("auto", "native", or "ffmpeg")
+// and schedules a capture restart when running if the mode changed.
+func (b *ScreenBroadcaster) SetCaptureEngine(engine string) {
+	norm := normalizeCaptureEngine(engine)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if normalizeCaptureEngine(b.captureEngine) == norm && !b.nativeFallbackActive {
+		return
+	}
+	b.captureEngine = norm
+	b.nativeFallbackActive = false
+	b.nativePreStableFails = nil
+	if b.running || b.cmd != nil || b.activeNative != nil {
+		b.scheduleRestartLocked()
+	}
+}
+
+// GetCaptureEngine returns the configured screen capture engine ("auto", "native", or "ffmpeg").
+func (b *ScreenBroadcaster) GetCaptureEngine() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return normalizeCaptureEngine(b.captureEngine)
+}
+
+// IsNativeFallbackActive reports whether "auto" mode has demoted to FFmpeg after repeated native startup failures.
+func (b *ScreenBroadcaster) IsNativeFallbackActive() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.nativeFallbackActive
+}
+
+func (b *ScreenBroadcaster) shouldUseNativeLocked() bool {
+	switch normalizeCaptureEngine(b.captureEngine) {
+	case "ffmpeg":
+		return false
+	case "native":
+		return true
+	default:
+		return !b.nativeFallbackActive && hasNativeHardwareMFT(b.videoCodec)
+	}
+}
+
+func (b *ScreenBroadcaster) recordNativePreStableFailureLocked(now time.Time, immediate bool) bool {
+	if normalizeCaptureEngine(b.captureEngine) == "native" {
+		return false
+	}
+	if immediate {
+		b.nativeFallbackActive = true
+		return true
+	}
+	cutoff := now.Add(-10 * time.Second)
+	kept := b.nativePreStableFails[:0]
+	for _, t := range b.nativePreStableFails {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	kept = append(kept, now)
+	b.nativePreStableFails = kept
+	if len(b.nativePreStableFails) >= 2 {
+		b.nativeFallbackActive = true
+		return true
+	}
+	return false
+}
+
+// SetDrawMouse dynamically toggles server-side mouse cursor drawing without breaking WebRTC.
 func (b *ScreenBroadcaster) SetDrawMouse(draw bool) {
 	b.mu.Lock()
 	if b.drawMouse == draw {
@@ -345,6 +418,13 @@ func (b *ScreenBroadcaster) SetDrawMouse(draw bool) {
 		if globalSessionMgr != nil {
 			_ = globalSessionMgr.SendCursor(draw)
 		}
+		return
+	}
+	if b.activeNative != nil {
+		pipe := b.activeNative
+		b.mu.Unlock()
+		_ = pipe.SetDrawMouse(draw)
+		logToFile(fmt.Sprintf("[Capture] Переключение режима курсора без перезапуска (Native): draw_mouse=%v", draw))
 		return
 	}
 	b.scheduleRestartLocked()
@@ -413,7 +493,7 @@ func (b *ScreenBroadcaster) IsGPUScaleDisabled() bool {
 }
 
 // SetDupFrames configures whether DXGI ddagrab duplicates static frames to maintain exact frame rate.
-// When false, FFmpeg ddagrab skips duplicate frames on static screens (-fps_mode vfr), cutting bitrate and GPU/CPU load.
+// When false, DXGI skips duplicate frames on static screens, cutting bitrate and GPU/CPU load.
 func (b *ScreenBroadcaster) SetDupFrames(dup bool) {
 	b.mu.Lock()
 	if b.dupFrames == dup && b.adaptiveFPS == !dup {
@@ -430,7 +510,15 @@ func (b *ScreenBroadcaster) SetDupFrames(dup bool) {
 		logToFile(fmt.Sprintf("[Capture] Передача режима Static VFR в Worker IPC: dup_frames=%v", dup))
 		return
 	}
-	if b.running || b.cmd != nil {
+	if b.activeNative != nil {
+		b.streamTelemetry.DupFrames = dup
+		pipe := b.activeNative
+		b.mu.Unlock()
+		_ = pipe.SetStaticVFR(!dup)
+		logToFile(fmt.Sprintf("[Capture] Переключение Static VFR без перезапуска (Native): dup_frames=%v", dup))
+		return
+	}
+	if b.running || b.cmd != nil || b.activeNative != nil {
 		b.scheduleRestartLocked()
 	}
 	logToFile(fmt.Sprintf("[Capture] Переключение режима дублирования кадров DXGI: dup_frames=%v (debounce)", dup))
@@ -516,7 +604,7 @@ func (b *ScreenBroadcaster) SetMonitorIndex(idx int) (MonitorInfo, []MonitorInfo
 		b.config.Width = 0
 		b.config.Height = 0
 	}
-	if b.running || b.cmd != nil {
+	if b.running || b.cmd != nil || b.activeNative != nil {
 		b.scheduleRestartLocked()
 	}
 	b.mu.Unlock()
@@ -732,15 +820,28 @@ func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 	severeDrop := oldTarget > 0 && kbps*100 < oldTarget*60
 	now := time.Now()
 	forwardKbps := 0
+	var nativePipe *NativeVideoPipeline
+	nativeTargetKbps := 0
 	if b.externalSource {
 		// Forward throttled raw GCC estimate so the interactive worker performs EWMA once
-		// against its actual running FFmpeg bitrate (avoiding double smoothing).
+		// against its actual running FFmpeg/Native bitrate (avoiding double smoothing).
 		if severeDrop || b.lastIPCBWEstimateKbps == 0 ||
 			now.Sub(b.lastIPCBWSentAt) >= 500*time.Millisecond ||
 			relativeBitrateDelta(kbps, b.lastIPCBWEstimateKbps) >= 0.05 {
 			b.lastIPCBWEstimateKbps = kbps
 			b.lastIPCBWSentAt = now
 			forwardKbps = kbps
+		}
+	} else if b.activeNative != nil {
+		if severeDrop || b.lastNativeBitrateKbps == 0 ||
+			(now.Sub(b.lastNativeBitrateAt) >= 250*time.Millisecond &&
+				relativeBitrateDelta(b.dynamicBitrateKbps, b.lastNativeBitrateKbps) >= 0.05) {
+			b.lastNativeBitrateAt = now
+			b.lastNativeBitrateKbps = b.dynamicBitrateKbps
+			nativePipe = b.activeNative
+			nativeTargetKbps = b.dynamicBitrateKbps
+			b.streamTelemetry.TargetBitrateKbps = nativeTargetKbps
+			b.streamTelemetry.MaxrateKbps = nativeTargetKbps * 5 / 4
 		}
 	} else {
 		b.queueBitrateReconfigureLocked(b.dynamicBitrateKbps, severeDrop)
@@ -760,6 +861,9 @@ func (b *ScreenBroadcaster) SetDynamicBitrate(kbps int) {
 	}
 	b.mu.Unlock()
 
+	if nativePipe != nil && nativeTargetKbps > 0 {
+		_ = nativePipe.SetBitrate(nativeTargetKbps)
+	}
 	if forwardKbps > 0 && globalSessionMgr != nil {
 		_ = globalSessionMgr.SendDynamicBitrate(forwardKbps)
 	}
@@ -798,17 +902,25 @@ func (b *ScreenBroadcaster) IsAdaptiveFPS() bool {
 	return b.adaptiveFPS
 }
 
-// RequestKeyframe replays cached parameter sets + IDR immediately ONLY when no P-frames have been emitted
-// since that IDR (returning true). Otherwise it marks keyframeRequested so the next GOP IDR includes fresh
-// parameter sets (returning false), because FFmpeg pipe capture cannot force an out-of-band IDR mid-GOP.
-func (b *ScreenBroadcaster) RequestKeyframe() bool {
+// RequestKeyframeWithMode triggers an instantaneous native IDR when NativeVideoPipeline is active
+// ("native_idr"), or falls back to cached IDR replay / queued GOP keyframe.
+func (b *ScreenBroadcaster) RequestKeyframeWithMode() (bool, string) {
 	b.mu.Lock()
 	if b.externalSource {
 		b.mu.Unlock()
 		if globalSessionMgr != nil {
 			_ = globalSessionMgr.RequestKeyframe()
 		}
-		return false
+		return false, "queued_worker"
+	}
+	if b.activeNative != nil {
+		pipe := b.activeNative
+		b.keyframeRequested.Store(true)
+		b.mu.Unlock()
+		if err := pipe.ForceIDR(); err == nil {
+			return true, "native_idr"
+		}
+		return false, "queued_next_gop"
 	}
 	var sample []byte
 	if b.framesSinceIDR == 0 && len(b.lastIDR) > 0 {
@@ -825,9 +937,15 @@ func (b *ScreenBroadcaster) RequestKeyframe() bool {
 
 	if len(sample) > 0 {
 		b.broadcastSample(media.Sample{Data: sample, Duration: 0})
-		return true
+		return true, "cached_idr"
 	}
-	return false
+	return false, "queued_next_gop"
+}
+
+// RequestKeyframe replays cached parameter sets + IDR immediately when valid or requests a native IDR.
+func (b *ScreenBroadcaster) RequestKeyframe() bool {
+	delivered, _ := b.RequestKeyframeWithMode()
+	return delivered
 }
 
 // ForceKeyframe delegates to RequestKeyframe without restarting the capture pipeline.
@@ -1116,6 +1234,38 @@ func (b *ScreenBroadcaster) SetQualityPreset(preset string) {
 		return
 	}
 
+	if b.activeNative != nil && b.running {
+		effPreset := preset
+		if effPreset == "auto" {
+			effPreset = b.autoPresetTier
+			if effPreset == "" {
+				effPreset = "fast"
+			}
+		}
+		w, h, fps := b.config.Width, b.config.Height, b.config.FPS
+		if w <= 0 || h <= 0 {
+			w, h = b.streamTelemetry.Width, b.streamTelemetry.Height
+		}
+		if w <= 0 || h <= 0 {
+			w, h = 1920, 1080
+		}
+		if fps <= 0 {
+			fps = 60
+		}
+		kbps, maxKbps, _, _ := computeNativeBitrates(w, h, fps, b.videoCodec, effPreset, 0)
+		b.dynamicBitrateKbps = 0
+		b.lastNativeBitrateKbps = kbps
+		b.lastNativeBitrateAt = time.Now()
+		b.streamTelemetry.Preset = effPreset
+		b.streamTelemetry.TargetBitrateKbps = kbps
+		b.streamTelemetry.MaxrateKbps = maxKbps
+		pipe := b.activeNative
+		b.mu.Unlock()
+		_ = pipe.SetBitrate(kbps)
+		_ = pipe.ForceIDR()
+		return
+	}
+
 	if b.running {
 		b.scheduleRestartLocked()
 	}
@@ -1152,9 +1302,9 @@ func (b *ScreenBroadcaster) GetEffectiveQualityPreset() string {
 // SetAutoTier updates the dynamically evaluated quality tier and optional target FPS in "auto" mode.
 func (b *ScreenBroadcaster) SetAutoTier(tier string, targetFPS int) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	if b.qualityPreset != "auto" {
+		b.mu.Unlock()
 		return
 	}
 
@@ -1169,6 +1319,7 @@ func (b *ScreenBroadcaster) SetAutoTier(tier string, targetFPS int) {
 	tierChanged := b.autoPresetTier != tier
 
 	if !fpsChanged && !tierChanged {
+		b.mu.Unlock()
 		return
 	}
 
@@ -1181,6 +1332,7 @@ func (b *ScreenBroadcaster) SetAutoTier(tier string, targetFPS int) {
 	}
 
 	if b.externalSource {
+		b.mu.Unlock()
 		if globalSessionMgr != nil {
 			_ = globalSessionMgr.SendPreset(tier)
 			if targetFPS > 0 {
@@ -1190,9 +1342,35 @@ func (b *ScreenBroadcaster) SetAutoTier(tier string, targetFPS int) {
 		return
 	}
 
+	if !fpsChanged && b.activeNative != nil && b.running {
+		w, h, fps := b.config.Width, b.config.Height, b.config.FPS
+		if w <= 0 || h <= 0 {
+			w, h = b.streamTelemetry.Width, b.streamTelemetry.Height
+		}
+		if w <= 0 || h <= 0 {
+			w, h = 1920, 1080
+		}
+		if fps <= 0 {
+			fps = 60
+		}
+		kbps, maxKbps, _, _ := computeNativeBitrates(w, h, fps, b.videoCodec, tier, 0)
+		b.dynamicBitrateKbps = 0
+		b.lastNativeBitrateKbps = kbps
+		b.lastNativeBitrateAt = time.Now()
+		b.streamTelemetry.Preset = tier
+		b.streamTelemetry.TargetBitrateKbps = kbps
+		b.streamTelemetry.MaxrateKbps = maxKbps
+		pipe := b.activeNative
+		b.mu.Unlock()
+		_ = pipe.SetBitrate(kbps)
+		_ = pipe.ForceIDR()
+		return
+	}
+
 	if b.running {
 		b.scheduleRestartLocked()
 	}
+	b.mu.Unlock()
 }
 
 // RegisterTrack adds a track to receive screen capture frames and starts FFmpeg if needed.
@@ -1216,7 +1394,8 @@ func (b *ScreenBroadcaster) RegisterTrack(track SampleWriterTrack) {
 		b.idleTimer = nil
 		// If idle timer was ticking, all previous clients had disconnected (e.g. page reload).
 		// Restart FFmpeg capture loop so the client receives a fresh SPS/PPS and IDR keyframe at frame 0.
-		if b.running {
+		// NativeVideoPipeline stays alive and emits an instant IDR via ForceIDR() in <10ms.
+		if b.running && b.activeNative == nil {
 			needRestart = true
 		}
 	}
@@ -1236,7 +1415,11 @@ func (b *ScreenBroadcaster) RegisterTrack(track SampleWriterTrack) {
 
 	var initSample []byte
 	var vpsCopy, spsCopy, ppsCopy []byte
+	var forceNative *NativeVideoPipeline
 	if b.running {
+		if b.activeNative != nil {
+			forceNative = b.activeNative
+		}
 		if b.framesSinceIDR == 0 && len(b.lastIDR) > 0 {
 			if b.videoCodec == "hevc" && len(b.vps) > 0 && len(b.sps) > 0 && len(b.pps) > 0 {
 				initSample = buildAnnexBSample(b.vps, b.sps, b.pps, b.lastIDR)
@@ -1266,6 +1449,11 @@ func (b *ScreenBroadcaster) RegisterTrack(track SampleWriterTrack) {
 	b.updateCachedTracksLocked()
 	logToFile(fmt.Sprintf("[VideoBroadcaster] Видеотрек зарегистрирован (всего активных: %d)", len(b.tracks)))
 	b.mu.Unlock()
+
+	if forceNative != nil {
+		b.keyframeRequested.Store(true)
+		_ = forceNative.ForceIDR()
+	}
 
 	// Deliver cached parameter sets (and IDR only if still at frame 0 of GOP) AFTER releasing b.mu lock,
 	// guaranteeing network I/O (track.WriteSample) does not hold the mutex.
@@ -1369,6 +1557,7 @@ func (b *ScreenBroadcaster) stopInternal() {
 	gracefulKill(b.cmd, b.stdin)
 	b.cmd = nil
 	b.stdin = nil
+	b.activeNative = nil
 	b.running = false
 	b.isGdiActive = false
 	b.tracks = make(map[SampleWriterTrack]struct{})
@@ -1502,9 +1691,15 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 		b.mu.Lock()
 		wasZeroCopyDisabled := b.zeroCopyDisabled
 		wasGPUScaleDisabled := b.gpuScaleDisabled
+		wasNativeFallback := b.nativeFallbackActive
+		useNative := b.shouldUseNativeLocked()
 		b.mu.Unlock()
 
-		b.runCaptureSession(sessCtx, gen)
+		if useNative {
+			b.runNativeCaptureSession(sessCtx, gen)
+		} else {
+			b.runCaptureSession(sessCtx, gen)
+		}
 
 		wasCancelled := sessCtx.Err() != nil
 
@@ -1512,6 +1707,7 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 		b.sessionCancel = nil
 		nowZeroCopyDisabled := b.zeroCopyDisabled
 		nowGPUScaleDisabled := b.gpuScaleDisabled
+		nowNativeFallback := b.nativeFallbackActive
 		b.mu.Unlock()
 		sessCancel()
 
@@ -1539,7 +1735,7 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
-		} else if (!wasZeroCopyDisabled && nowZeroCopyDisabled) || (!wasGPUScaleDisabled && nowGPUScaleDisabled) {
+		} else if (!wasZeroCopyDisabled && nowZeroCopyDisabled) || (!wasGPUScaleDisabled && nowGPUScaleDisabled) || (!wasNativeFallback && nowNativeFallback) {
 			logToFile("[Capture] Мгновенный перезапуск захвата экрана с fallback...")
 			select {
 			case <-ctx.Done():
@@ -1552,6 +1748,169 @@ func (b *ScreenBroadcaster) captureLoop(ctx context.Context, gen int) {
 			case <-ctx.Done():
 				return
 			case <-time.After(1 * time.Second):
+			}
+		}
+	}
+}
+
+func isNativeImmediateFallbackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "requires gdi") ||
+		strings.Contains(msg, "no hardware mft") ||
+		strings.Contains(msg, "not d3d11-aware") ||
+		strings.Contains(msg, "mfplat.dll unavailable")
+}
+
+func (b *ScreenBroadcaster) runNativeCaptureSession(ctx context.Context, gen int) {
+	activeCodec := b.GetCodec()
+
+	b.mu.Lock()
+	cfg := b.config
+	isTesting := b.isTestingConfig
+	stableCfg := b.stableConfig
+	prevCfg := b.previousConfig
+	drawMouse := b.drawMouse
+	dupFrames := b.dupFrames
+	requestedMonIdx := b.monitorIndex
+	dynKbps := b.dynamicBitrateKbps
+	preset := b.qualityPreset
+	if preset == "" || preset == "auto" {
+		preset = b.autoPresetTier
+	}
+	if preset == "" {
+		preset = "fast"
+	}
+	b.mu.Unlock()
+
+	activeMon, monList, monFellBack := ResolveActiveMonitor(requestedMonIdx, true)
+	if monFellBack {
+		logToFile(fmt.Sprintf("[Capture] Монитор #%d отключён — откат на %s", requestedMonIdx+1, activeMon.Label))
+		b.setMonitorIndexQuiet(activeMon)
+		b.notifyMonitors(monList, activeMon.Index)
+	}
+
+	fps := cfg.FPS
+	if fps <= 0 {
+		fps = 60
+	}
+
+	var firstFrameArrived atomic.Bool
+	pipe := NewNativeVideoPipeline()
+	pipe.InitialBitrateKbps = dynKbps
+	pipe.OnFirstFrame = func(w, h, outFPS int) {
+		firstFrameArrived.Store(true)
+		b.mu.Lock()
+		b.isTestingConfig = false
+		b.nativePreStableFails = nil
+		if b.config.Width == 0 && b.config.Height == 0 {
+			b.stableConfig = CaptureConfig{Width: 0, Height: 0, FPS: outFPS}
+		} else {
+			b.stableConfig = CaptureConfig{Width: w, Height: h, FPS: outFPS}
+		}
+		b.mu.Unlock()
+		b.notifyQualityApplied(fmt.Sprintf("%dx%d", w, h), outFPS)
+	}
+	pipe.OnAccessUnitMeta = func(_ bool, vps, sps, pps, lastIDR []byte, framesSinceIDR int, encodeDur time.Duration) {
+		b.mu.Lock()
+		if len(vps) > 0 {
+			b.vps = vps
+		}
+		if len(sps) > 0 {
+			b.sps = sps
+		}
+		if len(pps) > 0 {
+			b.pps = pps
+		}
+		if len(lastIDR) > 0 {
+			b.lastIDR = lastIDR
+		}
+		b.framesSinceIDR = framesSinceIDR
+		if encodeDur > 0 {
+			appendTelemetryValue(&b.captureEncodeDurations, float64(encodeDur)/float64(time.Millisecond))
+		}
+		b.mu.Unlock()
+	}
+	pipe.OnTelemetry = func(t VideoStreamTelemetry) {
+		b.mu.Lock()
+		if b.generation == gen && b.activeNative == pipe {
+			t.DynamicEstimateKbps = b.bandwidthEstimateKbps
+			b.streamTelemetry = t
+			b.isHardwareEncoder = true
+			b.encoderActualFPS = t.EncoderActualFPS
+			b.encoderSpeed = t.EncoderSpeed
+			b.encoderDropFrames = t.EncoderDropFrames
+			b.encoderDupFrames = t.EncoderDupFrames
+			b.encoderActualBitrate = t.EncoderActualBitrateKbps
+			b.encoderQueueLagMs = 0
+		}
+		b.mu.Unlock()
+	}
+
+	pcfg := PipelineConfig{
+		Width:        cfg.Width,
+		Height:       cfg.Height,
+		FPS:          fps,
+		Codec:        activeCodec,
+		Preset:       preset,
+		DrawMouse:    drawMouse,
+		StaticVFR:    !dupFrames,
+		MonitorIndex: activeMon.Index,
+	}
+
+	b.mu.Lock()
+	if b.generation != gen || !b.running {
+		b.mu.Unlock()
+		return
+	}
+	b.activeNative = pipe
+	b.isGdiActive = false
+	b.isHardwareEncoder = true
+	b.mu.Unlock()
+
+	defer func() {
+		b.mu.Lock()
+		if b.activeNative == pipe {
+			b.activeNative = nil
+		}
+		b.mu.Unlock()
+	}()
+
+	logToFile(fmt.Sprintf("[NativePipeline] Запуск Pure-Go DXGI+MFT: монитор=#%d (%s), %dx%d @ %d FPS, codec=%s, preset=%s, staticVFR=%v",
+		activeMon.Index+1, activeMon.Label, cfg.Width, cfg.Height, fps, activeCodec, preset, !dupFrames))
+
+	if err := pipe.Start(ctx, pcfg, b.broadcastSample); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		logToFile(fmt.Sprintf("[NativePipeline] Ошибка запуска: %v", err))
+		if isTesting {
+			b.handleSessionFailure(ctx, true, stableCfg, prevCfg, cfg, "Native DXGI+MFT start error: "+err.Error())
+			return
+		}
+		b.mu.Lock()
+		demoted := b.recordNativePreStableFailureLocked(time.Now(), isNativeImmediateFallbackError(err))
+		b.mu.Unlock()
+		if demoted {
+			logToFile("[NativePipeline] Автоматический откат на FFmpeg (auto fallback) после ошибки инициализации нативного конвейера")
+		}
+		return
+	}
+
+	if err := pipe.Wait(); err != nil && ctx.Err() == nil {
+		logToFile(fmt.Sprintf("[NativePipeline] Завершение конвейера с ошибкой: %v", err))
+		if !firstFrameArrived.Load() {
+			if isTesting {
+				b.handleSessionFailure(ctx, true, stableCfg, prevCfg, cfg, "Native DXGI+MFT error: "+err.Error())
+				return
+			}
+			b.mu.Lock()
+			demoted := b.recordNativePreStableFailureLocked(time.Now(), isNativeImmediateFallbackError(err))
+			b.mu.Unlock()
+			if demoted {
+				logToFile("[NativePipeline] Автоматический откат на FFmpeg (auto fallback) из-за повторяющихся сбоев до первого кадра")
 			}
 		}
 	}
