@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.24.2] - 2026-12-09
+
+### Refactored (Phase 2b — Компактный UI smoke-тест и разбиение `backend_test.go`, TASK-136)
+- **Компактный UI smoke-тест ([ui_smoke_test.go](file:///c:/DeskRemote/ui_smoke_test.go))**:
+  - 20 хрупких строковых UI-тестов (плюс `TestIndexHTMLGzip` и `TestLiquidGlassComparisonRouteDecommissioned`) свёрнуты в поддерживаемые `TestUICriticalDOMAndVersionSync` и `TestUIAssetRoutesCachingAndGzip` (критичные DOM ID, синхронность `VERSION` / `AppVersion` / `index.html`, gzip, `ETag` / `304`, заголовки безопасности и HTTP `404` на удалённых маршрутах).
+  - Поведенческие Go-проверки из смешанных тестов сохранены полностью (в том числе выделены `TestForceKeyframeAtomicReset` и `TestSignalMessageQoSField`).
+  - Хелпер `readUIBundle` заранее поддерживает опциональные `render-worker.js` и `web/*.js`.
+- **Декомпозиция монолитного `backend_test.go` (5 393 строки удалено)**:
+  - [capture_test.go](file:///c:/DeskRemote/capture_test.go) — энкодеры, пресеты, битрейт-матрица, VBV, AMF CBR, Zero-Copy фильтры, SPS/PPS, `ScreenBroadcaster`, auto-rollback, `dup_frames`.
+  - [hevc_test.go](file:///c:/DeskRemote/hevc_test.go) — HEVC start-code equivalence, NALU-парсер, RFC 7798 payloader, `H265TrackWriter`.
+  - [webrtc_test.go](file:///c:/DeskRemote/webrtc_test.go) — SDP, RTP cadence, playout-delay, MTU/SettingEngine, GCC/BWE, Direct LAN P2P, QoS/DSCP AF41, `peerSession`, WebSocket ping/pong, TURN.
+  - [input_test.go](file:///c:/DeskRemote/input_test.go) — `InputMessage`, раскладки, extended keys, координаты виртуального стола, бинарный парсер, multi-touch.
+  - [system_test.go](file:///c:/DeskRemote/system_test.go) — Win32-структуры, async logger, Job Object, таймер/приоритет, служба, UIAccess manifest, WoL, Telegram, `cloudflared`, `PinRateLimiter`.
+  - [bench_test.go](file:///c:/DeskRemote/bench_test.go) — все 8 бенчмарков `Benchmark*`.
+
 ## [2.24.1] - 2026-12-09
 
 ### Changed (Phase 2a — Отключение UPX по умолчанию)
