@@ -90,14 +90,14 @@ func TestFrontendCurtainModeAndUI(t *testing.T) {
 
 	// 3. Requirement R2: Check Curtain subpage and main menu navigation
 	expectedSubpageElements := []string{
-		`openSettingsSubpage('curtain')`,
+		`data-action="openSettingsSubpage" data-arg="curtain"`,
 		`id="settingsCurtainVal"`,
 		`id="settingsCurtainView"`,
 		`Режим скрытности (Curtain)`,
 		`id="toggleCurtainScreen"`,
 		`id="toggleCurtainInput"`,
-		`toggleCurtainComponent('screen'`,
-		`toggleCurtainComponent('input'`,
+		`data-change-action="toggleCurtainComponent" data-arg="screen"`,
+		`data-change-action="toggleCurtainComponent" data-arg="input"`,
 		`Шторка физического экрана`,
 		`Блокировка клавиатуры и мыши`,
 		`showSettingsMainMenu()`,
@@ -636,8 +636,8 @@ func TestCurtainMobileResponsivenessAndTouch(t *testing.T) {
 	}
 
 	// 4. Check row click toggle with closest('.curtain-switch') guard preventing double-toggling
-	if !strings.Contains(html, "!event.target.closest('.curtain-switch')") {
-		t.Fatal("Expected !event.target.closest('.curtain-switch') guard on settings-curtain-item row click")
+	if !strings.Contains(html, "event.target.closest('.curtain-switch')") {
+		t.Fatal("Expected event.target.closest('.curtain-switch') guard on settings-curtain-item row click")
 	}
 
 	// 5. Check tactile switch feedback

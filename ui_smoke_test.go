@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -107,6 +108,7 @@ func TestUIAssetRoutesCachingAndGzip(t *testing.T) {
 		{"/", "text/html"},
 		{"/webapp.css", "text/css"},
 		{"/webapp.js", "application/javascript"},
+		{"/render-worker.js", "application/javascript"},
 		{"/manifest.json", "application/manifest+json"},
 		{"/icon.svg", "image/svg+xml"},
 	}
@@ -169,6 +171,103 @@ func TestUIAssetRoutesCachingAndGzip(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, gone, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("[%s] expected HTTP 404, got %d", gone, rec.Code)
+		}
+	}
+}
+
+func TestStrictCSPAndNoInlineHandlers(t *testing.T) {
+	handler := setupHTTPRoutes(Config{PIN: "123456"})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	for _, required := range []string{
+		"default-src 'self'",
+		"script-src 'self' 'sha256-",
+		"worker-src 'self'",
+		"object-src 'none'",
+		"base-uri 'none'",
+		"form-action 'self'",
+		"frame-ancestors 'none'",
+	} {
+		if !strings.Contains(csp, required) {
+			t.Errorf("CSP missing required directive %q; got: %s", required, csp)
+		}
+	}
+
+	// Ensure script-src specifically forbids 'unsafe-inline' and 'unsafe-eval'
+	for _, part := range strings.Split(csp, ";") {
+		trimmed := strings.TrimSpace(part)
+		if strings.HasPrefix(trimmed, "script-src ") {
+			if strings.Contains(trimmed, "unsafe-inline") || strings.Contains(trimmed, "unsafe-eval") {
+				t.Errorf("script-src must not allow unsafe-inline or unsafe-eval: %s", trimmed)
+			}
+		}
+	}
+
+	if got := rec.Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin-allow-popups" {
+		t.Errorf("unexpected Cross-Origin-Opener-Policy: %q", got)
+	}
+	if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Errorf("unexpected Cross-Origin-Resource-Policy: %q", got)
+	}
+	if got := rec.Header().Get("Permissions-Policy"); got == "" {
+		t.Error("expected non-empty Permissions-Policy header")
+	}
+
+	// Verify CRLF vs LF normalization invariance for CSP3 script hashes
+	hLF := computeInlineHeadScriptHash([]byte("<head><script>\nvar x = 1;\n</script></head>"))
+	hCRLF := computeInlineHeadScriptHash([]byte("<head><script>\r\nvar x = 1;\r\n</script></head>"))
+	if hLF == "" || hLF != hCRLF {
+		t.Fatalf("computeInlineHeadScriptHash mismatch across line endings: LF=%q CRLF=%q", hLF, hCRLF)
+	}
+
+	// Verify index.html has zero inline event handlers and exactly one inline <script>
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html failed: %v", err)
+	}
+	html := string(htmlBytes)
+	inlineAttrHTML := regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
+	if matches := inlineAttrHTML.FindAllString(html, 5); len(matches) > 0 {
+		t.Errorf("index.html still contains inline event handler(s): %v", matches)
+	}
+	scriptTagRe := regexp.MustCompile(`(?i)<script\b[^>]*>`)
+	inlineScriptCount := 0
+	for _, tag := range scriptTagRe.FindAllString(html, -1) {
+		if !strings.Contains(strings.ToLower(tag), "src=") {
+			inlineScriptCount++
+		}
+	}
+	if inlineScriptCount != 1 {
+		t.Errorf("expected exactly 1 inline <script> (anti-FOUC theme bootstrap) in index.html, found %d", inlineScriptCount)
+	}
+	if strings.Contains(html, "</script></script>") {
+		t.Error("index.html contains duplicated closing </script> tags")
+	}
+
+	// Verify embedded JS files have zero inline HTML on*="..." templates and no Blob render worker
+	inlineAttrJS := regexp.MustCompile(`(?i)\bon(?:click|change|input|submit|focus|blur|keydown|keyup|mousedown|mouseup|touchstart|touchend|error|load)\s*=\s*["']`)
+	jsFiles := []string{"webapp.js", "render-worker.js"}
+	if entries, err := webAssets.ReadDir("web"); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".js") {
+				jsFiles = append(jsFiles, "web/"+e.Name())
+			}
+		}
+	}
+	for _, name := range jsFiles {
+		raw, err := webAssets.ReadFile(name)
+		if err != nil {
+			t.Errorf("failed to read embedded %s: %v", name, err)
+			continue
+		}
+		text := string(raw)
+		if m := inlineAttrJS.FindAllString(text, 5); len(m) > 0 {
+			t.Errorf("%s contains inline HTML event handler template(s): %v", name, m)
+		}
+		if strings.Contains(text, "new Worker(URL.createObjectURL(") {
+			t.Errorf("%s must not construct a Worker from a Blob URL (violates worker-src 'self')", name)
 		}
 	}
 }

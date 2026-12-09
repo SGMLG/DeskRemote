@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -14,8 +15,70 @@ import (
 	"sync"
 )
 
-//go:embed webapp.css webapp.js
+//go:embed webapp.css webapp.js render-worker.js
 var webAssets embed.FS
+
+var (
+	cspHeaderValue string
+	cspHeaderOnce  sync.Once
+)
+
+// computeInlineHeadScriptHash returns the CSP3 SHA-256 source expression ('sha256-...')
+// for the first inline <script> tag without a src attribute, applying HTML parser CRLF/CR -> LF normalization.
+func computeInlineHeadScriptHash(doc []byte) string {
+	lower := strings.ToLower(string(doc))
+	searchFrom := 0
+	for {
+		openIdx := strings.Index(lower[searchFrom:], "<script")
+		if openIdx < 0 {
+			return ""
+		}
+		openIdx += searchFrom
+		tagEndRel := strings.IndexByte(lower[openIdx:], '>')
+		if tagEndRel < 0 {
+			return ""
+		}
+		openTag := lower[openIdx : openIdx+tagEndRel+1]
+		contentStart := openIdx + tagEndRel + 1
+		closeRel := strings.Index(lower[contentStart:], "</script>")
+		if closeRel < 0 {
+			return ""
+		}
+		if !strings.Contains(openTag, "src=") {
+			inner := doc[contentStart : contentStart+closeRel]
+			normalized := bytes.ReplaceAll(inner, []byte("\r\n"), []byte("\n"))
+			normalized = bytes.ReplaceAll(normalized, []byte("\r"), []byte("\n"))
+			sum := sha256.Sum256(normalized)
+			return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		}
+		searchFrom = contentStart + closeRel + len("</script>")
+	}
+}
+
+func getContentSecurityPolicy() string {
+	cspHeaderOnce.Do(func() {
+		scriptSrc := "script-src 'self' 'report-sample'"
+		if hashExpr := computeInlineHeadScriptHash(indexHTML); hashExpr != "" {
+			scriptSrc = "script-src 'self' " + hashExpr + " 'report-sample'"
+		}
+		cspHeaderValue = strings.Join([]string{
+			"default-src 'self'",
+			scriptSrc,
+			"style-src 'self' 'unsafe-inline'",
+			"worker-src 'self'",
+			"img-src 'self' blob: data:",
+			"media-src 'self' blob:",
+			"font-src 'self' data:",
+			"connect-src 'self' ws: wss: blob: https://*.trycloudflare.com",
+			"manifest-src 'self'",
+			"object-src 'none'",
+			"base-uri 'none'",
+			"form-action 'self'",
+			"frame-ancestors 'none'",
+		}, "; ")
+	})
+	return cspHeaderValue
+}
 
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +103,10 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' ws: wss: blob: data: https://*.trycloudflare.com")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+		w.Header().Set("Content-Security-Policy", getContentSecurityPolicy())
 		next.ServeHTTP(w, r)
 	})
 }
@@ -239,8 +305,10 @@ func setupHTTPRoutes(cfg Config) http.Handler {
 	mux.HandleFunc("/icon.svg", handleIconSVG)
 	cssAsset := &cachedStaticAsset{name: "webapp.css", contentType: "text/css; charset=utf-8"}
 	jsAsset := &cachedStaticAsset{name: "webapp.js", contentType: "application/javascript; charset=utf-8"}
+	workerAsset := &cachedStaticAsset{name: "render-worker.js", contentType: "application/javascript; charset=utf-8"}
 	mux.Handle("/webapp.css", cssAsset)
 	mux.Handle("/webapp.js", jsAsset)
+	mux.Handle("/render-worker.js", workerAsset)
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		handleSignaling(w, r, routeConfig(cfg))
 	})

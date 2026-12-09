@@ -2010,9 +2010,9 @@ func TestArtifactPreventionKeyframeAndDecoderSafety(t *testing.T) {
 	}
 
 	// 4. Verify WebCodecs worker resets workerHasKeyFrame when dropping a delta frame and reconfigures on reset
-	jsBytes, err := webAssets.ReadFile("webapp.js")
+	jsBytes, err := readUIBundle(t)
 	if err != nil {
-		t.Fatalf("Failed to read webapp.js: %v", err)
+		t.Fatalf("Failed to read UI bundle: %v", err)
 	}
 	js := string(jsBytes)
 	compactJS := strings.Join(strings.Fields(js), " ")
@@ -2061,9 +2061,9 @@ func TestOptimizationStagesOneToThree(t *testing.T) {
 	if strings.Contains(css, "backdrop-filter: blur(12px)") {
 		t.Fatal("Expected streaming HUD overlay controls in webapp.css to use var(--surface-blur) instead of hardcoded blur(12px)")
 	}
-	jsBytes, err := webAssets.ReadFile("webapp.js")
+	jsBytes, err := readUIBundle(t)
 	if err != nil {
-		t.Fatalf("Failed to read webapp.js: %v", err)
+		t.Fatalf("Failed to read UI bundle: %v", err)
 	}
 	js := string(jsBytes)
 	for _, needle := range []string{"pointerrawupdate", "invalidateSurfaceRectCache", "msg.type === 'streams'", "if (activeCardId === 'statsCard')"} {

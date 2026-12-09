@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="DeskRemote">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     <link rel="apple-touch-icon" href="/icon.svg">
-    <link rel="stylesheet" href="./webapp.css?v=2.24.2">
+    <link rel="stylesheet" href="./webapp.css?v=2.25.0">
     <script>
         (function() {
             var t = 'classic';
@@ -126,8 +126,8 @@
                 <div class="connecting-error-title">⚠️ Не удалось подключиться к видеопотоку</div>
                 <p id="connectingErrorMsg">Прямое P2P-соединение заблокировано сетью или NAT.</p>
                 <div class="connecting-actions">
-                    <button type="button" class="connecting-btn primary" onclick="retryConnection()">Повторить попытку</button>
-                    <button type="button" class="connecting-btn secondary" onclick="returnToPinAuth()">Ввести PIN заново</button>
+                    <button type="button" class="connecting-btn primary" data-action="retryConnection">Повторить попытку</button>
+                    <button type="button" class="connecting-btn secondary" data-action="returnToPinAuth">Ввести PIN заново</button>
                 </div>
             </div>
         </div>
@@ -137,7 +137,7 @@
     <div id="container">
 
         <!-- Верхний бейдж телеметрии (HUD Badge) -->
-        <div id="topTelemetry" onclick="toggleGenieCard('statsCard', this)" title="Статистика стрима">
+        <div id="topTelemetry" data-action="toggleGenieCard" data-arg="statsCard" title="Статистика стрима">
             <div class="status-dot" id="statusDot"></div>
             <span id="statusText">Ожидание PIN...</span>
             <span class="telemetry-tag" id="latencyBadge" style="display:none;">-- ms</span>
@@ -155,7 +155,7 @@
         </div>
 
         <!-- Плавающий бейдж активного зума (Pinch-to-Zoom) -->
-        <div id="zoomBadge" class="zoom-badge" style="display: none;" onclick="resetZoom()" title="Сбросить масштаб (1.0x)">
+        <div id="zoomBadge" class="zoom-badge" style="display: none;" data-action="resetZoom" title="Сбросить масштаб (1.0x)">
             <span id="zoomBadgeText">🔍 1.0x</span>
             <span class="zoom-reset-icon">✕</span>
         </div>
@@ -178,47 +178,47 @@
                 <span class="macros-section-title">СТАНДАРТНЫЕ ШОРТКАТЫ</span>
             </div>
             <div class="macros-grid">
-                <button type="button" class="macro-btn" onclick="triggerMacro('desktop')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="desktop">
                     <div class="macro-label">Свернуть всё</div>
                     <div class="macro-key">Win + D</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('alttab')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="alttab">
                     <div class="macro-label">Сменить окно</div>
                     <div class="macro-key">Alt + Tab</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('taskmgr')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="taskmgr">
                     <div class="macro-label">Диспетчер задач</div>
                     <div class="macro-key">Ctrl+Shift+Esc</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('explorer')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="explorer">
                     <div class="macro-label">Проводник</div>
                     <div class="macro-key">Win + E</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('copy')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="copy">
                     <div class="macro-label">Копировать</div>
                     <div class="macro-key">Ctrl + C</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('paste')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="paste">
                     <div class="macro-label">Вставить</div>
                     <div class="macro-key">Ctrl + V</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('layout')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="layout">
                     <div class="macro-label">Сменить язык</div>
                     <div class="macro-key">Win + Пробел</div>
                 </button>
-                <button type="button" class="macro-btn macro-danger" onclick="triggerMacro('lock')">
+                <button type="button" class="macro-btn macro-danger" data-action="triggerMacro" data-arg="lock">
                     <div class="macro-label">Блокировка ПК</div>
                     <div class="macro-key">Win + L</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerMacro('esc')">
+                <button type="button" class="macro-btn" data-action="triggerMacro" data-arg="esc">
                     <div class="macro-label">Escape</div>
                     <div class="macro-key">Esc</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="downloadClipboardScreenshot()">
+                <button type="button" class="macro-btn" data-action="downloadClipboardScreenshot">
                     <div class="macro-label">Скриншот с ПК</div>
                     <div class="macro-key">Буфер (PNG)</div>
                 </button>
-                <button type="button" class="macro-btn" onclick="triggerUploadClipboardImage()">
+                <button type="button" class="macro-btn" data-action="triggerUploadClipboardImage">
                     <div class="macro-label">Вставить фото</div>
                     <div class="macro-key">В буфер ПК</div>
                 </button>
@@ -227,14 +227,14 @@
             <!-- Раздел: Пользовательские макросы (localStorage) -->
             <div class="macros-section-header custom-macros-header">
                 <span class="macros-section-title">ПОЛЬЗОВАТЕЛЬСКИЕ МАКРОСЫ</span>
-                <button type="button" id="btnAddMacro" class="btn-add-macro" onclick="toggleAddMacroForm(true)" title="Добавить свой макрос">+ Добавить</button>
+                <button type="button" id="btnAddMacro" class="btn-add-macro" data-action="toggleAddMacroForm" data-arg="true" title="Добавить свой макрос">+ Добавить</button>
             </div>
 
             <!-- Форма добавления макроса -->
             <div id="addMacroForm" class="add-macro-form" style="display: none;">
                 <div class="macro-form-fields">
                     <input type="text" id="newMacroName" class="macro-form-input" placeholder="Название (напр. Сохранить)" maxlength="24">
-                    <select id="newMacroPreset" class="macro-form-select" onchange="handleMacroPresetChange(this.value)">
+                    <select id="newMacroPreset" class="macro-form-select" data-change-action="handleMacroPresetChange">
                         <option value="">-- Выберите комбинацию --</option>
                         <option value="Ctrl+S">Ctrl + S (Сохранить)</option>
                         <option value="Ctrl+Z">Ctrl + Z (Отменить)</option>
@@ -256,8 +256,8 @@
                     <input type="text" id="newMacroCustomCodes" class="macro-form-input" placeholder="Коды через запятую, напр: ControlLeft,KeyS">
                 </div>
                 <div class="macro-form-btns">
-                    <button type="button" class="macro-btn-secondary" onclick="toggleAddMacroForm(false)">Отмена</button>
-                    <button type="button" class="macro-btn-primary" onclick="saveCustomMacro()">Сохранить макрос</button>
+                    <button type="button" class="macro-btn-secondary" data-action="toggleAddMacroForm" data-arg="false">Отмена</button>
+                    <button type="button" class="macro-btn-primary" data-action="saveCustomMacro">Сохранить макрос</button>
                 </div>
             </div>
 
@@ -273,7 +273,7 @@
                 <div class="files-header-title">
                     <span>📁</span> <span>Файлы и Проводник</span>
                 </div>
-                <button type="button" class="card-close-btn" onclick="closeActiveCard()">✕</button>
+                <button type="button" class="card-close-btn" data-action="closeActiveCard">✕</button>
             </div>
 
             <!-- Быстрый доступ и диски -->
@@ -283,16 +283,16 @@
 
             <!-- Строка навигации / хлебные крошки -->
             <div class="files-breadcrumb-bar">
-                <button type="button" class="breadcrumb-up-btn" id="btnDirUp" title="Вверх" onclick="navigateDirectoryUp()">▲</button>
+                <button type="button" class="breadcrumb-up-btn" id="btnDirUp" title="Вверх" data-action="navigateDirectoryUp">▲</button>
                 <span class="breadcrumb-path" id="currentDirPath">Загрузка...</span>
-                <button type="button" class="breadcrumb-up-btn" title="Обновить" onclick="refreshCurrentDirectory()">🔄</button>
+                <button type="button" class="breadcrumb-up-btn" title="Обновить" data-action="refreshCurrentDirectory">🔄</button>
             </div>
 
             <!-- Строка живого поиска файлов -->
             <div class="files-search-wrap">
                 <span class="files-search-icon">🔍</span>
-                <input type="text" id="filesSearchInput" class="files-search-input" placeholder="Поиск файлов по имени..." oninput="handleFilesSearch(this.value)">
-                <button type="button" id="filesSearchClearBtn" class="files-search-clear" onclick="clearFilesSearch()" title="Очистить поиск" style="display:none;">✕</button>
+                <input type="text" id="filesSearchInput" class="files-search-input" placeholder="Поиск файлов по имени..." data-input-action="handleFilesSearch">
+                <button type="button" id="filesSearchClearBtn" class="files-search-clear" data-action="clearFilesSearch" title="Очистить поиск" style="display:none;">✕</button>
             </div>
 
             <!-- Список файлов -->
@@ -302,11 +302,11 @@
 
             <!-- Нижняя панель действий (Загрузить на ПК) -->
             <div class="files-footer-bar">
-                <button type="button" class="btn-upload-trigger" onclick="document.getElementById('fileUploadInput').click()">
+                <button type="button" class="btn-upload-trigger" data-action="clickElement" data-arg="fileUploadInput">
                     <span>📤</span> <span>Загрузить файлы на ПК</span>
                 </button>
-                <input type="file" id="fileUploadInput" multiple style="display:none;" onchange="handleFileInputChange(event)">
-                <input type="file" id="clipboardImageInput" accept="image/*" style="display:none;" onchange="handleClipboardImageFileSelect(event)">
+                <input type="file" id="fileUploadInput" multiple style="display:none;" data-change-action="handleFileInputChange">
+                <input type="file" id="clipboardImageInput" accept="image/*" style="display:none;" data-change-action="handleClipboardImageFileSelect">
                 <!-- Upload Progress Bar -->
                 <div id="uploadProgressWrap" style="display:none; margin-top:8px; padding: 0 2px;">
                     <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
@@ -329,13 +329,13 @@
                     <span id="windowsCountBadge" class="windows-count-badge">0</span>
                 </div>
                 <div class="windows-header-actions">
-                    <button type="button" class="windows-action-btn" title="Свернуть все окна (Win+D)" onclick="minimizeAllWindows()">
+                    <button type="button" class="windows-action-btn" title="Свернуть все окна (Win+D)" data-action="minimizeAllWindows">
                         <span>🗕 Свернуть все</span>
                     </button>
-                    <button type="button" class="windows-action-btn" id="btnRefreshWindows" title="Обновить список окон" onclick="refreshWindowsList(true)">
+                    <button type="button" class="windows-action-btn" id="btnRefreshWindows" title="Обновить список окон" data-action="refreshWindowsList" data-arg="true">
                         <span>🔄</span>
                     </button>
-                    <button type="button" class="card-close-btn" onclick="closeActiveCard()" title="Закрыть">✕</button>
+                    <button type="button" class="card-close-btn" data-action="closeActiveCard" title="Закрыть">✕</button>
                 </div>
             </div>
 
@@ -363,12 +363,12 @@
                             <span>DeskRemote</span>
                         </div>
                         <div class="settings-row-right">
-                            <span class="version-badge">v2.24.2</span>
+                            <span class="version-badge">v2.25.0</span>
                         </div>
                     </div>
 
                     <!-- Раздел: Качество / FPS (открывает Фото 2) -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('quality')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="quality">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-teal">📊</span>
                             <span>Качество / FPS</span>
@@ -380,7 +380,7 @@
                     </div>
 
                     <!-- Раздел: Курсор мыши -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('cursor')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="cursor">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-gray">🖱️</span>
                             <span>Курсор мыши</span>
@@ -391,7 +391,7 @@
                         </div>
                     </div>
                     <!-- Раздел: Видеодекодер -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('decoder')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="decoder">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-green">⚡</span>
                             <span>Видеодекодер</span>
@@ -402,7 +402,7 @@
                         </div>
                     </div>
                     <!-- Раздел: Кодек видео (H.265 / H.264) -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('codec')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="codec">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-purple">🎬</span>
                             <span>Кодек видео</span>
@@ -413,7 +413,7 @@
                         </div>
                     </div>
                     <!-- Раздел: Режим скрытности (Curtain Mode) -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('curtain')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="curtain">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-indigo">🕶️</span>
                             <span>Режим скрытности (Curtain)</span>
@@ -424,7 +424,7 @@
                         </div>
                     </div>
                     <!-- Раздел: Туннель и TURN -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('tunnel')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="tunnel">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-orange">☁️</span>
                             <span>Туннель и TURN-сервер</span>
@@ -435,7 +435,7 @@
                         </div>
                     </div>
                     <!-- Раздел: Тема оформления -->
-                    <div class="settings-menu-row" onclick="openSettingsSubpage('theme')">
+                    <div class="settings-menu-row" data-action="openSettingsSubpage" data-arg="theme">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-pink">🎨</span>
                             <span>Тема оформления</span>
@@ -447,7 +447,7 @@
                     </div>
 
                     <!-- Раздел: Завершить сеанс (Отключение) -->
-                    <div class="settings-menu-row settings-logout-row" id="settingsLogoutBtn" onclick="handleLogout()" style="cursor: pointer; margin-top: 8px; border-top: 1px solid var(--surface-glass-border); padding-top: 12px;">
+                    <div class="settings-menu-row settings-logout-row" id="settingsLogoutBtn" data-action="handleLogout" style="cursor: pointer; margin-top: 8px; border-top: 1px solid var(--surface-glass-border); padding-top: 12px;">
                         <div class="settings-row-left">
                             <span class="settings-row-icon icon-red" style="color: var(--accent-red);">⎋</span>
                             <span style="color: var(--accent-red); font-weight: 600;">Завершить сеанс</span>
@@ -462,7 +462,7 @@
             <!-- Вид 2: Подраздел Качество / FPS (Фото 2) -->
             <div id="settingsQualityView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Качество / FPS</span>
@@ -470,7 +470,7 @@
 
                 <div class="settings-section">
                     <div class="settings-section-title">БЫСТРЫЙ ПРЕСЕТ СЕТИ</div>
-                    <button type="button" id="btnEcoPreset" class="settings-opt-btn" onclick="applyEcoPreset(this)" style="width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; text-align: left; border-radius: 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35);">
+                    <button type="button" id="btnEcoPreset" class="settings-opt-btn" data-action="applyEcoPreset" style="width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; text-align: left; border-radius: 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35);">
                         <div>
                             <div style="font-weight: 600; color: #fff; font-size: 13px; display: flex; align-items: center; gap: 6px;">
                                 <span style="font-size: 15px;">⚡</span> <span>Эко / Wi-Fi (720p, 30 FPS)</span>
@@ -484,28 +484,28 @@
                 <div class="settings-section">
                     <div class="settings-section-title">РАЗРЕШЕНИЕ ЭКРАНА</div>
                     <div class="settings-grid-res">
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('1280×720', this)">1280×720</button>
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('1600×900', this)">1600×900</button>
-                        <button type="button" class="settings-opt-btn active" onclick="selectSettingResolution('1920×1080', this)">1920×1080</button>
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('2560×1440', this)">2560×1440</button>
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingResolution('3840×2160', this)">3840×2160</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingResolution" data-arg="1280×720">1280×720</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingResolution" data-arg="1600×900">1600×900</button>
+                        <button type="button" class="settings-opt-btn active" data-action="selectSettingResolution" data-arg="1920×1080">1920×1080</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingResolution" data-arg="2560×1440">2560×1440</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingResolution" data-arg="3840×2160">3840×2160</button>
                     </div>
                 </div>
 
                 <div class="settings-section">
                     <div class="settings-section-title">ЧАСТОТА КАДРОВ (FPS)</div>
                     <div class="settings-grid-fps">
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(30, this)">30</button>
-                        <button type="button" class="settings-opt-btn active" onclick="selectSettingFPS(60, this)">60</button>
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(90, this)">90</button>
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(120, this)">120</button>
-                        <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(144, this)">144</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingFPS" data-arg="30">30</button>
+                        <button type="button" class="settings-opt-btn active" data-action="selectSettingFPS" data-arg="60">60</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingFPS" data-arg="90">90</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingFPS" data-arg="120">120</button>
+                        <button type="button" class="settings-opt-btn" data-action="selectSettingFPS" data-arg="144">144</button>
                         <div class="settings-custom-fps-wrap" style="position:relative; display:flex;">
                             <input type="number" id="customFpsInput" min="15" max="240" placeholder="FPS" 
                                    style="width:100%; background:rgba(30,41,59,0.7); border:1px solid rgba(255,255,255,0.1); border-radius:12px; color:#fff; font-size:13px; font-weight:600; text-align:center; padding:12px 2px; outline:none; transition:all 0.15s cubic-bezier(0.16,1,0.3,1);"
-                                   onfocus="this.style.borderColor='var(--primary-glow)'" 
-                                   onblur="this.style.borderColor='rgba(255,255,255,0.1)'"
-                                   onkeydown="if(event.key==='Enter'){applyCustomFPS(this);}">
+                                    
+                                   
+                                   data-enter-action="applyCustomFPS">
                         </div>
                     </div>
                 </div>
@@ -530,7 +530,7 @@
             <!-- Вид 3: Подраздел Курсор мыши -->
             <div id="settingsCursorView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Курсор мыши</span>
@@ -539,14 +539,14 @@
                 <div class="settings-section" style="margin-bottom: 0;">
                     <div class="settings-section-title">РЕЖИМ ОТОБРАЖЕНИЯ</div>
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        <button type="button" id="btnCursorLocal" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCursorMode(false)">
+                        <button type="button" id="btnCursorLocal" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectCursorMode" data-arg="false">
                             <div>
                                 <div style="font-weight: 600; color: #fff; font-size: 13px;">Локальный курсор (0 ms)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Мгновенный отклик стрелки браузера, без лага видео</div>
                             </div>
                             <span class="cursor-check" id="checkCursorLocal" style="color: var(--primary-glow); font-size: 16px; font-weight: bold;">✓</span>
                         </button>
-                        <button type="button" id="btnCursorServer" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCursorMode(true)">
+                        <button type="button" id="btnCursorServer" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectCursorMode" data-arg="true">
                             <div>
                                 <div style="font-weight: 600; color: #fff; font-size: 13px;">Серверный курсор (DXGI)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Отрисовка сервером в видеопотоке Windows</div>
@@ -560,7 +560,7 @@
             <!-- Вид 4: Подраздел Видеодекодер (WebGPU vs WebGL 2.0) -->
             <div id="settingsDecoderView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Видеодекодер</span>
@@ -569,21 +569,21 @@
                 <div class="settings-section" style="margin-bottom: 0;">
                     <div class="settings-section-title">ГРАФИЧЕСКОЕ ЯДРО (WEB WORKER)</div>
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        <button type="button" id="btnDecoderWebGPU" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('webgpu')">
+                        <button type="button" id="btnDecoderWebGPU" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectDecoderBackend" data-arg="webgpu">
                             <div>
                                 <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[WC-GPU] WebGPU (Zero-Copy)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Прямой импорт текстуры из видеочипа, задержка &lt;1-2 ms</div>
                             </div>
                             <span class="settings-check" id="checkDecoderWebGPU">✓</span>
                         </button>
-                        <button type="button" id="btnDecoderWebGL2" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('webgl2')">
+                        <button type="button" id="btnDecoderWebGL2" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectDecoderBackend" data-arg="webgl2">
                             <div>
                                 <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[WC-GL2] WebGL 2.0 (Low-Latency)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Аппаратные шейдеры GLSL ES 3.00, универсальная совместимость</div>
                             </div>
                             <span class="settings-check" id="checkDecoderWebGL2" style="display: none;">✓</span>
                         </button>
-                        <button type="button" id="btnDecoderVideo" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectDecoderBackend('video')">
+                        <button type="button" id="btnDecoderVideo" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectDecoderBackend" data-arg="video">
                             <div>
                                 <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[V] HTML5 Video (Fallback / iOS)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Стандартный нативный плеер, аппаратное ускорение Safari и iOS</div>
@@ -597,7 +597,7 @@
             <!-- Вид 5: Подраздел Режим скрытности (Curtain Mode Subpage) -->
             <div id="settingsCurtainView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Режим скрытности (Curtain)</span>
@@ -611,24 +611,24 @@
                 <div class="settings-section" style="margin-bottom: 0;">
                     <div class="settings-section-title">КОМПОНЕНТЫ ПРИВАТНОСТИ</div>
                     <div class="settings-curtain-toggles">
-                        <div class="settings-curtain-item" onclick="if (!event.target.closest('.curtain-switch')) { const cb = document.getElementById('toggleCurtainScreen'); if (cb) { cb.checked = !cb.checked; toggleCurtainComponent('screen', cb.checked); } }">
+                        <div class="settings-curtain-item" data-action="toggleCurtainRow" data-arg="screen">
                             <div class="settings-curtain-info">
                                 <div class="settings-curtain-name">Шторка физического экрана</div>
                                 <div class="settings-curtain-subtext">Скрывает рабочий стол на физическом мониторе ПК оверлеем с <code>WDA_EXCLUDEFROMCAPTURE</code> и гасит подсветку, при этом удаленный видеопоток 60 FPS продолжается.</div>
                             </div>
                             <label class="curtain-switch" title="Переключить шторку экрана">
-                                <input type="checkbox" id="toggleCurtainScreen" onchange="toggleCurtainComponent('screen', this.checked)">
+                                <input type="checkbox" id="toggleCurtainScreen" data-change-action="toggleCurtainComponent" data-arg="screen">
                                 <span class="curtain-slider"></span>
                             </label>
                         </div>
 
-                        <div class="settings-curtain-item" onclick="if (!event.target.closest('.curtain-switch')) { const cb = document.getElementById('toggleCurtainInput'); if (cb) { cb.checked = !cb.checked; toggleCurtainComponent('input', cb.checked); } }">
+                        <div class="settings-curtain-item" data-action="toggleCurtainRow" data-arg="input">
                             <div class="settings-curtain-info">
                                 <div class="settings-curtain-name">Блокировка клавиатуры и мыши за столом</div>
                                 <div class="settings-curtain-subtext">Блокирует локальный физический ввод за ПК через <code>BlockInput(1)</code>, предотвращая вмешательство посторонних во время удаленного сеанса.</div>
                             </div>
                             <label class="curtain-switch" title="Переключить блокировку клавиатуры и мыши">
-                                <input type="checkbox" id="toggleCurtainInput" onchange="toggleCurtainComponent('input', this.checked)">
+                                <input type="checkbox" id="toggleCurtainInput" data-change-action="toggleCurtainComponent" data-arg="input">
                                 <span class="curtain-slider"></span>
                             </label>
                         </div>
@@ -639,7 +639,7 @@
             <!-- Вид 6: Подраздел Кодек видео (HEVC vs AVC) -->
             <div id="settingsCodecView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Кодек видео</span>
@@ -648,21 +648,21 @@
                 <div class="settings-section">
                     <div class="settings-section-title">АЛГОРИТМ СЖАТИЯ ПОТОКА</div>
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        <button type="button" id="btnCodecAuto" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCodecPreference('auto')">
+                        <button type="button" id="btnCodecAuto" class="settings-opt-btn active" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectCodecPreference" data-arg="auto">
                             <div>
                                 <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[Авто] Автовыбор (Рекомендуется)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Аппаратный H.265 при наличии ускорения на GPU, иначе H.264</div>
                             </div>
                             <span class="settings-check" id="checkCodecAuto">✓</span>
                         </button>
-                        <button type="button" id="btnCodecHEVC" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCodecPreference('hevc')">
+                        <button type="button" id="btnCodecHEVC" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectCodecPreference" data-arg="hevc">
                             <div>
                                 <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[H.265] HEVC (High Efficiency)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Экономия 35–40% битрейта, устранение лагов на Wi-Fi и LTE</div>
                             </div>
                             <span class="settings-check" id="checkCodecHEVC" style="display: none;">✓</span>
                         </button>
-                        <button type="button" id="btnCodecH264" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" onclick="selectCodecPreference('h264')">
+                        <button type="button" id="btnCodecH264" class="settings-opt-btn" style="text-align: left; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; width: 100%; border-radius: 12px;" data-action="selectCodecPreference" data-arg="h264">
                             <div>
                                 <div style="font-weight: 600; color: var(--text-main); font-size: 13px;">[H.264] AVC (Universal Legacy)</div>
                                 <div style="font-size: 11px; color: var(--text-muted); font-weight: normal; margin-top: 2px;">Максимальная совместимость со старыми браузерами и ТВ</div>
@@ -676,7 +676,7 @@
             <!-- Вид 6: Туннель и TURN-сервер -->
             <div id="settingsTunnelView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Туннель и TURN</span>
@@ -696,7 +696,7 @@
                             autocomplete="off" spellcheck="false">
                         <button type="button" id="cfTokenToggle" title="Показать/скрыть"
                             style="padding:10px; background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); border-radius:10px; color:var(--text-muted); cursor:pointer; font-size:13px;"
-                            onclick="toggleCfTokenVisibility()">👁️</button>
+                            data-action="toggleCfTokenVisibility">👁️</button>
                     </div>
                     <div id="cfTunnelStatus" style="font-size:11px; color:var(--text-muted); margin-top:6px; min-height:16px;"></div>
                 </div>
@@ -755,7 +755,7 @@
 
                 <!-- Save button -->
                 <div style="padding: 12px 0 4px;">
-                    <button type="button" class="btn-save-tunnel" onclick="saveTunnelSettings()">
+                    <button type="button" class="btn-save-tunnel" data-action="saveTunnelSettings">
                         💾 Сохранить и применить
                     </button>
                 </div>
@@ -767,7 +767,7 @@
             <!-- Вид 8: Выбор темы оформления -->
             <div id="settingsThemeView" style="display: none;">
                 <div class="settings-subpage-header">
-                    <button type="button" class="settings-back-btn" onclick="showSettingsMainMenu()">
+                    <button type="button" class="settings-back-btn" data-action="showSettingsMainMenu">
                         <span>‹</span> <span>Назад</span>
                     </button>
                     <span class="settings-subpage-title">Тема оформления</span>
@@ -776,7 +776,7 @@
                 <div class="settings-section">
                     <div class="settings-section-title">ВЫБЕРИТЕ СТИЛЬ ИНТЕРФЕЙСА</div>
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        <button type="button" id="btnThemeClassic" class="theme-option-btn active" onclick="applyTheme('classic')">
+                        <button type="button" id="btnThemeClassic" class="theme-option-btn active" data-action="applyTheme" data-arg="classic">
                             <div>
                                 <div style="font-weight: 600; color: #38bdf8; font-size: 13px;">
                                     <span class="theme-preview-pill" style="background: #0284c7; box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);"></span>
@@ -789,7 +789,7 @@
                             <span class="theme-check" id="checkThemeClassic" style="color: #38bdf8;">✓</span>
                         </button>
 
-                        <button type="button" id="btnThemeLiquid" class="theme-option-btn" onclick="applyTheme('liquid-glass')">
+                        <button type="button" id="btnThemeLiquid" class="theme-option-btn" data-action="applyTheme" data-arg="liquid-glass">
                             <div>
                                 <div style="font-weight: 600; color: #64D2FF; font-size: 13px;">
                                     <span class="theme-preview-pill" style="background: linear-gradient(135deg, rgba(100, 210, 255, 0.9), rgba(192, 132, 252, 0.8)); box-shadow: 0 0 10px rgba(100, 210, 255, 0.5);"></span>
@@ -802,7 +802,7 @@
                             <span class="theme-check" id="checkThemeLiquid" style="display: none; color: #64D2FF;">✓</span>
                         </button>
 
-                        <button type="button" id="btnThemeGlassSurface" class="theme-option-btn" onclick="applyTheme('glass-surface')">
+                        <button type="button" id="btnThemeGlassSurface" class="theme-option-btn" data-action="applyTheme" data-arg="glass-surface">
                             <div>
                                 <div style="font-weight: 600; color: #a78bfa; font-size: 13px;">
                                     <span class="theme-preview-pill" style="background: linear-gradient(135deg, #ff0055, #00ffaa, #0077ff); box-shadow: 0 0 10px rgba(167, 139, 250, 0.5);"></span>
@@ -815,7 +815,7 @@
                             <span class="theme-check" id="checkThemeGlassSurface" style="display: none; color: #a78bfa;">✓</span>
                         </button>
 
-                        <button type="button" id="btnThemeAmoled" class="theme-option-btn" onclick="applyTheme('amoled')">
+                        <button type="button" id="btnThemeAmoled" class="theme-option-btn" data-action="applyTheme" data-arg="amoled">
                             <div>
                                 <div style="font-weight: 600; color: #ffffff; font-size: 13px;">
                                     <span class="theme-preview-pill" style="background: #000000; border: 1px solid rgba(255, 255, 255, 0.4); box-shadow: 0 0 6px rgba(255, 255, 255, 0.25);"></span>
@@ -1088,7 +1088,7 @@
                     <span style="font-size: 11px; color: var(--primary); font-weight: 600;">⚡ В одной Wi-Fi сети? Прямой LAN P2P снизит пинг до 1–2 мс:</span>
                     <div style="display: flex; gap: 8px; width: 100%; align-items: center; justify-content: space-between;">
                         <a id="lanDirectLink" href="#" target="_blank" style="font-size: 11px; color: var(--text-main); text-decoration: underline; word-break: break-all; font-family: monospace;">http://...</a>
-                        <button type="button" class="btn-micro" onclick="copyLanLink(event)" style="background: var(--pill-bg); border: 1px solid var(--primary); color: var(--primary); padding: 3px 8px; border-radius: 6px; font-size: 10px; cursor: pointer; white-space: nowrap;">Копировать</button>
+                        <button type="button" class="btn-micro" data-action="copyLanLink" style="background: var(--pill-bg); border: 1px solid var(--primary); color: var(--primary); padding: 3px 8px; border-radius: 6px; font-size: 10px; cursor: pointer; white-space: nowrap;">Копировать</button>
                     </div>
                 </div>
                 <div class="stats-detail-row">
@@ -1106,7 +1106,7 @@
         <div id="bottomDock">
             <!-- Левая группа: LIVE + таймер сессии (интерактивный вызов телеметрии) -->
             <div class="dock-group">
-                <button type="button" id="liveGroup" class="live-pill" title="Статистика соединения" onclick="toggleGenieCard('statsCard', this)">
+                <button type="button" id="liveGroup" class="live-pill" title="Статистика соединения" data-action="toggleGenieCard" data-arg="statsCard">
                     <div class="live-badge health-good">
                         <span class="live-dot"></span>
                         <span>LIVE</span>
@@ -1117,22 +1117,22 @@
 
             <!-- Центральная группа: Интерактивные иконки [ ⚡ ] [ ⌨️ ] [ 🖱️ ] [ 🎮 ] -->
             <div class="dock-group">
-                <button type="button" id="pillMacros" class="dock-pill icon-only" title="Шорткаты" onclick="toggleGenieCard('macrosCard', this)">
+                <button type="button" id="pillMacros" class="dock-pill icon-only" title="Шорткаты" data-action="toggleGenieCard" data-arg="macrosCard">
                     <span>⚡</span>
                 </button>
-                <button type="button" id="pillKeyboard" class="dock-pill icon-only" title="Экранная клавиатура" onclick="toggleGenieCard('keyboardCard', this)">
+                <button type="button" id="pillKeyboard" class="dock-pill icon-only" title="Экранная клавиатура" data-action="toggleGenieCard" data-arg="keyboardCard">
                     <span>⌨️</span>
                 </button>
-                <button type="button" id="pillTrackpad" class="dock-pill icon-only" title="Сенсорный трекпад" onclick="toggleGenieCard('trackpadCard', this)">
+                <button type="button" id="pillTrackpad" class="dock-pill icon-only" title="Сенсорный трекпад" data-action="toggleGenieCard" data-arg="trackpadCard">
                     <span>🖱️</span>
                 </button>
-                <button type="button" id="pillFiles" class="dock-pill icon-only" title="Файлы и проводник" onclick="toggleGenieCard('filesCard', this)">
+                <button type="button" id="pillFiles" class="dock-pill icon-only" title="Файлы и проводник" data-action="toggleGenieCard" data-arg="filesCard">
                     <span style="font-size: 15px;">📁</span>
                 </button>
-                <button type="button" id="pillWindows" class="dock-pill icon-only" title="Активные окна (Task Switcher)" onclick="toggleGenieCard('windowsCard', this)">
+                <button type="button" id="pillWindows" class="dock-pill icon-only" title="Активные окна (Task Switcher)" data-action="toggleGenieCard" data-arg="windowsCard">
                     <span style="font-size: 15px;">🪟</span>
                 </button>
-                <button type="button" id="pillGameHUD" class="dock-pill icon-only" title="Игровой режим (HUD / Pointer Lock)" onclick="toggleGameMode()">
+                <button type="button" id="pillGameHUD" class="dock-pill icon-only" title="Игровой режим (HUD / Pointer Lock)" data-action="toggleGameMode">
                     <span style="font-size: 16px;">🎮</span>
                 </button>
             </div>
@@ -1140,7 +1140,7 @@
             <!-- Правая группа: [ 🔇 ] [ ⚙️ ] [ ⛶ ] [ ⎋ ] -->
             <div class="dock-group">
                 <div class="audio-pill-wrapper" id="audioPillWrapper">
-                    <button type="button" id="pillAudio" class="dock-pill icon-only" title="Звук (Вкл/Выкл) · Удерживайте для громкости" onclick="toggleAudio()">
+                    <button type="button" id="pillAudio" class="dock-pill icon-only" title="Звук (Вкл/Выкл) · Удерживайте для громкости" data-action="toggleAudio">
                         <span id="audioIcon" style="font-size: 15px;">🔇</span>
                         <span id="audioEqualizer" class="audio-eq-bars" style="display:none;" title="Аудиопоток активен">
                             <span class="eq-bar bar-1"></span>
@@ -1154,18 +1154,18 @@
                             <span id="audioVolVal">100%</span>
                         </div>
                         <div class="audio-slider-track">
-                            <input type="range" id="audioVolumeSlider" min="0" max="100" value="100" class="audio-range-slider" orient="vertical" oninput="setAudioVolume(this.value)">
+                            <input type="range" id="audioVolumeSlider" min="0" max="100" value="100" class="audio-range-slider" orient="vertical" data-input-action="setAudioVolume">
                         </div>
                     </div>
                 </div>
 
-                <button type="button" id="pillSettings" class="dock-pill icon-only" title="Настройки" onclick="toggleGenieCard('settingsCard', this)">
+                <button type="button" id="pillSettings" class="dock-pill icon-only" title="Настройки" data-action="toggleGenieCard" data-arg="settingsCard">
                     <span>⚙️</span>
                 </button>
-                <button type="button" id="fsBtn" class="dock-pill icon-only" title="Полноэкранный режим" onclick="toggleFullScreen()">
+                <button type="button" id="fsBtn" class="dock-pill icon-only" title="Полноэкранный режим" data-action="toggleFullScreen">
                     <svg id="fsIcon" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>
                 </button>
-                <button type="button" id="logoutBtn" class="dock-pill icon-only" title="Отключиться" onclick="handleLogout()">
+                <button type="button" id="logoutBtn" class="dock-pill icon-only" title="Отключиться" data-action="handleLogout">
                     <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
                 </button>
             </div>
@@ -1233,7 +1233,7 @@
         </div>
 
         <!-- Плавающая кнопка возврата (сворачивание HUD / выход из игрового режима) -->
-        <button type="button" id="gameHUDExitBtn" title="Вернуть панель управления" onclick="exitGameMode()">
+        <button type="button" id="gameHUDExitBtn" title="Вернуть панель управления" data-action="exitGameMode">
             <span style="font-size: 20px;">🎮</span>
         </button>
     </div>
@@ -1247,6 +1247,6 @@
         </div>
     </div>
 
-    <script src="./webapp.js?v=2.24.2"></script></script></script></script></script></script>
+    <script src="./webapp.js?v=2.25.0"></script>
 </body>
 </html>

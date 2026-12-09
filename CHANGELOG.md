@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.25.0] - 2026-12-09
+
+### Security & Refactored (Phase 3a — Удаление inline `on*=`, вынос `render-worker.js` и строгий CSP, TASK-142)
+- **Вынос WebCodecs Render Worker ([render-worker.js](file:///c:/DeskRemote/render-worker.js), [webapp.js](file:///c:/DeskRemote/webapp.js), [http_routes.go](file:///c:/DeskRemote/http_routes.go))**:
+  - 548-строчный dual WebGPU + WebGL 2.0 Render Worker извлечён из Blob URL шаблонной строки в отдельный файл `render-worker.js`, встроенный через `//go:embed` и раздаваемый по `/render-worker.js` (gzip + `ETag` + `Cache-Control: immutable` при `?v=`).
+- **Полный отказ от inline-обработчиков `on*=` ([index.html](file:///c:/DeskRemote/index.html), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - Все 91 inline-атрибутов `on*=` в `index.html` переведены на декларативные `data-action` / `data-change-action` / `data-input-action` / `data-enter-action` и единый делегированный биндер `addEventListener` (с проверкой `!event.isComposing` для `Enter` на `#customFpsInput`).
+  - Все 3 inline-обработчика в карточках Task Switcher (`webapp.js`) заменены на `data-hwnd`/`data-title` + делегированный `click` и `addEventListener('error', ...)` на `<img>`, исключив интерполяцию `win.title` в JS-код.
+  - Удалены лишние закрывающие теги `</script>` в конце `index.html`.
+- **Строгий Content Security Policy и сопутствующие заголовки ([http_routes.go](file:///c:/DeskRemote/http_routes.go))**:
+  - Внедрена функция `computeInlineHeadScriptHash` (`sync.Once`), автоматически вычисляющая `'sha256-...'` для единственного анти-FOUC `<script>` темы в `<head>` с нормализацией переводов строк `\r\n`/`\r` → `\n` (по CSP3).
+  - Политика ужесточена до `default-src 'self'; script-src 'self' 'sha256-...' 'report-sample'; style-src 'self' 'unsafe-inline'; worker-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' ws: wss: blob: https://*.trycloudflare.com; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
+  - Добавлены заголовки `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Cross-Origin-Resource-Policy: same-origin` и `Permissions-Policy: camera=(), geolocation=(), microphone=()`.
+- **Тесты ([ui_smoke_test.go](file:///c:/DeskRemote/ui_smoke_test.go))**:
+  - Добавлены проверка маршрута `/render-worker.js` и тест `TestStrictCSPAndNoInlineHandlers` (отсутствие `'unsafe-inline'`/`'unsafe-eval'` в `script-src`, `worker-src 'self'`, `0` inline `on*=` в `index.html` и JS-файлах, ровно `1` inline `<script>`, CRLF→LF инвариантность `computeInlineHeadScriptHash`).
+
 ## [2.24.2] - 2026-12-09
 
 ### Refactored (Phase 2b — Компактный UI smoke-тест и разбиение `backend_test.go`, TASK-136)
