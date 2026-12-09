@@ -408,7 +408,7 @@
 118. **TASK-118** (`Backend/Capture`): Реализовать прямой захват экрана через Windows Desktop Duplication API (DXGI) на C/Go без посредничества процесса FFmpeg для снижения задержки захвата до `< 1 мс`.
 119. **TASK-119** (`Backend/Capture`): Реализовать аппаратное кодирование H.264/HEVC через прямой вызов NVIDIA NVENC SDK / Intel OneVPL без запуска `ffmpeg.exe`.
 120. **TASK-120** (`Backend/Capture`): Оптимизировать детекцию статичных сцен (Static Scene Decimation) для снижения частоты кадров до 1 FPS при отсутствии движений мыши.
-121. **TASK-121** (`Backend/Capture`): Реализовать динамическую генерацию IDR-ключевых кадров по запросу клиента через DataChannel RPC без перезапуска конвейера захвата. ✅ *(Выполнено в v2.20.0)*
+121. **TASK-121** (`Backend/Capture`): Реализовать динамическую генерацию IDR-ключевых кадров по запросу клиента через DataChannel RPC без перезапуска конвейера захвата. ⏳ *(Частично в v2.20.0: добавлен RPC и инъекция кэшированных SPS/PPS, но без принудительного IDR в FFmpeg; см. Phase 4/5 в implementation_plan.md)*
 122. **TASK-122** (`Backend/Capture`): Оптимизировать фильтр масштабирования FFmpeg: использовать `scale_cuda` вместо программного `scale` при активном NVENC.
 123. **TASK-123** (`Backend/Audio`): Оптимизировать захват звука через WASAPI Loopback Capture с поддержкой формата IEEE Float 48 кГц без промежуточного ресемплинга.
 124. **TASK-124** (`Backend/WebRTC`): Добавить поддержку кодека AV1 (AOMedia Video 1) в WebRTC конвейер для браузеров с поддержкой аппаратного декодирования AV1.
@@ -440,7 +440,7 @@
 145. **TASK-145** (`Security/API`): Закрыть все отладочные эндпоинты авторизацией по заголовку `X-PIN`.
 146. **TASK-146** (`Pipeline/Build`): Обновить сборочный скрипт [build.ps1](file:///c:/DeskRemote/build.ps1) для автоматической генерации хэш-сумм SHA-256 релизного бинарника и проверки версии.
 147. **TASK-147** (`Pipeline/Version`): Разработать PowerShell-скрипт `bump_version.ps1` для синхронного атомарного обновления версии в [VERSION](file:///c:/DeskRemote/VERSION), [version.go](file:///c:/DeskRemote/version.go), [index.html](file:///c:/DeskRemote/index.html) и добавления шаблона записи в [CHANGELOG.md](file:///c:/DeskRemote/CHANGELOG.md).
-148. **TASK-148** (`Pipeline/Lint`): Добавить запуск линтеров `golangci-lint` (с проверками `govet`, `errcheck`, `staticcheck`) в процесс валидации сборки.
+148. **TASK-148** (`Pipeline/Lint`): Добавить запуск линтеров `golangci-lint` (с проверками `govet`, `errcheck`, `staticcheck`) в процесс валидации сборки. ⏳ *(Частично в v2.20.1: добавлен GitHub Actions CI с go vet / go test -short / go build)*
 149. **TASK-149** (`Pipeline/Docs`): Актуализировать архитектурное описание в [README.md](file:///c:/DeskRemote/README.md) и [BUILDING.md](file:///c:/DeskRemote/BUILDING.md) с отражением разделения фронтенда на `webapp.css` и `webapp.js`.
 150. **TASK-150** (`Pipeline/Deploy`): Добавить в [deploy.ps1](file:///c:/DeskRemote/deploy.ps1) предварительную проверку контрольных сумм и автоматическое создание резервной точки отката службы в `C:\Program Files\DeskRemote\backup\`.
 

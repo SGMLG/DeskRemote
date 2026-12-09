@@ -1,64 +1,57 @@
-# Implementation Plan: Интеграция темы GlassSurface (Vue Bits) в DeskRemote (v2.16.0)
+# Roadmap и план реализации DeskRemote
 
-## Цель задачи
-Добавить в настройки DeskRemote выбор новой оптической темы оформления **GlassSurface (Vue Bits)** («как есть» на основе компонента Vue Bits с хроматической аберрацией, displacement map, расщеплением RGB-каналов и глубокими oklch-тенями).
-
----
-
-## 1. Изменения в кодовой базе
-
-### A. `index.html`
-1. **SVG-фильтр преломления с хроматической дисперсией**:
-   - Добавить в блок `<svg ...><defs>` фильтр `<filter id="glassFilterVueBits">` с элементами:
-     - `<feImage id="glassFeImage">` для динамической карты смещения (displacement map).
-     - `<feDisplacementMap id="glassRedChannel">` + `<feColorMatrix>` (красный канал).
-     - `<feDisplacementMap id="glassGreenChannel">` + `<feColorMatrix>` (зеленый канал).
-     - `<feDisplacementMap id="glassBlueChannel">` + `<feColorMatrix>` (синий канал).
-     - `<feBlend mode="screen">` для объединения каналов (эффект хроматической аберрации).
-     - `<feGaussianBlur id="glassGaussianBlur" stdDeviation="0.7">`.
-2. **Кнопка переключения темы в подменю `#settingsThemeView`**:
-   - Добавить карточку выбора `btnThemeGlassSurface`:
-     - Название: **GlassSurface (Vue Bits)**.
-     - Описание: *Оптическое преломление с хроматической аберрацией RGB, displacement map и глубокими фасками oklch*.
-     - Цветовой превью-индикатор (RGB gradient) и галочка `checkThemeGlassSurface`.
-3. **Валидация темы в `<head>`**:
-   - Разрешить тему `'glass-surface'` в раннем скрипте предотвращения мигания темы (FOUC).
-
-### B. `webapp.css`
-1. **Селектор `[data-theme="glass-surface"]`**:
-   - Задать CSS-переменные темы:
-     - `--theme-name: "GlassSurface (Vue Bits)";`
-     - `--surface-glass: hsl(0 0% 0% / 0.15);`
-     - `--surface-glass-border: rgba(255, 255, 255, 0.22);`
-     - `--surface-card: hsl(0 0% 0% / 0.25);`
-     - `--surface-blur: url(#glassFilterVueBits) saturate(1.2);`
-     - `--surface-specular` со спецификацией теней из Vue Bits (`color-mix(in oklch, ...)` inset тени и многослойное затенение).
-     - Радужный кант `--prism-border: linear-gradient(135deg, rgba(255, 0, 85, 0.5) 0%, rgba(0, 255, 170, 0.5) 50%, rgba(0, 119, 255, 0.5) 100%);`
-     - Стили для активных пилюль дока и кнопок настроек в фиолетово-призматической гамме.
-2. **Фоллбек для браузеров**:
-   - Graceful degradation через `@supports not (backdrop-filter: url(#test))` для Firefox/Safari на плотный CSS блюр `blur(12px) saturate(1.8) brightness(1.2)`.
-
-### C. `webapp.js`
-1. **Словарь и логика переключения**:
-   - Добавить `'glass-surface': 'GlassSurface (Vue Bits)'` в `THEME_NAMES`.
-   - В функцию `applyTheme(themeKey)` добавить управление `btnThemeGlassSurface` и `checkThemeGlassSurface`.
-2. **Генератор карты смещения (Displacement Map)**:
-   - Реализовать функцию `generateVueBitsDisplacementMap(w, h)`: построение SVG с линейными градиентами (red/blue) в Data URI.
-   - Реализовать `updateVueBitsFilter(w, h)`: установка Data URI в `feImage`, настройка масштабов искажения `distortionScale: -180` со смещениями `redOffset: 0`, `greenOffset: 10`, `blueOffset: 20` и каналов `xChannelSelector="R"`, `yChannelSelector="G"`.
-   - Динамический пересчет размеров карты через `ResizeObserver` при открытии карточек и изменении окна.
-
-### D. `backend_test.go`
-1. **Расширение тестов `TestFrontendThemesIntegration`**:
-   - Добавить проверки наличия `data-theme="glass-surface"`, `id="btnThemeGlassSurface"`, `id="checkThemeGlassSurface"`, `id="glassFilterVueBits"`, `id="glassFeImage"`.
-
-### E. Версионирование
-1. **Инкремент SemVer**:
-   - Обновить версию с `2.15.4` до `2.16.0` (MINOR: добавление новой пользовательской темы и визуального модуля).
-   - Файлы: `VERSION`, `version.go`, `CHANGELOG.md`.
+Актуальный 6-фазный план развития проекта от базовой гигиены репозитория к модульной архитектуре, усиленной безопасности и нативному конвейеру захвата. Связан с каталогом задач в [TASKS_150.md](TASKS_150.md).
 
 ---
 
-## 2. Верификация
-1. Компиляция проекта: `go build -v .`
-2. Запуск тестов бэкенда: `go test -v -run TestFrontendThemesIntegration .` и `go test -v .`
-3. Проверка запуска и переключения тем без регрессий.
+## Phase 0 — Гигиена репозитория ✅ *(Выполнено в v2.20.1)*
+
+- Защита локальных TLS-ключей: добавление `*.pem`, `*.crt`, `*.key` в `.gitignore`.
+- Фиксация накопленной базы `v2.16.0–v2.20.0` в локальном Git-коммите.
+- Исправление предупреждений `go vet ./...` в `curtain_windows.go` (типизированные указатели `*kbdLLHookStruct` / `*msLLHookStruct` вместо `uintptr` + `unsafe.Pointer(lParam)`) и обновление `curtain_test.go`.
+- Добавление Windows GitHub Actions CI (`.github/workflows/ci.yml`): `go mod verify`, `go vet ./...`, `go test -short -v -count=1 ./...`, `go build -ldflags "-H=windowsgui -s -w"` (TASK-148).
+- Защита `TestDetectedEncoderPipeline` пропуском при отсутствии `ffmpeg.exe` в CI-раннере и привязка `TestV220Features` к `AppVersion`.
+- Перенос устаревших отчётов аудита (`AUDIT_REPORT.md`, `AUDIT_REPORT_NEW.md`, `CODE_REVIEW_DEEP.md`, `audit_results.json`) в `docs/archive/`.
+- Синхронизация `README.md`, `PROJECT_STATUS.md`, `GEMINI.md` (Go 1.25, `//go:embed`, `go vet ./...`, правило **«Одна версия — один коммит»**) и корректировка статуса `TASK-121` в `TASKS_150.md`.
+
+---
+
+## Phase 1 — Безопасность
+
+- **Двухуровневый локальный TLS (`tls_cert.go`)**: генерация долгоживущего Root CA (с хранением приватного ключа под строгим ACL в `%ProgramData%` или шифрованием DPAPI) и выпуск серверных leaf-сертификатов сроком ≤ 825 дней для совместимости с iOS/macOS и Firefox. Прозрачный перевыпуск leaf-сертификата при смене LAN IP без повторной установки CA на клиентских устройствах, плюс уведомление о миграции.
+- **Глобальный rate-limiting попыток PIN (TASK-143)**: экспоненциальный backoff по попыткам со всех внешних IP без жёсткой блокировки владельца (DoS-защита + исключение для localhost/LAN).
+- **Безопасная авторизация в Telegram-боте (`bot.go`)**: исключить отправку PIN-кода открытым текстом в сообщениях и команде `/pin`; заменить на генерацию одноразовой ссылки для входа с коротким сроком жизни (TTL).
+- **Шифрование секретов конфигурации (TASK-135)**: защита токена Cloudflare Tunnel, паролей TURN и секретов в `config.json` через Windows DPAPI (`CryptProtectData`).
+- **Аудит зависимостей**: прогон `govulncheck` и обновление стека `github.com/pion/webrtc/v4` до актуальной версии v4.x.
+
+---
+
+## Phase 2 — Подготовка к рефакторингу
+
+- **Очистка строковых UI-тестов**: сократить 28 хрупких строковых тестов в `backend_test.go` (и проверки в `curtain_test.go`), завязанных на фрагменты HTML/JS/CSS, до одного компактного smoke-теста критичных DOM ID и HTTP-маршрутов ассетов.
+- **Декомпозиция тестов (TASK-136)**: разбить монолитный `backend_test.go` на тематические файлы (`webrtc_test.go`, `capture_test.go`, `ui_bundle_test.go`, `api_test.go`).
+- **Безопасные настройки сборки (`build.ps1`)**: отключить UPX-сжатие по умолчанию (оставить опциональным флагом) для снижения ложных срабатываний антивирусов и Windows SmartScreen.
+
+---
+
+## Phase 3 — Модульность и CSP (TASK-116, TASK-142)
+
+- **Отказ от инлайн-обработчиков**: перенести 91 инлайн-обработчик `on*=""` из `index.html` и шаблонов в `addEventListener` / делегирование событий.
+- **Вынос рендер-воркера**: перевести WebCodecs/WebGPU/WebGL2 Worker из `URL.createObjectURL(new Blob(...))` в отдельный встроенный статический файл (`//go:embed`).
+- **Нативные ES-модули без сборщика**: разделить монолитный `webapp.js` (6 000+ строк) на нативные `<script type="module">` модули (WebRTC, WebCodecs/Renderer, Input/Trackpad, Files, Windows, UI/Themes, Telemetry).
+- **Усиление Content Security Policy (TASK-142)**: перевести `script-src` на `'self'` + SHA-256 хэш раннего анти-FOUC скрипта в `<head>` (оставив `style-src 'unsafe-inline'` для 164 инлайн-стилей).
+- **Модуляризация бэкенда (TASK-116)**: разбить `handleSignaling` в `webrtc_session.go` на маршрутизируемые обработчики сообщений и разделить `capture.go` (управление процессом FFmpeg, ABR/GCC, H.264/HEVC парсеры, телеметрия).
+
+---
+
+## Phase 4 — Функциональность
+
+- **Поддержка нескольких мониторов (TASK-130)**: перечисление дисплеев и переключение активного монитора на лету без разрыва WebRTC-сессии.
+- **Доверенные устройства / 2FA**: привязка доверенных браузеров или опциональный TOTP как второй фактор при внешнем доступе через туннель.
+- **Честный `keyframe_ack`**: отправлять подтверждение ключевого кадра только при реальной генерации IDR (либо временно убрать/переименовать фиктивный `keyframe_ack` до перехода на нативный энкодер).
+
+---
+
+## Phase 5 — v3.0 *(опционально)*
+
+- **Нативный захват и кодирование (TASK-118, TASK-119)**: замена внешнего процесса `ffmpeg.exe` на прямой захват через Windows DXGI Desktop Duplication и аппаратное кодирование (NVENC / AMF / Media Foundation) для мгновенной смены битрейта и честного `force_idr` без перезапуска конвейера.

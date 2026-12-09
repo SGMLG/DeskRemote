@@ -7,7 +7,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unsafe"
 )
 
 func TestCurtainModeFailsafe(t *testing.T) {
@@ -714,13 +713,13 @@ func TestCurtainLowLevelHookFilter(t *testing.T) {
 	// 2. When input block is inactive, physical keystrokes & mouse must be allowed (return 0)
 	var physKbd kbdLLHookStruct
 	physKbd.vkCode = 0x41 // 'A'
-	res := lowLevelKeyboardProc(0, 0, uintptr(unsafe.Pointer(&physKbd)))
+	res := lowLevelKeyboardProc(0, 0, &physKbd)
 	if res != 0 {
 		t.Fatalf("Expected physical keystroke allowed when inactive, got %v", res)
 	}
 
 	var physMouse msLLHookStruct
-	resMouse := lowLevelMouseProc(0, 0, uintptr(unsafe.Pointer(&physMouse)))
+	resMouse := lowLevelMouseProc(0, 0, &physMouse)
 	if resMouse != 0 {
 		t.Fatalf("Expected physical mouse allowed when inactive, got %v", resMouse)
 	}
@@ -733,14 +732,17 @@ func TestCurtainLowLevelHookFilter(t *testing.T) {
 	if !iActive {
 		t.Fatal("Expected input block active")
 	}
+	if kbdHookCb == 0 || mouseHookCb == 0 {
+		t.Fatal("Expected non-zero hook callback handles from syscall.NewCallback")
+	}
 
 	// 4. Physical keystroke and mouse must now be blocked (return 1)
-	res = lowLevelKeyboardProc(0, 0, uintptr(unsafe.Pointer(&physKbd)))
+	res = lowLevelKeyboardProc(0, 0, &physKbd)
 	if res != 1 {
 		t.Fatalf("Expected physical keystroke blocked (return 1) when active, got %v", res)
 	}
 
-	resMouse = lowLevelMouseProc(0, 0, uintptr(unsafe.Pointer(&physMouse)))
+	resMouse = lowLevelMouseProc(0, 0, &physMouse)
 	if resMouse != 1 {
 		t.Fatalf("Expected physical mouse blocked (return 1) when active, got %v", resMouse)
 	}
@@ -748,14 +750,14 @@ func TestCurtainLowLevelHookFilter(t *testing.T) {
 	// 5. Injected synthetic input (LLKHF_INJECTED) must be allowed (return 0)
 	var injectedKbd kbdLLHookStruct
 	injectedKbd.flags = llkhfInjected
-	res = lowLevelKeyboardProc(0, 0, uintptr(unsafe.Pointer(&injectedKbd)))
+	res = lowLevelKeyboardProc(0, 0, &injectedKbd)
 	if res != 0 {
 		t.Fatalf("Expected LLKHF_INJECTED keystroke allowed (return 0), got %v", res)
 	}
 
 	var injectedMouse msLLHookStruct
 	injectedMouse.flags = llmhfInjected
-	resMouse = lowLevelMouseProc(0, 0, uintptr(unsafe.Pointer(&injectedMouse)))
+	resMouse = lowLevelMouseProc(0, 0, &injectedMouse)
 	if resMouse != 0 {
 		t.Fatalf("Expected LLMHF_INJECTED mouse allowed (return 0), got %v", resMouse)
 	}
@@ -763,14 +765,14 @@ func TestCurtainLowLevelHookFilter(t *testing.T) {
 	// 6. DeskRemote extraInfo tagged input must also be allowed (return 0)
 	var deskKbd kbdLLHookStruct
 	deskKbd.dwExtraInfo = deskRemoteExtraInfo
-	res = lowLevelKeyboardProc(0, 0, uintptr(unsafe.Pointer(&deskKbd)))
+	res = lowLevelKeyboardProc(0, 0, &deskKbd)
 	if res != 0 {
 		t.Fatalf("Expected deskRemoteExtraInfo keystroke allowed (return 0), got %v", res)
 	}
 
 	var deskMouse msLLHookStruct
 	deskMouse.dwExtraInfo = deskRemoteExtraInfo
-	resMouse = lowLevelMouseProc(0, 0, uintptr(unsafe.Pointer(&deskMouse)))
+	resMouse = lowLevelMouseProc(0, 0, &deskMouse)
 	if resMouse != 0 {
 		t.Fatalf("Expected deskRemoteExtraInfo mouse allowed (return 0), got %v", resMouse)
 	}
@@ -784,7 +786,7 @@ func TestCurtainLowLevelHookFilter(t *testing.T) {
 		t.Fatal("Expected input block inactive after SetInputBlock(false)")
 	}
 
-	res = lowLevelKeyboardProc(0, 0, uintptr(unsafe.Pointer(&physKbd)))
+	res = lowLevelKeyboardProc(0, 0, &physKbd)
 	if res != 0 {
 		t.Fatalf("Expected physical keystroke allowed after unblock, got %v", res)
 	}

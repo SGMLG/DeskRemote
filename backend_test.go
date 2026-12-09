@@ -218,6 +218,9 @@ func TestOpusAudioTrack(t *testing.T) {
 
 func TestDetectedEncoderPipeline(t *testing.T) {
 	ffmpegPath := getFFmpegPath()
+	if _, err := exec.LookPath(ffmpegPath); err != nil {
+		t.Skipf("Skipping encoder pipeline test: ffmpeg not available (%v)", err)
+	}
 	config := detectBestVideoEncoder(ffmpegPath)
 
 	// Test full pipeline with test video source and detected encoder args
@@ -5205,17 +5208,17 @@ func TestV220Features(t *testing.T) {
 		t.Fatal("webapp.js distortionScale not optimized to -90")
 	}
 
-	// Version 2.20.0 check
-	if AppVersion != "2.20.0" {
-		t.Fatalf("AppVersion is %s, expected 2.20.0", AppVersion)
+	// Version badge and cache-buster sync with AppVersion
+	if AppVersion == "" {
+		t.Fatal("AppVersion must not be empty")
 	}
-	if !strings.Contains(html, "v2.20.0") {
-		t.Fatal("index.html missing v2.20.0 version badge")
+	if !strings.Contains(html, "v"+AppVersion) {
+		t.Fatalf("index.html missing v%s version badge", AppVersion)
 	}
-	if !strings.Contains(html, "webapp.css?v=2.20.0") {
-		t.Fatal("index.html missing webapp.css?v=2.20.0 cache buster")
+	if !strings.Contains(html, "webapp.css?v="+AppVersion) {
+		t.Fatalf("index.html missing webapp.css?v=%s cache buster", AppVersion)
 	}
-	if !strings.Contains(html, "webapp.js?v=2.20.0") {
-		t.Fatal("index.html missing webapp.js?v=2.20.0 cache buster")
+	if !strings.Contains(html, "webapp.js?v="+AppVersion) {
+		t.Fatalf("index.html missing webapp.js?v=%s cache buster", AppVersion)
 	}
 }

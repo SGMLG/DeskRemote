@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.20.1] - 2026-12-09
+
+### Fixed & Changed (Phase 0 — Гигиена репозитория, CI и синхронизация документации)
+- **Защита локальных TLS-ключей и фиксация базовой истории**:
+  - В `.gitignore` добавлены правила `*.pem`, `*.crt`, `*.key`, исключающие случайный коммит локальных сертификатов и приватных ключей.
+  - Накопленные изменения `v2.16.0–v2.20.0` зафиксированы отдельным базовым коммитом.
+- **Устранение предупреждений `go vet ./...` (`curtain_windows.go`, `curtain_test.go`)**:
+  - Сигнатуры `lowLevelKeyboardProc` и `lowLevelMouseProc` переведены на типизированные указатели `*kbdLLHookStruct` и `*msLLHookStruct` вместо ручного приведения `uintptr` через `unsafe.Pointer(lParam)`.
+  - Удалён неиспользуемый импорт `"unsafe"` из `curtain_test.go` и добавлена проверка ненулевых callback-дескрипторов `syscall.NewCallback` в `TestCurtainLowLevelHookFilter`.
+- **Windows CI и стабильность тестов (TASK-148)**:
+  - Добавлен workflow `.github/workflows/ci.yml` для `windows-latest`: `go mod verify`, `go vet ./...`, `go test -short -v -count=1 ./...` и сборка GUI-бинарника.
+  - В `TestDetectedEncoderPipeline` добавлен пропуск при отсутствии `ffmpeg.exe` в CI-раннере.
+  - В `TestV220Features` жёсткая проверка `"2.20.0"` заменена на динамическую сверку с `AppVersion`.
+- **Синхронизация документации и архивация отчётов**:
+  - Исторические отчёты (`AUDIT_REPORT.md`, `AUDIT_REPORT_NEW.md`, `CODE_REVIEW_DEEP.md`, `audit_results.json`) перенесены в `docs/archive/`.
+  - `implementation_plan.md` заменён актуальным 6-фазным roadmap (`Phase 0–5`), согласованным с `TASKS_150.md`.
+  - В `TASKS_150.md` снята ошибочная отметка `✅` с `TASK-121` (поскольку `RequestKeyframe` без нативного энкодера не вызывает принудительный IDR в FFmpeg) и обновлена `TASK-148`.
+  - Актуализированы `README.md` (LAN HTTPS на порту `8443`, поведение начального 8-значного PIN), `PROJECT_STATUS.md` и `GEMINI.md` (Go 1.25, `//go:embed`, `go vet ./...`, правило «Одна версия — один коммит»).
+
 ## [2.20.0] - 2026-11-24
 
 ### Added & Enhanced (Архитектурные оптимизации, производительность и AMOLED)

@@ -105,22 +105,21 @@ func initInputHookCallbacks() {
 	})
 }
 
-func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
+func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam *kbdLLHookStruct) uintptr {
 	if nCode < 0 {
-		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(lParam)))
 		return r
 	}
 
 	if !atomicCurtainInputActive.Load() {
-		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(lParam)))
 		return r
 	}
 
-	if lParam != 0 {
-		info := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
+	if lParam != nil {
 		// Injected by DeskRemote (SendInput) or software -> allow it
-		if (info.flags&llkhfInjected) != 0 || info.dwExtraInfo == deskRemoteExtraInfo {
-			r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		if (lParam.flags&llkhfInjected) != 0 || lParam.dwExtraInfo == deskRemoteExtraInfo {
+			r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(lParam)))
 			return r
 		}
 	}
@@ -129,22 +128,21 @@ func lowLevelKeyboardProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 	return 1
 }
 
-func lowLevelMouseProc(nCode int32, wParam uintptr, lParam uintptr) uintptr {
+func lowLevelMouseProc(nCode int32, wParam uintptr, lParam *msLLHookStruct) uintptr {
 	if nCode < 0 {
-		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(lParam)))
 		return r
 	}
 
 	if !atomicCurtainInputActive.Load() {
-		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(lParam)))
 		return r
 	}
 
-	if lParam != 0 {
-		info := (*msLLHookStruct)(unsafe.Pointer(lParam))
+	if lParam != nil {
 		// Injected by DeskRemote (SendInput) or software -> allow it
-		if (info.flags&llmhfInjected) != 0 || info.dwExtraInfo == deskRemoteExtraInfo {
-			r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+		if (lParam.flags&llmhfInjected) != 0 || lParam.dwExtraInfo == deskRemoteExtraInfo {
+			r, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, uintptr(unsafe.Pointer(lParam)))
 			return r
 		}
 	}
