@@ -339,3 +339,90 @@ func TestExternalTelemetryAndCaptureLoopWorkerHook(t *testing.T) {
 		t.Fatal("capture.go captureLoop missing !hasWorkerFrameHook.Load() post-session guard")
 	}
 }
+
+func TestStaticVFRHelpersAndIPC(t *testing.T) {
+	base := calculateSampleDuration(60)
+
+	// 1. CFR or initial frame keeps fixed base duration
+	if got := computeVFRSampleDuration(800*time.Millisecond, base, true, 10); got != base {
+		t.Fatalf("expected CFR duration %v, got %v", base, got)
+	}
+	if got := computeVFRSampleDuration(800*time.Millisecond, base, false, 1); got != base {
+		t.Fatalf("expected initial VFR frame duration %v, got %v", base, got)
+	}
+
+	// 2. Active VFR clamps wall-clock delta to [base/2, 2s]
+	if got := computeVFRSampleDuration(2*time.Millisecond, base, false, 5); got != base/2 {
+		t.Fatalf("expected lower clamp %v, got %v", base/2, got)
+	}
+	if got := computeVFRSampleDuration(5*time.Second, base, false, 5); got != 2*time.Second {
+		t.Fatalf("expected upper clamp 2s, got %v", got)
+	}
+	if got := computeVFRSampleDuration(350*time.Millisecond, base, false, 5); got != 350*time.Millisecond {
+		t.Fatalf("expected exact 350ms VFR delta, got %v", got)
+	}
+
+	// 3. Encoder queue lag stays 0 during stalled out_time_us and post-idle jump in VFR mode
+	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	lag, newFirst, newFirstOut, newAdv := computeEncoderQueueLagMs(false, t0.Add(3*time.Second), t0, t0, 1_000_000, 1_000_000, 1_000_000)
+	if lag != 0 || !newFirst.Equal(t0.Add(3*time.Second)) || newFirstOut != 1_000_000 {
+		t.Fatalf("expected VFR stalled progress lag=0 and re-anchored clock, got lag=%v first=%v out=%d", lag, newFirst, newFirstOut)
+	}
+	lagJump, _, _, newAdv2 := computeEncoderQueueLagMs(false, t0.Add(4*time.Second), newFirst, newAdv, newFirstOut, 1_000_000, 1_016_666)
+	if lagJump != 0 || !newAdv2.Equal(t0.Add(4*time.Second)) {
+		t.Fatalf("expected VFR post-idle recovery lag=0, got lag=%v adv=%v", lagJump, newAdv2)
+	}
+	// CFR mode still measures genuine backlog
+	lagCFR, _, _, _ := computeEncoderQueueLagMs(true, t0.Add(2*time.Second), t0, t0, 0, 1_000_000, 1_500_000)
+	if lagCFR < 450 {
+		t.Fatalf("expected CFR lag ~500ms, got %v", lagCFR)
+	}
+
+	// 4. SetAdaptiveFPS and SetDupFrames remain inversely linked
+	b := &ScreenBroadcaster{adaptiveFPS: true, dupFrames: false}
+	b.SetAdaptiveFPS(false)
+	if !b.IsDupFrames() || b.IsAdaptiveFPS() {
+		t.Fatalf("expected dupFrames=true, adaptiveFPS=false, got dup=%v adaptive=%v", b.IsDupFrames(), b.IsAdaptiveFPS())
+	}
+	b.SetDupFrames(false)
+	if b.IsDupFrames() || !b.IsAdaptiveFPS() {
+		t.Fatalf("expected dupFrames=false, adaptiveFPS=true, got dup=%v adaptive=%v", b.IsDupFrames(), b.IsAdaptiveFPS())
+	}
+
+	// 5. ipcMsgDupFrames (0x29) round-trip
+	var buf bytes.Buffer
+	if err := writeIPC(&buf, ipcMsgDupFrames, []byte{0}); err != nil {
+		t.Fatalf("writeIPC dupFrames=0 failed: %v", err)
+	}
+	if err := writeIPC(&buf, ipcMsgDupFrames, []byte{1}); err != nil {
+		t.Fatalf("writeIPC dupFrames=1 failed: %v", err)
+	}
+	mt, p, err := readIPC(&buf)
+	if err != nil || mt != ipcMsgDupFrames || len(p) != 1 || p[0] != 0 {
+		t.Fatalf("bad ipcMsgDupFrames(0): type=%#x payload=%v err=%v", mt, p, err)
+	}
+	mt, p, err = readIPC(&buf)
+	if err != nil || mt != ipcMsgDupFrames || len(p) != 1 || p[0] != 1 {
+		t.Fatalf("bad ipcMsgDupFrames(1): type=%#x payload=%v err=%v", mt, p, err)
+	}
+
+	// 6. Config StaticVFR defaults to true and respects explicit false
+	var cfg Config
+	if !cfg.IsStaticVFREnabled() {
+		t.Fatal("expected Config.IsStaticVFREnabled() to default to true")
+	}
+	disabled := false
+	cfg.StaticVFR = &disabled
+	if cfg.IsStaticVFREnabled() {
+		t.Fatal("expected Config.IsStaticVFREnabled() to be false when explicitly set")
+	}
+
+	// 7. Verify -fps_mode vfr flag wiring in capture.go
+	src, err := os.ReadFile("capture.go")
+	if err != nil {
+		t.Fatalf("read capture.go failed: %v", err)
+	}
+	if !strings.Contains(string(src), `"-fps_mode", "vfr"`) {
+		t.Fatal(`capture.go missing "-fps_mode", "vfr" for Static VFR`)
+	}
+}

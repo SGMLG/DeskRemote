@@ -1,6 +1,6 @@
 # Состояние проекта DeskRemote
 
-Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.22.1**).
+Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.24.0**).
 
 ## Текущая структура
 
@@ -35,11 +35,9 @@
 
 Отчёты аудита от 9 и 13 сентября 2026 года перенесены в архив: `docs/archive/AUDIT_REPORT.md`, `docs/archive/AUDIT_REPORT_NEW.md`, `docs/archive/CODE_REVIEW_DEEP.md` и `docs/archive/audit_results.json`. Они отражают старые снимки кода и не являются подтверждением текущего состояния. Актуальный поэтапный план работ ведётся в [implementation_plan.md](implementation_plan.md) и [TASKS_150.md](TASKS_150.md).
 
-## Проверки этой итерации (v2.22.1, Phase 1 завершена)
+## Проверки этой итерации (v2.24.0, Wave 2 завершена)
 
 Выполнено и подтверждено:
-- `go mod verify` — `all modules verified`.
-- `go vet ./...` — 0 ошибок, код выхода `0`.
-- `go test -short -count=1 .` — `PASS` (`11.169s`).
-- `go build -ldflags "-H=windowsgui -s -w" -o "$env:TEMP\deskremote_verify.exe" .` — сборка успешна, код выхода `0` (временный бинарник удалён после проверки).
-- `govulncheck@v1.1.4 ./...` (`GOTOOLCHAIN=go1.25.0`) — 0 уязвимостей в `github.com/pion/*` (`webrtc/v4 v4.2.29`) и `github.com/gorilla/websocket` (`v1.5.4-0.20240701034025-d67f41855da4`); оставшиеся 38 находок относятся к `go1.25.0` stdlib (из них 5 также привязаны к `golang.org/x/net@v0.58.0`, требуют Go `>= 1.26.0` / `1.26.11+`).
+- `v2.23.0` (`6ae501b` — TURN over TLS 443, `nat_probe.go` на `pion/stun/v4`, `enable_ipv6`, `SetInterfaceFilter`, диагностика NAT): `go mod verify`, `node --check webapp.js`, `go vet ./...`, `go test -short -count=1 .` (`PASS`, `12.422s`), GUI `go build` (`PASS`).
+- `v2.24.0` (Wave 2b — DXGI Static VFR `dup_frames=false` + `-fps_mode vfr`, `ipcMsgDupFrames 0x29`, wall-clock RTP `Duration`, static-aware watchdog, `TASK-120`): `node --check webapp.js`, `go vet ./...`, `go test -short -count=1 .` (`PASS`, `10.196s`), GUI `go build` (`PASS`).
+- Аудит `govulncheck@v1.1.4 ./...` (`GOTOOLCHAIN=go1.25.0`, выполнен в `v2.22.1`): 0 уязвимостей в `github.com/pion/*` (`webrtc/v4 v4.2.29`) и `github.com/gorilla/websocket`; оставшиеся 38 записей относятся к `go1.25.0` stdlib (из них 5 также привязаны к `golang.org/x/net@v0.58.0`, требуют Go `>= 1.26.0` / `1.26.11+`).

@@ -59,6 +59,7 @@ type configPublicResponse struct {
 	TURNUsername   string `json:"turn_username"`
 	TURNPassword   string `json:"turn_password"`
 	EnableIPv6     bool   `json:"enable_ipv6"`
+	StaticVFR      bool   `json:"static_vfr"`
 	QualityPreset  string `json:"quality_preset"`
 	TLSEnabled     bool   `json:"tls_enabled"`
 	TLSPort        int    `json:"tls_port"`
@@ -83,6 +84,7 @@ func handleConfigGetAPI(w http.ResponseWriter, r *http.Request) {
 		TURNTLSServer:  cfg.TURNTLSServer,
 		TURNUsername:   cfg.TURNUsername,
 		EnableIPv6:     cfg.IsIPv6Enabled(),
+		StaticVFR:      cfg.IsStaticVFREnabled(),
 		TLSEnabled:     !cfg.DisableTLS,
 		TLSPort:        cfg.GetTLSPort(),
 		HTTPPort:       cfg.GetHTTPPort(),
@@ -122,6 +124,7 @@ type configUpdateRequest struct {
 	TURNUsername  *string `json:"turn_username"`
 	TURNPassword  *string `json:"turn_password"`
 	EnableIPv6    *bool   `json:"enable_ipv6"`
+	StaticVFR     *bool   `json:"static_vfr"`
 	QualityPreset *string `json:"quality_preset"`
 }
 
@@ -169,6 +172,11 @@ func handleConfigSetAPI(w http.ResponseWriter, r *http.Request) {
 	if req.EnableIPv6 != nil {
 		v := *req.EnableIPv6
 		globalCfg.EnableIPv6 = &v
+	}
+	if req.StaticVFR != nil {
+		v := *req.StaticVFR
+		globalCfg.StaticVFR = &v
+		broadcaster.SetAdaptiveFPS(v)
 	}
 	if req.QualityPreset != nil {
 		p := *req.QualityPreset

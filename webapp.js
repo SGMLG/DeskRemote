@@ -2194,6 +2194,8 @@
                 if (turnUsernameInput) turnUsernameInput.value = data.turn_username || '';
                 if (turnPasswordInput) turnPasswordInput.value = data.turn_password || '';
                 if (enableIPv6Checkbox) enableIPv6Checkbox.checked = data.enable_ipv6 !== false;
+                const staticVfrCb = document.getElementById('staticVfrCheckbox');
+                if (staticVfrCb) staticVfrCb.checked = data.static_vfr !== false;
 
                 if (statusEl) {
                     statusEl.style.color = data.tunnel_token_set ? '#34d399' : 'var(--text-muted)';
@@ -2387,6 +2389,30 @@
                         inp.style.borderColor = 'rgba(255,255,255,0.12)';
                         if (statusEl && statusEl.textContent.startsWith('⚠️')) statusEl.textContent = '';
                     }
+                });
+            }
+            const vfrCheckbox = document.getElementById('staticVfrCheckbox');
+            if (vfrCheckbox) {
+                vfrCheckbox.addEventListener('change', async () => {
+                    const enabled = vfrCheckbox.checked;
+                    if (controlChannel && controlChannel.readyState === 'open') {
+                        try {
+                            controlChannel.send(JSON.stringify({ t: 'static_vfr', static_vfr: enabled }));
+                        } catch (e) {}
+                    } else {
+                        try {
+                            await fetch('/api/config', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'X-PIN': getCurrentPIN() },
+                                body: JSON.stringify({ static_vfr: enabled })
+                            });
+                        } catch (e) {}
+                    }
+                    showQualityToast(
+                        enabled ? '✓ Static VFR включён (экономия трафика на статике)' : 'Static VFR выключен (постоянный CFR)',
+                        'success',
+                        2500
+                    );
                 });
             }
         })();
@@ -4674,6 +4700,10 @@
                                     try { pc.setConfiguration(getPeerConnectionConfig()); } catch(err){}
                                 }
                             }
+                            if (typeof msg.static_vfr === 'boolean') {
+                                const vfrCb = document.getElementById('staticVfrCheckbox');
+                                if (vfrCb) vfrCb.checked = msg.static_vfr;
+                            }
                             if (msg.nat_info) {
                                 hostNatInfo = msg.nat_info;
                                 updateNatDiagnosticsUI();
@@ -5115,6 +5145,7 @@
                         const msg = JSON.parse(event.data);
                         if (msg.t === 'stream_metrics') {
                             currentStreamMetrics = msg;
+                            lastStreamMetricsAt = Date.now();
                         } else if (msg.t === 'layout' && (msg.lang === 'en' || msg.lang === 'ru')) {
                             if (currentLang !== msg.lang) {
                                 currentLang = msg.lang;
@@ -5182,6 +5213,7 @@
         let telemetryDecodeOutputFresh = false;
         let telemetryJitterBufferFresh = false;
         let currentStreamMetrics = null;
+        let lastStreamMetricsAt = 0;
         let lastInboundPacketsReceived = null;
         let lastInboundPacketsLost = null;
         let lastJitterBufferDelay = null;
@@ -5238,6 +5270,7 @@
             telemetryDecodeOutputFresh = false;
             telemetryJitterBufferFresh = false;
             currentStreamMetrics = null;
+            lastStreamMetricsAt = 0;
             lastInboundPacketsReceived = null;
             lastInboundPacketsLost = null;
             lastJitterBufferDelay = null;
@@ -5630,26 +5663,39 @@
                 }
             }
 
-            // 3. Захват экрана и энкодер FFmpeg (Watchdog зависаний)
+            // 3. Захват экрана и энкодер FFmpeg (Watchdog зависаний; static-aware для VFR)
             const timeSinceLastFrame = now - lastFrameArrivedTime;
+            const isStaticVfrActive = Boolean(
+                currentStreamMetrics &&
+                currentStreamMetrics.active &&
+                currentStreamMetrics.dup_frames === false &&
+                lastStreamMetricsAt > 0 &&
+                (now - lastStreamMetricsAt) < 3500
+            );
             if (pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected')) {
-                if (timeSinceLastFrame > 1500) {
-                    requestKeyframe();
-                }
-                if (timeSinceLastFrame > 5500) {
-                    if (nodeStream) nodeStream.className = 'diag-node node-err';
-                    streamMsg = `Кадры не поступают ${(timeSinceLastFrame / 1000).toFixed(1)}с: завис энкодер FFmpeg или заблокирован экран (UAC/D3D11)`;
-                    isFatal = true;
-                    requestKeyframe();
-                } else if (timeSinceLastFrame > 2500) {
-                    if (nodeStream) nodeStream.className = 'diag-node node-warn';
-                    streamMsg = `Задержка кадров ${(timeSinceLastFrame / 1000).toFixed(1)}с: отправлен повторный запрос IDR ключевого кадра`;
-                    isWarning = true;
-                    requestKeyframe();
-                } else {
+                if (isStaticVfrActive && timeSinceLastFrame > 1500) {
                     if (nodeStream) nodeStream.className = 'diag-node node-ok';
                     streamOk = true;
-                    streamMsg = 'Кадры захватываются и кодируются штатно';
+                    streamMsg = 'Статичный экран (VFR): передача приостановлена для экономии трафика';
+                } else {
+                    if (timeSinceLastFrame > 1500) {
+                        requestKeyframe();
+                    }
+                    if (timeSinceLastFrame > 5500) {
+                        if (nodeStream) nodeStream.className = 'diag-node node-err';
+                        streamMsg = `Кадры не поступают ${(timeSinceLastFrame / 1000).toFixed(1)}с: завис энкодер FFmpeg или заблокирован экран (UAC/D3D11)`;
+                        isFatal = true;
+                        requestKeyframe();
+                    } else if (timeSinceLastFrame > 2500) {
+                        if (nodeStream) nodeStream.className = 'diag-node node-warn';
+                        streamMsg = `Задержка кадров ${(timeSinceLastFrame / 1000).toFixed(1)}с: отправлен повторный запрос IDR ключевого кадра`;
+                        isWarning = true;
+                        requestKeyframe();
+                    } else {
+                        if (nodeStream) nodeStream.className = 'diag-node node-ok';
+                        streamOk = true;
+                        streamMsg = 'Кадры захватываются и кодируются штатно';
+                    }
                 }
             } else {
                 if (nodeStream) nodeStream.className = 'diag-node node-warn';
@@ -6188,9 +6234,12 @@
                         }
                         if (statEncQueue) {
                             const speed = Number.isFinite(m.encoder_speed) && m.encoder_speed > 0 ? m.encoder_speed : 1.0;
-                            const actualFps = Number.isFinite(m.encoder_actual_fps) && m.encoder_actual_fps > 0 ? m.encoder_actual_fps.toFixed(1) : (m.fps || 60);
+                            const actualFps = Number.isFinite(m.encoder_actual_fps) && m.encoder_actual_fps > 0 ? m.encoder_actual_fps.toFixed(1) : (m.dup_frames === false ? '0.0' : (m.fps || 60));
                             const lag = Number.isFinite(m.encoder_queue_lag_ms) ? m.encoder_queue_lag_ms : 0;
-                            if (speed < 0.95 || lag > 50) {
+                            const isVfrIdle = Boolean(m.active && m.dup_frames === false && (m.static_idle || (now - lastFrameArrivedTime) > 1000));
+                            if (isVfrIdle) {
+                                statEncQueue.innerHTML = `<span style="color:#34d399; font-weight:600;">VFR статика (${actualFps} FPS) · экономия трафика</span>`;
+                            } else if (speed < 0.95 || lag > 50) {
                                 statEncQueue.innerHTML = `<span style="color:#fb7185; font-weight:600;">${speed.toFixed(2)}x (${actualFps} FPS) · Отставание: ${lag.toFixed(0)} ms!</span>`;
                             } else {
                                 statEncQueue.innerHTML = `<span style="color:#34d399;">${speed.toFixed(2)}x (${actualFps} FPS) · Без отставания (&lt;1 кадра)</span>`;

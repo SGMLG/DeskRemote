@@ -66,6 +66,7 @@ type SignalMessage struct {
 	Preset            string                   `json:"preset,omitempty"`
 	Tier              string                   `json:"tier,omitempty"`
 	DrawMouse         *bool                    `json:"draw_mouse,omitempty"`
+	StaticVFR         *bool                    `json:"static_vfr,omitempty"`
 	LANURL            string                   `json:"lan_url,omitempty"`
 	LANHTTPSURL       string                   `json:"lan_https_url,omitempty"`
 	QoS               string                   `json:"qos,omitempty"`
@@ -158,6 +159,7 @@ func startBackgroundServiceCore(cfg Config) (context.Context, context.CancelFunc
 
 	broadcaster.SetForceDXGI(cfg.ForceDXGI)
 	broadcaster.SetDrawMouse(cfg.DrawMouse)
+	broadcaster.SetAdaptiveFPS(cfg.IsStaticVFREnabled())
 	if cfg.QualityPreset != "" {
 		broadcaster.SetQualityPreset(cfg.QualityPreset)
 	}
@@ -401,6 +403,7 @@ func main() {
 		cfg.DrawMouse = *drawMouseFlag
 	}
 	broadcaster.SetDrawMouse(cfg.DrawMouse)
+	broadcaster.SetAdaptiveFPS(cfg.IsStaticVFREnabled())
 	if cfg.QualityPreset != "" {
 		broadcaster.SetQualityPreset(cfg.QualityPreset)
 	}

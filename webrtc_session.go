@@ -185,6 +185,21 @@ func dispatchControlDataChannelMessage(dc *webrtc.DataChannel, data []byte, canc
 		if inputMsg.DrawMouse != nil {
 			broadcaster.SetDrawMouse(*inputMsg.DrawMouse)
 		}
+	case "static_vfr":
+		if inputMsg.StaticVFR != nil {
+			enabled := *inputMsg.StaticVFR
+			broadcaster.SetAdaptiveFPS(enabled)
+			globalCfgMu.Lock()
+			if globalCfg.PIN != "" {
+				v := enabled
+				globalCfg.StaticVFR = &v
+				updated := globalCfg
+				globalCfgMu.Unlock()
+				_ = saveConfig(updated)
+			} else {
+				globalCfgMu.Unlock()
+			}
+		}
 	case "layout":
 		rawCopy := append([]byte(nil), data...)
 		msgCopy := inputMsg
@@ -464,11 +479,13 @@ func handleSignaling(w http.ResponseWriter, r *http.Request, cfg Config) {
 	if !cfg.DisableTLS {
 		lanHTTPSURL = fmt.Sprintf("https://%s:%d", primaryLAN, cfg.GetTLSPort())
 	}
+	staticVFR := !broadcaster.IsDupFrames()
 	cachedNAT := PeekCachedHostNATInfo()
 	sendWS(SignalMessage{
 		Type:              "auth_ok",
 		SessionToken:      sessionToken,
 		PINChangeRequired: cfg.PINChangeRequired,
+		StaticVFR:         &staticVFR,
 		LANURL:            lanURL,
 		LANHTTPSURL:       lanHTTPSURL,
 		QoS:               "AF41 (WMM Video)",

@@ -45,21 +45,21 @@
 - **Phase 1b (`v2.22.0`, `53752ae`)**:
   - **Двухуровневый локальный TLS (`tls_cert.go`, `http_routes.go`, `.gitignore`)**: долгоживущий Root CA ECDSA P-256 (`ca-cert.pem`, 10 лет, `IsCA=true`, `MaxPathLen=0`, ключ `ca-key.dpapi` под DPAPI + NTFS ACL) + 365-дневный серверный leaf (`cert.pem` / `key.pem`, `IsCA=false`, `≤ 825` дн.), динамическая ротация через `GetCertificate` при смене LAN IP, прозрачная миграция legacy `IsCA=true` `cert.pem`, `/cert.crt` с `X-DeskRemote-TLS-Model: ca-v2`.
   - **Одноразовые ссылки входа в Telegram (`bot.go`, `auth.go`, `webrtc_session.go`, `webapp.js`)**: отказ от отправки постоянного PIN в историю чата; 256-битный одноразовый токен (TTL 3 мин) передаётся в URL-фрагменте `#login=<token>`, сразу очищается через `history.replaceState` и обменивается по `/ws` на 12-часовой `session_token`; замаскировано (`[REDACTED]`) логирование открытого PIN при `/pin <newPIN>`.
-- **Phase 1c (`v2.22.1`)**:
+- **Phase 1c (`v2.22.1`, `1e4a4cd`)**:
   - **Обновление зависимостей и аудит (`go.mod`, `qos_windows.go`)**: `github.com/pion/webrtc/v4` `v4.0.0 → v4.2.29` (перевод `qos_windows.go` с `pion/transport/v3` на `v5`, дефолтный `receiveMTU` стал `1500`), `pion/interceptor` `v0.1.37 → v0.1.53`, `pion/rtp` `v1.8.9 → v1.10.6`, `github.com/gorilla/websocket` `v1.5.3 → v1.5.4-0.20240701034025-d67f41855da4` (закрыт `GO-2026-6278`).
   - **Аудит `govulncheck`**: в `github.com/pion/*` и `github.com/gorilla/websocket` — 0 уязвимостей; оставшиеся находки относятся к stdlib `go1.25.0` и `golang.org/x/net@v0.58.0` (требуют обновления Go toolchain до `1.26.11+`).
 
 ---
 
-## Wave 2 — Мобильные, корпоративные сети и экономия трафика
+## Wave 2 — Мобильные, корпоративные сети и экономия трафика ✅ *(Выполнено в v2.23.0 – v2.24.0)*
 
-- **Wave 2a (`TURN over TLS` + диагностика NAT + IPv6)**:
-  - Поля `turn_tls_server` и `enable_ipv6` в `config.go` / `config_api.go`, нормализация `turns:host:443?transport=tcp` и кнопка `Проверить TURN` в UI (через `addEventListener`).
-  - Удаление `SetNAT1To1IPs` (устраняет `ErrInvalidNAT1To1IPMapping` на ПК с ≥2 интерфейсами) → `SetInterfaceFilter(!isVirtualInterfaceName)` с fallback для VM, сокращение STUN-серверов с 7 до 3, явное управление `UDP4`/`UDP6`.
-  - Двусторонняя диагностика NAT: `nat_probe.go` (RFC 5780 STUN mapping-тест на 1 сокете через `pion/stun/v4`) + JS-классификатор по `pc.getStats()` с fallback для Safari/iOS.
-- **Wave 2b (Статика VFR, `TASK-120`)**:
-  - Включение `dup_frames=false` + `-fps_mode vfr` на DXGI (сохраняя `-rc cbr` на AMF), `ipcMsgDupFrames` (`0x29`).
-  - Wall-clock RTP `Duration`, `minStableFrames = 1` при `!dupFrames` во всех 4 точках `capture.go`, защита `encoderQueueLagMs` и static-aware watchdog / индикация в UI.
+- **Wave 2a (`v2.23.0`, `6ae501b` — `TURN over TLS` + диагностика NAT + IPv6)**:
+  - Поля `turn_tls_server` и `enable_ipv6` (`*bool`, по умолчанию `true`) в `config.go` / `config_api.go`, нормализация `parseTURNURLs` (`turns:` → `?transport=tcp`), единый `ICEServer` и кнопка `Проверить TURN` в `#settingsTunnelView` (через `addEventListener`, без `onclick`).
+  - Удаление `SetNAT1To1IPs` (устраняет `ErrInvalidNAT1To1IPMapping` на ПК с ≥2 интерфейсами) → `SetInterfaceFilter(!isVirtualInterfaceName)` с проверкой `hasPhysicalInterface()` (fallback для VM), сокращение STUN-серверов с 7 до 3, явное управление `UDP4`/`UDP6` через `SetNetworkTypes`.
+  - Двусторонняя диагностика NAT: `nat_probe.go` (RFC 5780 STUN mapping-тест на 1 сокете через `pion/stun/v4`, кэш 5 мин, асинхронное `type: "nat_info"`) + `classifyClientNATFromStats` по `pc.getStats()` с fallback для Safari/mDNS и честная подпись активного маршрута в `#statsCard`.
+- **Wave 2b (`v2.24.0` — Статика VFR, `TASK-120`)**:
+  - `adaptiveFPS` связан с `dupFrames` (`dup_frames=false` + `-fps_mode vfr` по умолчанию на DXGI; при GDI fallback принудительно `dup_frames=true`; `-rc cbr` на AMF сохранён), `static_vfr` в `Config` / API / `auth_ok` / DataChannel `control`, `ipcMsgDupFrames` (`0x29`) для Worker IPC.
+  - Wall-clock RTP `Duration` (`computeVFRSampleDuration`, clamp `[frameDur/2, 2s]`), `minStableFrames = 1` при `!dupFrames` во всех 4 точках `capture.go`, защита `computeEncoderQueueLagMs` (`dup_frames` и `static_idle` в `VideoStreamTelemetry`), static-aware watchdog, зелёный статус в `nodeStream` / `#statEncoderQueue` и переключатель `#staticVfrCheckbox` в `#settingsQualityView`.
 
 ---
 

@@ -149,6 +149,7 @@ type InputMessage struct {
 	Tier      string  `json:"tier,omitempty"`
 	Mode      string  `json:"mode,omitempty"`
 	DrawMouse *bool   `json:"draw_mouse,omitempty"`
+	StaticVFR *bool   `json:"static_vfr,omitempty"`
 	Curtain   *bool   `json:"curtain,omitempty"`
 	Enabled   *bool   `json:"enabled,omitempty"`
 	Screen    *bool   `json:"screen,omitempty"`

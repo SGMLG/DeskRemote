@@ -519,6 +519,18 @@ func (sm *SessionManager) SendDynamicBitrate(kbps int) error {
 	return sm.safeWrite(ipcMsgDynamicBitrate, buf[:])
 }
 
+// SendDupFrames synchronizes the DXGI dup_frames flag (false = Static VFR, true = constant frame duplication).
+func (sm *SessionManager) SendDupFrames(dup bool) error {
+	if sm == nil {
+		return nil
+	}
+	var val byte
+	if dup {
+		val = 1
+	}
+	return sm.safeWrite(ipcMsgDupFrames, []byte{val})
+}
+
 // SendCodec transmits the selected video codec ("h264" or "hevc") to the worker process.
 func (sm *SessionManager) SendCodec(codec string) error {
 	if sm == nil || codec == "" {
@@ -588,6 +600,7 @@ func (sm *SessionManager) handleWorkerConn(conn net.Conn) {
 		cfg := broadcaster.GetConfig()
 		_ = sm.SendQuality(cfg.Width, cfg.Height, cfg.FPS)
 		_ = sm.SendCursor(broadcaster.IsDrawMouse())
+		_ = sm.SendDupFrames(broadcaster.IsDupFrames())
 		preset := broadcaster.GetQualityPreset()
 		if preset != "" {
 			_ = sm.SendPreset(preset)

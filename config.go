@@ -22,6 +22,7 @@ type Config struct {
 	TURNUsername      string   `json:"turn_username,omitempty"`
 	TURNPassword      string   `json:"turn_password,omitempty"`
 	EnableIPv6        *bool    `json:"enable_ipv6,omitempty"`
+	StaticVFR         *bool    `json:"static_vfr,omitempty"`
 	QualityPreset     string   `json:"quality_preset,omitempty"`
 	PINChangeRequired bool     `json:"pin_change_required,omitempty"`
 	FileAccessRoots   []string `json:"file_access_roots,omitempty"`
@@ -34,6 +35,11 @@ type Config struct {
 // IsIPv6Enabled reports whether ICE IPv6 UDP6 host/srflx candidates are enabled (default true).
 func (c Config) IsIPv6Enabled() bool {
 	return c.EnableIPv6 == nil || *c.EnableIPv6
+}
+
+// IsStaticVFREnabled reports whether DXGI static-frame skipping (dup_frames=false + -fps_mode vfr) is enabled (default true).
+func (c Config) IsStaticVFREnabled() bool {
+	return c.StaticVFR == nil || *c.StaticVFR
 }
 
 // GetTunnelProtocol returns the normalized cloudflared transport protocol ("auto", "quic", or "http2").

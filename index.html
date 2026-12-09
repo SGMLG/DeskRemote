@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="DeskRemote">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     <link rel="apple-touch-icon" href="/icon.svg">
-    <link rel="stylesheet" href="./webapp.css?v=2.23.0">
+    <link rel="stylesheet" href="./webapp.css?v=2.24.0">
     <script>
         (function() {
             var t = 'classic';
@@ -363,7 +363,7 @@
                             <span>DeskRemote</span>
                         </div>
                         <div class="settings-row-right">
-                            <span class="version-badge">v2.23.0</span>
+                            <span class="version-badge">v2.24.0</span>
                         </div>
                     </div>
 
@@ -492,7 +492,7 @@
                     </div>
                 </div>
 
-                <div class="settings-section" style="margin-bottom: 0;">
+                <div class="settings-section">
                     <div class="settings-section-title">ЧАСТОТА КАДРОВ (FPS)</div>
                     <div class="settings-grid-fps">
                         <button type="button" class="settings-opt-btn" onclick="selectSettingFPS(30, this)">30</button>
@@ -506,6 +506,22 @@
                                    onfocus="this.style.borderColor='var(--primary-glow)'" 
                                    onblur="this.style.borderColor='rgba(255,255,255,0.1)'"
                                    onkeydown="if(event.key==='Enter'){applyCustomFPS(this);}">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="settings-section" style="margin-bottom: 0;">
+                    <div class="settings-section-title">ЭКОНОМИЯ ТРАФИКА (VFR)</div>
+                    <div style="display:flex; align-items:flex-start; gap:10px; padding:10px 12px; border-radius:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1);">
+                        <input type="checkbox" id="staticVfrCheckbox" name="static_vfr" checked aria-describedby="staticVfrHint"
+                               style="width:18px; height:18px; margin-top:2px; accent-color:#34d399; cursor:pointer; flex-shrink:0;">
+                        <div style="display:flex; flex-direction:column; gap:3px;">
+                            <label for="staticVfrCheckbox" style="font-size:12px; font-weight:600; color:#fff; cursor:pointer;">
+                                Экономия трафика на статике (VFR)
+                            </label>
+                            <span id="staticVfrHint" style="font-size:11px; color:var(--text-muted); line-height:1.35;">
+                                Пропускает дубликаты неизменного рабочего стола DXGI (<code style="color:#a5b4fc;">dup_frames=false</code>), снижая битрейт и нагрузку GPU/CPU в простое.
+                            </span>
                         </div>
                     </div>
                 </div>
@@ -1231,6 +1247,6 @@
         </div>
     </div>
 
-    <script src="./webapp.js?v=2.23.0"></script></script></script></script></script></script>
+    <script src="./webapp.js?v=2.24.0"></script></script></script></script></script></script>
 </body>
 </html>

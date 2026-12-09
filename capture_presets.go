@@ -60,6 +60,8 @@ type VideoStreamTelemetry struct {
 	EncoderActualBitrateKbps  float64 `json:"encoder_actual_bitrate_kbps"`
 	EncoderQueueLagMs         float64 `json:"encoder_queue_lag_ms"`
 	IsHardwareEncoder         bool    `json:"is_hardware"`
+	DupFrames                 bool    `json:"dup_frames"`
+	StaticIdle                bool    `json:"static_idle"`
 	CaptureEncodeP50Ms        float64 `json:"capture_encode_p50_ms"`
 	CaptureEncodeP95Ms        float64 `json:"capture_encode_p95_ms"`
 }

@@ -29,6 +29,7 @@ const (
 	ipcMsgCursor         byte = 0x24 // Service -> Worker: [1B: 1 or 0]
 	ipcMsgPreset         byte = 0x27 // Service -> Worker: [preset string]
 	ipcMsgDynamicBitrate byte = 0x28 // Service -> Worker: [kbps 4B uint32]
+	ipcMsgDupFrames      byte = 0x29 // Service -> Worker: [1B: 1 (CFR dup) or 0 (VFR static)]
 	ipcMsgCodec          byte = 0x2A // Service -> Worker: [codec string: "h264"|"hevc"]
 	ipcMsgPing         byte = 0x30 // Ping
 	ipcMsgPong         byte = 0x31 // Pong
@@ -277,6 +278,13 @@ func runSessionWorker(ipcAddr, token string, sessionID uint32) (err error) {
 			if len(payload) >= 4 {
 				kbps := int(binary.BigEndian.Uint32(payload[0:4]))
 				broadcaster.SetDynamicBitrate(kbps)
+			}
+
+		case ipcMsgDupFrames:
+			if len(payload) >= 1 {
+				dup := payload[0] != 0
+				logToFile(fmt.Sprintf("[Worker] Переключение Static VFR / dup_frames: dup_frames=%v", dup))
+				broadcaster.SetDupFrames(dup)
 			}
 
 		case ipcMsgCodec:

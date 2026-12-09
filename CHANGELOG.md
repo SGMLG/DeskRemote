@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.24.0] - 2026-12-09
+
+### Added & Improved (Wave 2b — Реальное снижение трафика на статике Static VFR, TASK-120)
+- **Честный DXGI Static VFR (`dup_frames=false` + `-fps_mode vfr`) ([capture.go](file:///c:/DeskRemote/capture.go), [capture_presets.go](file:///c:/DeskRemote/capture_presets.go), [config.go](file:///c:/DeskRemote/config.go), [config_api.go](file:///c:/DeskRemote/config_api.go), [main.go](file:///c:/DeskRemote/main.go))**:
+  - `adaptiveFPS` жёстко связан с `dupFrames` (`dupFrames = false` по умолчанию на DXGI при `static_vfr = true`; при GDI fallback `dupFrames` принудительно выставляется в `true`). Настройки `static_vfr` добавлены в `Config`, `GET/POST /api/config`, `auth_ok` и DataChannel `control` (`{ t: "static_vfr", static_vfr: bool }`).
+  - При `!isGDI && !dupFrames` к аргументам FFmpeg добавляется `-fps_mode vfr` рядом с `ddagrab=...:dup_frames=false` (для AMF сохранён `-rc cbr`).
+  - Добавлена функция `computeVFRSampleDuration`: в H.264 и HEVC циклах чтения при `!dupFrames && framesCount > 1` передаётся реальный wall-clock RTP `Duration`, ограниченный диапазоном `[frameDur/2, 2s]`.
+  - Порог подтверждения стабильности новой конфигурации (`minStableFrames`) снижен с `30` до `1` при `!dupFrames` во всех 4 точках (H.264 и HEVC), чтобы статичный рабочий стол не вызывал ложный откат.
+  - Добавлена защита `computeEncoderQueueLagMs`: при паузе `out_time_us` или выходе из простоя `> 250 мс` в VFR-режиме опорное время перепривязывается, исключая ложный рост `encoder_queue_lag_ms`; в `VideoStreamTelemetry` добавлены `dup_frames` и `static_idle`.
+  - Подтверждён static-aware fallback в `RequestKeyframe()`: при `!dupFrames && framesSinceIDR == 0 && len(lastIDR) > 0` и простое `> 1.5 с` (как и при старте) повторно отправляются `SPS+PPS+lastIDR` (или `VPS+SPS+PPS+lastIDR` для HEVC) с `Duration: 0`, не сбрасывая `static_idle`.
+- **Синхронизация Worker IPC в режиме службы ([worker_windows.go](file:///c:/DeskRemote/worker_windows.go), [service_windows.go](file:///c:/DeskRemote/service_windows.go), [input_windows.go](file:///c:/DeskRemote/input_windows.go), [webrtc_session.go](file:///c:/DeskRemote/webrtc_session.go))**:
+  - Добавлен опкод `ipcMsgDupFrames` (`0x29`) и `SessionManager.SendDupFrames(dup)` с отправкой при переключении `SetDupFrames` (в режиме `externalSource`) и автоматической ресинхронизацией при переподключении Worker.
+- **UI и static-aware watchdog ([index.html](file:///c:/DeskRemote/index.html), [webapp.js](file:///c:/DeskRemote/webapp.js))**:
+  - В `#settingsQualityView` добавлен переключатель `Экономия трафика на статике (VFR)` (`#staticVfrCheckbox`, `addEventListener('change', ...)`, без `onclick`).
+  - В `updateDiagnostics` при активных свежих метриках (`< 3.5 с`) и `dup_frames === false` отсутствие новых кадров не считается фризом, не вызывает спам `requestKeyframe()` и отображает зелёный статус VFR-статики в `nodeStream` и `#statEncoderQueue` (пороги `> 2500` / `> 5500` для активного CFR-режима сохранены).
+- **Документация и тесты ([network_adaptation_test.go](file:///c:/DeskRemote/network_adaptation_test.go), [implementation_plan.md](file:///c:/DeskRemote/implementation_plan.md), [TASKS_150.md](file:///c:/DeskRemote/TASKS_150.md), [PROJECT_STATUS.md](file:///c:/DeskRemote/PROJECT_STATUS.md))**:
+  - Добавлены unit-тесты `TestStaticVFRHelpersAndIPC` (wall-clock `computeVFRSampleDuration`, защита `computeEncoderQueueLagMs`, связь `SetAdaptiveFPS`/`SetDupFrames`, GDI-ограничение, static-idle `RequestKeyframe` и round-trip `ipcMsgDupFrames 0x29`).
+
 ## [2.23.0] - 2026-12-09
 
 ### Added & Improved (Wave 2a — TURN over TLS 443, диагностика NAT через `pion/stun/v4` и IPv6)

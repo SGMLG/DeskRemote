@@ -200,8 +200,8 @@ var broadcaster = &ScreenBroadcaster{
 	fallbackListeners: make(map[int]func(oldRes string, oldFps int, errMsg string)),
 	appliedListeners:  make(map[int]func(res string, fps int)),
 	drawMouse:         false, // Ultra-low latency: local client cursor with draw_mouse=0
-	dupFrames:         true,  // Adaptive frame duplication (ddagrab dup_frames)
-	adaptiveFPS:       true,  // Content-Adaptive Static FPS Clamping
+	dupFrames:         false, // Static VFR enabled by default on DXGI (forced true on GDI fallback)
+	adaptiveFPS:       true,  // Content-Adaptive Static FPS Clamping (linked with !dupFrames)
 	lastUserActivity:  time.Now().UnixNano(),
 	videoCodec:        "h264",
 	preferredCodec:    "auto",
@@ -267,6 +267,13 @@ func (b *ScreenBroadcaster) GetVideoStreamTelemetry() VideoStreamTelemetry {
 	metrics.EncoderActualBitrateKbps = b.encoderActualBitrate
 	metrics.EncoderQueueLagMs = b.encoderQueueLagMs
 	metrics.IsHardwareEncoder = b.isHardwareEncoder
+	if metrics.Active {
+		metrics.DupFrames = b.streamTelemetry.DupFrames
+		metrics.StaticIdle = !metrics.DupFrames && !b.lastOutputFrameAt.IsZero() && time.Since(b.lastOutputFrameAt) > 1000*time.Millisecond
+	} else {
+		metrics.DupFrames = b.dupFrames
+		metrics.StaticIdle = false
+	}
 	metrics.CaptureEncodeP50Ms = telemetryPercentileMs(b.captureEncodeDurations, 0.50)
 	metrics.CaptureEncodeP95Ms = telemetryPercentileMs(b.captureEncodeDurations, 0.95)
 	return metrics
@@ -410,16 +417,85 @@ func (b *ScreenBroadcaster) IsGPUScaleDisabled() bool {
 	return b.gpuScaleDisabled
 }
 
+// computeVFRSampleDuration returns wall-clock RTP sample duration clamped to [baseFrameDur/2, 2s]
+// when Static VFR (dup_frames=false) is active after the initial frame; otherwise returns baseFrameDur.
+func computeVFRSampleDuration(elapsed, baseFrameDur time.Duration, dupFrames bool, framesCount int) time.Duration {
+	if dupFrames || framesCount <= 1 || elapsed <= 0 {
+		return baseFrameDur
+	}
+	minDur := baseFrameDur / 2
+	if minDur <= 0 {
+		minDur = time.Millisecond
+	}
+	const maxDur = 2 * time.Second
+	if elapsed < minDur {
+		return minDur
+	}
+	if elapsed > maxDur {
+		return maxDur
+	}
+	return elapsed
+}
+
+// computeEncoderQueueLagMs computes pipeline lag from FFmpeg -progress out_time_us counters.
+// In Static VFR mode (dupFrames == false), stalled out_time_us or post-idle jumps >250ms re-anchor
+// the clock and return 0 so static desktop pauses are never reported as encoder backlog.
+func computeEncoderQueueLagMs(
+	dupFrames bool,
+	now, firstProgressTime, lastOutAdvanceAt time.Time,
+	firstOutTimeUs, prevOutTimeUs, currentOutTimeUs int64,
+) (lagMs float64, newFirstTime time.Time, newFirstOutUs int64, newLastAdvance time.Time) {
+	newFirstTime = firstProgressTime
+	newFirstOutUs = firstOutTimeUs
+	newLastAdvance = lastOutAdvanceAt
+
+	if !dupFrames {
+		if currentOutTimeUs <= prevOutTimeUs {
+			if currentOutTimeUs > 0 {
+				return 0, now, currentOutTimeUs, lastOutAdvanceAt
+			}
+			return 0, firstProgressTime, firstOutTimeUs, lastOutAdvanceAt
+		}
+		if !lastOutAdvanceAt.IsZero() && now.Sub(lastOutAdvanceAt) > 250*time.Millisecond {
+			return 0, now, currentOutTimeUs, now
+		}
+		newLastAdvance = now
+	} else if currentOutTimeUs > prevOutTimeUs {
+		newLastAdvance = now
+	}
+
+	if !newFirstTime.IsZero() && currentOutTimeUs > newFirstOutUs {
+		elapsedWallMs := float64(now.Sub(newFirstTime).Milliseconds())
+		elapsedStreamMs := float64(currentOutTimeUs-newFirstOutUs) / 1000.0
+		lagMs = elapsedWallMs - elapsedStreamMs
+		if lagMs < 0 {
+			lagMs = 0
+		}
+	}
+	return lagMs, newFirstTime, newFirstOutUs, newLastAdvance
+}
+
 // SetDupFrames configures whether DXGI ddagrab duplicates static frames to maintain exact frame rate.
-// When false, FFmpeg ddagrab skips duplicate frames on static screens, cutting encoder GPU/CPU load.
+// When false, FFmpeg ddagrab skips duplicate frames on static screens (-fps_mode vfr), cutting bitrate and GPU/CPU load.
 func (b *ScreenBroadcaster) SetDupFrames(dup bool) {
 	b.mu.Lock()
-	if b.dupFrames == dup {
+	if b.dupFrames == dup && b.adaptiveFPS == !dup {
 		b.mu.Unlock()
 		return
 	}
 	b.dupFrames = dup
-	b.scheduleRestartLocked()
+	b.adaptiveFPS = !dup
+	if b.externalSource {
+		b.mu.Unlock()
+		if globalSessionMgr != nil {
+			_ = globalSessionMgr.SendDupFrames(dup)
+		}
+		logToFile(fmt.Sprintf("[Capture] Передача режима Static VFR в Worker IPC: dup_frames=%v", dup))
+		return
+	}
+	if b.running || b.cmd != nil {
+		b.scheduleRestartLocked()
+	}
 	logToFile(fmt.Sprintf("[Capture] Переключение режима дублирования кадров DXGI: dup_frames=%v (debounce)", dup))
 	b.mu.Unlock()
 }
@@ -658,11 +734,9 @@ func (b *ScreenBroadcaster) IsUserActive(timeout time.Duration) bool {
 	return time.Since(time.Unix(0, last)) <= timeout
 }
 
-// SetAdaptiveFPS enables or disables dynamic frame rate decimation during static scenes.
+// SetAdaptiveFPS enables or disables Content-Adaptive Static FPS Clamping by toggling DXGI dup_frames (!enabled).
 func (b *ScreenBroadcaster) SetAdaptiveFPS(enabled bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.adaptiveFPS = enabled
+	b.SetDupFrames(!enabled)
 }
 
 // IsAdaptiveFPS returns whether dynamic frame rate decimation during static scenes is enabled.
@@ -1472,6 +1546,9 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	drawMouse := b.drawMouse
 	dupFrames := b.dupFrames
 	isGDI := b.isGdiActive
+	if isGDI {
+		dupFrames = true // GDI gdigrab has no duplicate-frame skipping; keep constant frame duplication
+	}
 	b.mu.Unlock()
 
 	targetFPS := cfg.FPS
@@ -1594,6 +1671,9 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 			"-probesize", "32",
 			"-analyzeduration", "0",
 			"-filter_complex", filterComplex,
+		}
+		if !dupFrames {
+			cmdArgs = append(cmdArgs, "-fps_mode", "vfr")
 		}
 		if !isZeroCopyVRAM {
 			cmdArgs = append(cmdArgs, "-sws_flags", "fast_bilinear")
@@ -1736,7 +1816,9 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 			var currentDup int64
 			var currentBitrate float64
 			var currentOutTimeUs int64
+			var prevOutTimeUs int64
 			firstProgressTime := time.Time{}
+			lastOutAdvanceAt := time.Time{}
 			firstOutTimeUs := int64(0)
 
 			for scanner.Scan() {
@@ -1778,14 +1860,16 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 					}
 				} else if strings.HasPrefix(trimmed, "progress=") {
 					var lagMs float64
-					if !firstProgressTime.IsZero() && currentOutTimeUs > firstOutTimeUs {
-						elapsedWallMs := float64(time.Since(firstProgressTime).Milliseconds())
-						elapsedStreamMs := float64(currentOutTimeUs-firstOutTimeUs) / 1000.0
-						lagMs = elapsedWallMs - elapsedStreamMs
-						if lagMs < 0 {
-							lagMs = 0
-						}
-					}
+					lagMs, firstProgressTime, firstOutTimeUs, lastOutAdvanceAt = computeEncoderQueueLagMs(
+						dupFrames,
+						time.Now(),
+						firstProgressTime,
+						lastOutAdvanceAt,
+						firstOutTimeUs,
+						prevOutTimeUs,
+						currentOutTimeUs,
+					)
+					prevOutTimeUs = currentOutTimeUs
 					b.updateEncoderRuntimeStats(currentFps, currentSpeed, currentDrop, currentDup, currentBitrate, lagMs)
 				} else if strings.HasPrefix(trimmed, "frame=") || strings.HasPrefix(trimmed, "total_size=") || strings.HasPrefix(trimmed, "out_time=") || strings.HasPrefix(trimmed, "out_time_ms=") || strings.HasPrefix(trimmed, "stream_") {
 					// Known progress protocol keys, do not log to file
@@ -1829,6 +1913,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		VBVBufferKbps:     bCfg.BufsizeKbps,
 		ZeroCopy:          isZeroCopyVRAM,
 		IsHardwareEncoder: isHW,
+		DupFrames:         dupFrames,
 	})
 
 	defer func() {
@@ -1869,7 +1954,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 	}()
 
 	if activeCodec == "hevc" {
-		b.runHEVCReaderLoop(ctx, stdout, targetFPS, effectiveW, effectiveH, captureMethod, isTesting, gen, cfg, stableCfg, prevCfg, &stderrMu, &lastStderr, fallbackToNextLevel)
+		b.runHEVCReaderLoop(ctx, stdout, targetFPS, effectiveW, effectiveH, captureMethod, dupFrames, isTesting, gen, cfg, stableCfg, prevCfg, &stderrMu, &lastStderr, fallbackToNextLevel)
 		return
 	}
 
@@ -1882,8 +1967,14 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 		b.handleSessionFailure(ctx, isTesting, stableCfg, prevCfg, cfg, fmt.Sprintf("parser error: %v", err))
 		return
 	}
-	logToFile(fmt.Sprintf("[Capture] H.264 поток успешно запущен (%d FPS, захват: %s)", targetFPS, captureMethod))
+	logToFile(fmt.Sprintf("[Capture] H.264 поток успешно запущен (%d FPS, захват: %s, dup_frames=%v)", targetFPS, captureMethod, dupFrames))
 
+	minStableFrames := 30
+	if !dupFrames {
+		minStableFrames = 1
+	}
+	baseFrameDur := calculateSampleDuration(targetFPS)
+	var lastFrameWallTime time.Time
 	framesCount := 0
 	markedStable := false
 	var pendingSPS, pendingPPS []byte
@@ -1912,7 +2003,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 					return
 				}
 			}
-			if ctx.Err() == nil && (!markedStable || framesCount < 30) {
+			if ctx.Err() == nil && (!markedStable || framesCount < minStableFrames) {
 				stderrMu.Lock()
 				errDetail := lastStderr
 				stderrMu.Unlock()
@@ -1990,7 +2081,7 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 			if framesCount%120 == 0 {
 				logToFile(fmt.Sprintf("[Capture] Поток активен: передано %d кадров (%d FPS)", framesCount, targetFPS))
 			}
-			if isTesting && !markedStable && framesCount >= 30 {
+			if isTesting && !markedStable && framesCount >= minStableFrames {
 				b.mu.Lock()
 				if b.generation == gen && b.isTestingConfig {
 					b.stableConfig = cfg
@@ -2001,7 +2092,13 @@ func (b *ScreenBroadcaster) runCaptureSession(ctx context.Context, gen int) {
 				}
 				b.mu.Unlock()
 			}
-			duration = calculateSampleDuration(targetFPS)
+			nowFrame := time.Now()
+			var elapsed time.Duration
+			if !lastFrameWallTime.IsZero() {
+				elapsed = nowFrame.Sub(lastFrameWallTime)
+			}
+			lastFrameWallTime = nowFrame
+			duration = computeVFRSampleDuration(elapsed, baseFrameDur, dupFrames, framesCount)
 		}
 
 		b.broadcastSample(media.Sample{
@@ -2017,6 +2114,7 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 	targetFPS int,
 	effectiveW, effectiveH int,
 	captureMethod string,
+	dupFrames bool,
 	isTesting bool,
 	gen int,
 	cfg, stableCfg, prevCfg CaptureConfig,
@@ -2033,8 +2131,14 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 		b.handleSessionFailure(ctx, isTesting, stableCfg, prevCfg, cfg, fmt.Sprintf("hevc parser error: %v", err))
 		return
 	}
-	logToFile(fmt.Sprintf("[Capture] HEVC поток успешно запущен (%d FPS, захват: %s)", targetFPS, captureMethod))
+	logToFile(fmt.Sprintf("[Capture] HEVC поток успешно запущен (%d FPS, захват: %s, dup_frames=%v)", targetFPS, captureMethod, dupFrames))
 
+	minStableFrames := 30
+	if !dupFrames {
+		minStableFrames = 1
+	}
+	baseFrameDur := calculateSampleDuration(targetFPS)
+	var lastFrameWallTime time.Time
 	framesCount := 0
 	markedStable := false
 	var pendingVPS, pendingSPS, pendingPPS []byte
@@ -2063,7 +2167,7 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 					return
 				}
 			}
-			if ctx.Err() == nil && (!markedStable || framesCount < 30) {
+			if ctx.Err() == nil && (!markedStable || framesCount < minStableFrames) {
 				stderrMu.Lock()
 				errDetail := *lastStderr
 				stderrMu.Unlock()
@@ -2157,7 +2261,7 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 			if framesCount%120 == 0 {
 				logToFile(fmt.Sprintf("[Capture] HEVC поток активен: передано %d кадров (%d FPS)", framesCount, targetFPS))
 			}
-			if isTesting && !markedStable && framesCount >= 30 {
+			if isTesting && !markedStable && framesCount >= minStableFrames {
 				b.mu.Lock()
 				if b.generation == gen && b.isTestingConfig {
 					b.stableConfig = cfg
@@ -2168,7 +2272,13 @@ func (b *ScreenBroadcaster) runHEVCReaderLoop(
 				}
 				b.mu.Unlock()
 			}
-			duration = calculateSampleDuration(targetFPS)
+			nowFrame := time.Now()
+			var elapsed time.Duration
+			if !lastFrameWallTime.IsZero() {
+				elapsed = nowFrame.Sub(lastFrameWallTime)
+			}
+			lastFrameWallTime = nowFrame
+			duration = computeVFRSampleDuration(elapsed, baseFrameDur, dupFrames, framesCount)
 		}
 
 		b.broadcastSample(media.Sample{
