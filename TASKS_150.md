@@ -422,7 +422,7 @@
 132. **TASK-132** (`Backend/Curtain`): Улучшить надежность драйвера шторки экрана [curtain_windows.go](file:///c:/DeskRemote/curtain_windows.go) при блокировке рабочей станции (Session Lock / Win+L).
 133. **TASK-133** (`Backend/Service`): Добавить проверку целостности IPC канала между Session 0 ([service_windows.go](file:///c:/DeskRemote/service_windows.go)) и воркером сеанса пользователя ([worker_windows.go](file:///c:/DeskRemote/worker_windows.go)) с авто-перезапуском при сбое.
 134. **TASK-134** (`Backend/Tunnel`): Реализовать автоматический перезапуск процесса `cloudflared.exe` при падении туннеля с экспоненциальной задержкой (Exponential Backoff). ✅ *(Выполнено в v2.20.2: backoff 2–60 с ±20% jitter + двухконтурный авто-фоллбэк QUIC → HTTP/2 + фактический `GetHTTPPort()`)*
-135. **TASK-135** (`Backend/Config`): Реализовать шифрование чувствительных параметров в `config.json` (токен Cloudflare, пароль TURN) с использованием Windows DPAPI (`CryptProtectData`).
+135. **TASK-135** (`Backend/Config`): Реализовать шифрование чувствительных параметров в `config.json` (токен Cloudflare, пароль TURN) с использованием Windows DPAPI (`CryptProtectData`). ✅ *(Выполнено в v2.21.2: `dpapi_windows.go`, `tunnel_token`/`telegram_bot_token`/`turn_password` под DPAPI `LOCAL_MACHINE` с прозрачной миграцией + NTFS ACL)*
 
 ---
 
@@ -435,7 +435,7 @@
 140. **TASK-140** (`Testing/E2E`): Добавить тест проверки пропускной способности двустороннего обмена файлами (Upload / Download) с проверкой контрольных сумм SHA-256.
 141. **TASK-141** (`Testing/Bench`): Добавить бенчмарк-тест аллокаций памяти при обработке NAL-юнитов H.264/HEVC в кольцевом буфере `capture.go`.
 142. **TASK-142** (`Security/Headers`): Усилить Content Security Policy в [http_routes.go:43](file:///c:/DeskRemote/http_routes.go#L43): изолировать `script-src` и явно объявить `worker-src 'self' blob:`.
-143. **TASK-143** (`Security/Auth`): Реализовать защиту от атак перебором PIN-кода (Rate Limiting с экспоненциальной задержкой после 3 неверных попыток).
+143. **TASK-143** (`Security/Auth`): Реализовать защиту от атак перебором PIN-кода (Rate Limiting с экспоненциальной задержкой после 3 неверных попыток). ✅ *(Выполнено в v2.21.2: глобальный кросс-IP backoff для внешних попыток `1s → 2s → 4s → 8s → 16s → cap 30s`, decay 15 мин, `localhost`/LAN исключены)*
 144. **TASK-144** (`Security/Files`): Добавить валидацию путей в [files_api.go](file:///c:/DeskRemote/files_api.go) для предотвращения атак обхода директорий (Path Traversal / `..\`) при обращении к скрытым системным папкам Windows.
 145. **TASK-145** (`Security/API`): Закрыть все отладочные эндпоинты авторизацией по заголовку `X-PIN`.
 146. **TASK-146** (`Pipeline/Build`): Обновить сборочный скрипт [build.ps1](file:///c:/DeskRemote/build.ps1) для автоматической генерации хэш-сумм SHA-256 релизного бинарника и проверки версии.

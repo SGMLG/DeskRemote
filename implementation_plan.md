@@ -29,7 +29,7 @@
   - Управляемый `PlayoutDelayController` (`PlayoutModeDisabled` / `PlayoutModeLANZero` / 30-пакетный `PlayoutModeWANReset`) с серверной валидацией `IsPrivateOrLocalIP`.
   - Адаптивный клиентский джиттер-буфер: `0 ms` только на подтверждённом приватном LAN (`RTT ≤ 5 мс`, исключая global IPv6 `2000::/3` и VPN), на WAN — `clamp(25..80 мс, jitter * 2 + RTT)` с гистерезисом `≥ 5 мс` (или `auto`), аудио catch-up порог `0.04 с` (LAN) / `0.15 с` (WAN).
   - Разделение DataChannel на `input-mouse` (`ordered: false, maxRetransmits: 0`, только `mm`/`mrel`) и `control` (`ordered: true`, клики, клавиатура, управление, телеметрия, legacy `"input"`), сброс `flushTrackpadDelta()` перед `md`/`mu`, унификация серверных обработчиков.
-- **Wave 1d (`v2.21.1`)**:
+- **Wave 1d (`v2.21.1`, `14a7c6d`)**:
   - Изоляция `peerSession` по монотонному поколению `activeGen`, 2-секундное grace-окно на `PeerConnectionStateDisconnected`, поддержка `ice_restart` и `reset_pc` на активном WebSocket.
   - Клиентская state-machine восстановления ICE (`disconnected` → grace 2 с → `triggerIceRestart()` с таймаутом 6 с → `reset_pc` + пересоздание `PeerConnection`), обнуление обработчиков старого `pc`.
   - WebSocket exponential backoff (`1s → 30s`, jitter `±25%`), **pong-watchdog (35 с)** для half-open сокетов, реакция на события `online` / `navigator.connection.change`.
@@ -37,13 +37,17 @@
 
 ---
 
-## Phase 1 — Безопасность *(рекомендуется следующей, перед Wave 2a)*
+## Phase 1 — Безопасность ✅ *(Выполнено в v2.21.2 – v2.22.1)*
 
-- **Двухуровневый локальный TLS (`tls_cert.go`)**: долгоживущий Root CA (ключ под ACL в `%ProgramData%` или DPAPI) + серверный leaf ≤ 825 дней с прозрачным перевыпуском при смене LAN IP и уведомлением о миграции.
-- **Глобальный rate-limiting попыток PIN (`TASK-143`)**: экспоненциальный backoff по попыткам со всех внешних IP без жёсткой блокировки владельца (исключение для localhost/LAN).
-- **Безопасная авторизация в Telegram-боте (`bot.go`)**: отказ от открытого PIN в сообщениях и `/pin` в пользу одноразовой ссылки с коротким TTL.
-- **Шифрование секретов конфигурации (`TASK-135`)**: защита токена Cloudflare Tunnel, паролей TURN/TLS и секретов в `config.json` через Windows DPAPI.
-- **Аудит зависимостей**: прогон `govulncheck` и обновление `github.com/pion/webrtc/v4` до актуального `v4.x`.
+- **Phase 1a (`v2.21.2`, `4c72a10`)**:
+  - **Шифрование секретов `config.json` через Windows DPAPI (`TASK-135`, `dpapi_windows.go`, `config.go`)**: прозрачная миграция и шифрование `tunnel_token`, `telegram_bot_token` и `turn_password` (`CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN`, энтропия `DeskRemote-DPAPI-v1`, префикс `dpapi:`, fail-closed на повреждённых блоках) + ограничение NTFS ACL `restrictFileACLToPrivileged` (`SYSTEM`, `Administrators`, текущий пользователь). `pin` оставлен открытым для Quick Start / `tests/test_e2e.py`.
+  - **Глобальный прогрессивный rate-limiting попыток PIN (`TASK-143`, `auth.go`)**: кросс-IP backoff после 3 неверных внешних попыток (`1s → 2s → 4s → 8s → 16s → cap 30s`, затухание 15 мин) с полным исключением `localhost` и приватных LAN.
+- **Phase 1b (`v2.22.0`, `53752ae`)**:
+  - **Двухуровневый локальный TLS (`tls_cert.go`, `http_routes.go`, `.gitignore`)**: долгоживущий Root CA ECDSA P-256 (`ca-cert.pem`, 10 лет, `IsCA=true`, `MaxPathLen=0`, ключ `ca-key.dpapi` под DPAPI + NTFS ACL) + 365-дневный серверный leaf (`cert.pem` / `key.pem`, `IsCA=false`, `≤ 825` дн.), динамическая ротация через `GetCertificate` при смене LAN IP, прозрачная миграция legacy `IsCA=true` `cert.pem`, `/cert.crt` с `X-DeskRemote-TLS-Model: ca-v2`.
+  - **Одноразовые ссылки входа в Telegram (`bot.go`, `auth.go`, `webrtc_session.go`, `webapp.js`)**: отказ от отправки постоянного PIN в историю чата; 256-битный одноразовый токен (TTL 3 мин) передаётся в URL-фрагменте `#login=<token>`, сразу очищается через `history.replaceState` и обменивается по `/ws` на 12-часовой `session_token`; замаскировано (`[REDACTED]`) логирование открытого PIN при `/pin <newPIN>`.
+- **Phase 1c (`v2.22.1`)**:
+  - **Обновление зависимостей и аудит (`go.mod`, `qos_windows.go`)**: `github.com/pion/webrtc/v4` `v4.0.0 → v4.2.29` (перевод `qos_windows.go` с `pion/transport/v3` на `v5`, дефолтный `receiveMTU` стал `1500`), `pion/interceptor` `v0.1.37 → v0.1.53`, `pion/rtp` `v1.8.9 → v1.10.6`, `github.com/gorilla/websocket` `v1.5.3 → v1.5.4-0.20240701034025-d67f41855da4` (закрыт `GO-2026-6278`).
+  - **Аудит `govulncheck`**: в `github.com/pion/*` и `github.com/gorilla/websocket` — 0 уязвимостей; оставшиеся находки относятся к stdlib `go1.25.0` и `golang.org/x/net@v0.58.0` (требуют обновления Go toolchain до `1.26.11+`).
 
 ---
 
@@ -52,7 +56,7 @@
 - **Wave 2a (`TURN over TLS` + диагностика NAT + IPv6)**:
   - Поля `turn_tls_server` и `enable_ipv6` в `config.go` / `config_api.go`, нормализация `turns:host:443?transport=tcp` и кнопка `Проверить TURN` в UI (через `addEventListener`).
   - Удаление `SetNAT1To1IPs` (устраняет `ErrInvalidNAT1To1IPMapping` на ПК с ≥2 интерфейсами) → `SetInterfaceFilter(!isVirtualInterfaceName)` с fallback для VM, сокращение STUN-серверов с 7 до 3, явное управление `UDP4`/`UDP6`.
-  - Двусторонняя диагностика NAT: `nat_probe.go` (RFC 5780 STUN mapping-тест на 1 сокете через `pion/stun/v3`) + JS-классификатор по `pc.getStats()` с fallback для Safari/iOS.
+  - Двусторонняя диагностика NAT: `nat_probe.go` (RFC 5780 STUN mapping-тест на 1 сокете через `pion/stun/v4`) + JS-классификатор по `pc.getStats()` с fallback для Safari/iOS.
 - **Wave 2b (Статика VFR, `TASK-120`)**:
   - Включение `dup_frames=false` + `-fps_mode vfr` на DXGI (сохраняя `-rc cbr` на AMF), `ipcMsgDupFrames` (`0x29`).
   - Wall-clock RTP `Duration`, `minStableFrames = 1` при `!dupFrames` во всех 4 точках `capture.go`, защита `encoderQueueLagMs` и static-aware watchdog / индикация в UI.

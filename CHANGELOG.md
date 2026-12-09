@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.22.1] - 2026-12-09
+
+### Security & Maintenance (Phase 1c — Обновление Pion WebRTC v4, `govulncheck` и синхронизация документации)
+- **Обновление WebRTC-стека и зависимостей ([go.mod](file:///c:/DeskRemote/go.mod), [go.sum](file:///c:/DeskRemote/go.sum), [qos_windows.go](file:///c:/DeskRemote/qos_windows.go))**:
+  - `github.com/pion/webrtc/v4`: `v4.0.0 → v4.2.29` (включая транзитивные `pion/ice/v4 v4.4.9`, `pion/dtls/v3 v3.1.16`, `pion/sctp v1.12.1`, `pion/srtp/v3 v3.1.3`, `pion/datachannel v1.6.4`, `pion/mdns/v2 v2.2.2`, `pion/rtcp v1.2.20`, `pion/sdp/v3 v3.0.20`, `pion/stun/v4 v4.0.1`, `pion/turn/v5 v5.1.3`, `pion/transport/v5 v5.1.5`). Дефолтный `receiveMTU` в `pion/webrtc/v4@v4.2.29` теперь `1500` байт (ранее `1460`), `outboundMTU` — `1200`.
+  - `github.com/pion/interceptor`: `v0.1.37 → v0.1.53`, `github.com/pion/rtp`: `v1.8.9 → v1.10.6`.
+  - Импорты [qos_windows.go](file:///c:/DeskRemote/qos_windows.go) переведены с `github.com/pion/transport/v3` на `github.com/pion/transport/v5` для совместимости с `SettingEngine.SetNet`.
+  - `github.com/gorilla/websocket`: `v1.5.3 → v1.5.4-0.20240701034025-d67f41855da4` (устранена находка `GO-2026-6278` — слабый PRNG для WebSocket mask key).
+- **Аудит `govulncheck` (`v1.1.4` с `GOTOOLCHAIN=go1.25.0`)**:
+  - По `github.com/pion/*` и `github.com/gorilla/websocket` — **0 затрагивающих код уязвимостей**.
+  - Оставшиеся 38 записей относятся к стандартной библиотеке `go1.25.0` (из них 5 также привязаны к `golang.org/x/net@v0.58.0`, исправлены в `v0.60.0`); `golang.org/x/net >= v0.59.0`, `x/crypto >= v0.60.0` и `x/sys >= v0.51.0` требуют Go `>= 1.26.0`. Рекомендуется отдельным шагом обновить Go toolchain в системе и `go.mod` до `go1.26.11+` (автозагрузка `go1.26.12` в текущей среде превысила 3 мин и была отменена).
+- **Документация ([implementation_plan.md](file:///c:/DeskRemote/implementation_plan.md), [TASKS_150.md](file:///c:/DeskRemote/TASKS_150.md), [README.md](file:///c:/DeskRemote/README.md), [PROJECT_STATUS.md](file:///c:/DeskRemote/PROJECT_STATUS.md))**:
+  - Phase 1 отмечена выполненной (`v2.21.2 – v2.22.1`), в `TASKS_150.md` закрыты `TASK-135` и `TASK-143`, в `Wave 2a` ссылка `pion/stun/v3` обновлена на `pion/stun/v4`, синхронизированы разделы безопасности и актуального состояния проекта.
+
 ## [2.22.0] - 2026-12-09
 
 ### Security (Phase 1b — Двухуровневый TLS Root CA / Leaf и одноразовые ссылки Telegram)

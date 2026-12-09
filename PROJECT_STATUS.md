@@ -1,14 +1,14 @@
 # Состояние проекта DeskRemote
 
-Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.20.1**).
+Актуальная опорная заметка по состоянию репозитория на **2026-12-09** (**v2.22.1**).
 
 ## Текущая структура
 
 - `main.go` — запуск приложения, флаги CLI, жизненный цикл и горячий перезапуск туннеля.
-- `http_routes.go` — HTTP-маршруты, CSP/Origin-защита, выдача сжатых `index.html`, `webapp.css`, `webapp.js` и `/cert.crt`.
-- `config.go` и `config_api.go` — конфигурация `config.json`, генерация случайного 8-значного PIN и HTTP API настроек.
-- `auth.go` — PIN rate limiter по IP и 12-часовые сессионные токены.
-- `tls_cert.go` — самоподписанный ECDSA TLS-сертификат для локального HTTPS/WSS на порту 8443.
+- `http_routes.go` — HTTP-маршруты, CSP/Origin-защита, выдача сжатых `index.html`, `webapp.css`, `webapp.js` и `/cert.crt` (`X-DeskRemote-TLS-Model: ca-v2`).
+- `config.go`, `config_api.go` и `dpapi_windows.go` — конфигурация `config.json`, шифрование секретов (`tunnel_token`, `telegram_bot_token`, `turn_password`) через Windows DPAPI + NTFS ACL, генерация случайного 8-значного PIN и HTTP API настроек.
+- `auth.go` — per-IP и глобальный кросс-IP прогрессивный backoff PIN для внешних попыток (`localhost`/LAN исключены), 12-часовые сессионные токены и одноразовые 3-минутные `login_token`.
+- `tls_cert.go` — двухуровневый ECDSA P-256 TLS для локального HTTPS/WSS на порту 8443: 10-летний Root CA (`ca-cert.pem` + `ca-key.dpapi` под DPAPI + ACL) и 365-дневный серверный leaf (`cert.pem` / `key.pem`) с авто-ротацией через `GetCertificate`.
 - `webrtc_session.go` — WebSocket-сигналинг, ICE/TURN/GCC, DataChannel ввод и телеметрия.
 - `capture.go`, `capture_presets.go`, `encoder_detect.go`, `hevc.go`, `capture_audio.go` — захват экрана и звука (FFmpeg / NVENC / AMF / QSV / libx264, DirectShow / WASAPI), адаптивный битрейт и H.264/HEVC парсеры.
 - `wasapi_windows.go`, `input_windows.go`, `clipboard_windows.go`, `qos_windows.go` — Win32/COM-интеграция (WASAPI Loopback, `SendInput`, буфер обмена, DSCP QoS).
@@ -23,7 +23,9 @@
 ## Важные текущие правила
 
 - При первом запуске в `config.json` создаётся случайный 8-значный PIN (`PINChangeRequired` по умолчанию `false`, доступ работает сразу; сменить PIN можно флагом `-pin <6–16 цифр>` или через локальный `/api/auth/pin`).
-- Прямой LAN-доступ работает по HTTP (`8080`) и HTTPS/WSS (`8443`) с самоподписанным ECDSA-сертификатом (`/cert.crt` или `/api/tls/cert`).
+- Прямой LAN-доступ работает по HTTP (`8080`) и HTTPS/WSS (`8443`) с двухуровневым ECDSA TLS (`/cert.crt` или `/api/tls/cert` отдают Root CA PEM; при обновлении с `≤ v2.21.2` требуется однократная переустановка сертификата).
+- Секреты `tunnel_token`, `telegram_bot_token` и `turn_password` в `config.json` шифруются Windows DPAPI (`dpapi:`), доступ к `config.json`, `ca-key.dpapi` и `key.pem` ограничен NTFS ACL (`SYSTEM`, `Administrators`, текущий пользователь).
+- Telegram-бот выдаёт одноразовые 3-минутные ссылки входа во фрагменте `#login=<token>` без отправки постоянного PIN в чат; клиент сразу очищает фрагмент через `history.replaceState`.
 - Файловый API ограничен папками `Downloads`, `Desktop`, `Documents` по умолчанию. Список настраивается массивом абсолютных путей `file_access_roots` в `config.json`.
 - Сессионный токен случайный, действует 12 часов и отзывается при выходе.
 - Запросы API ограничены по размеру (128 MiB); загрузка одного файла ограничена 64 MiB. Изменяющие API-запросы проверяют `Origin`.
@@ -33,10 +35,11 @@
 
 Отчёты аудита от 9 и 13 сентября 2026 года перенесены в архив: `docs/archive/AUDIT_REPORT.md`, `docs/archive/AUDIT_REPORT_NEW.md`, `docs/archive/CODE_REVIEW_DEEP.md` и `docs/archive/audit_results.json`. Они отражают старые снимки кода и не являются подтверждением текущего состояния. Актуальный поэтапный план работ ведётся в [implementation_plan.md](implementation_plan.md) и [TASKS_150.md](TASKS_150.md).
 
-## Проверки этой итерации (v2.20.1)
+## Проверки этой итерации (v2.22.1, Phase 1 завершена)
 
-Выполнено и подтверждено после финальной правки:
+Выполнено и подтверждено:
+- `go mod verify` — `all modules verified`.
 - `go vet ./...` — 0 ошибок, код выхода `0`.
-- `go test -v -run TestCurtainLowLevelHookFilter .` — `PASS` (`0.282s`).
-- `go test -short -v .` — `PASS` (`6.435s`, все тесты пройдены, без пропусков в локальном окружении).
-- `go build -v -ldflags "-H=windowsgui -s -w" -o "$env:TEMP\deskremote_verify.exe" .` — сборка успешна, код выхода `0` (временный бинарник удалён после проверки).
+- `go test -short -count=1 .` — `PASS` (`11.169s`).
+- `go build -ldflags "-H=windowsgui -s -w" -o "$env:TEMP\deskremote_verify.exe" .` — сборка успешна, код выхода `0` (временный бинарник удалён после проверки).
+- `govulncheck@v1.1.4 ./...` (`GOTOOLCHAIN=go1.25.0`) — 0 уязвимостей в `github.com/pion/*` (`webrtc/v4 v4.2.29`) и `github.com/gorilla/websocket` (`v1.5.4-0.20240701034025-d67f41855da4`); оставшиеся 38 находок относятся к `go1.25.0` stdlib (из них 5 также привязаны к `golang.org/x/net@v0.58.0`, требуют Go `>= 1.26.0` / `1.26.11+`).
