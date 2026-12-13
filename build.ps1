@@ -48,20 +48,20 @@ if (Test-Path $localFfmpeg) {
 
 # 3. Compile DeskRemote.exe
 Write-Host ">>> [3/4] Compiling DeskRemote.exe..." -ForegroundColor Cyan
-$manifestSource = Join-Path $PSScriptRoot "DeskRemote.exe.manifest"
+$manifestSource = Join-Path $PSScriptRoot "cmd\deskremote\DeskRemote.exe.manifest"
 $rsrcExe = Join-Path $env:USERPROFILE "go\bin\rsrc.exe"
 if (-not (Test-Path $rsrcExe)) {
     $rsrcCmd = Get-Command rsrc.exe -ErrorAction SilentlyContinue
     if ($rsrcCmd) { $rsrcExe = $rsrcCmd.Source }
 }
-$resourceFile = Join-Path $PSScriptRoot "rsrc.syso"
+$resourceFile = Join-Path $PSScriptRoot "cmd\deskremote\rsrc.syso"
 try {
     if ((Test-Path $rsrcExe) -and (Test-Path $manifestSource)) {
         Write-Host ">>> Embedding manifest into rsrc.syso..." -ForegroundColor Cyan
         & $rsrcExe -manifest $manifestSource -arch amd64 -o $resourceFile
         if ($LASTEXITCODE -ne 0) { throw "rsrc failed with exit code $LASTEXITCODE" }
     }
-    go build -ldflags "-H=windowsgui -s -w" -o "$DistDir\DeskRemote.exe" .
+    go build -ldflags "-H=windowsgui -s -w" -o "$DistDir\DeskRemote.exe" ./cmd/deskremote
     if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
 } finally {
     # Keep generated resources out of the source tree and test builds.

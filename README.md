@@ -63,7 +63,7 @@
 .\build.ps1
 ```
 
-По умолчанию сборка выполняется **без UPX** (быстрее и без ложных срабатываний антивируса); при необходимости добавить сжатие используйте `.\build.ps1 -UseUpx`. Подробности о сборке, зависимостях и составе архива описаны в [BUILDING.md](BUILDING.md).
+По умолчанию сборка выполняется **без UPX** (быстрее и без ложных срабатываний антивируса); при необходимости добавить сжатие используйте `.\build.ps1 -UseUpx`. Подробности о сборке, зависимостях и составе архива описаны в [docs/BUILDING.md](docs/BUILDING.md).
 
 ### Ручная сборка:
 ```powershell
@@ -72,7 +72,7 @@ go mod download
 go mod verify
 
 # 2. Скомпилировать GUI бинарник
-go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe .
+go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe ./cmd/deskremote
 ```
 
 ---
@@ -99,4 +99,4 @@ go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe .
 
 Проект распространяется под открытой лицензией [MIT](LICENSE).
 
-Сведения о текущей структуре и настройках безопасности находятся в [PROJECT_STATUS.md](PROJECT_STATUS.md), а актуальный план развития — в [implementation_plan.md](implementation_plan.md). Устаревшие отчёты аудита от 9 и 13 сентября 2026 года перенесены в `docs/archive/` и не являются подтверждением текущего состояния.
+Сведения о текущей структуре и настройках безопасности находятся в [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md), а актуальный план развития — в [docs/implementation_plan.md](docs/implementation_plan.md). Устаревшие отчёты аудита от 9 и 13 сентября 2026 года перенесены в `docs/archive/` и не являются подтверждением текущего состояния.

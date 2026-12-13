@@ -30,4 +30,4 @@ jobs:
         run: go test -short -v -count=1 ./...
 
       - name: Build Windows GUI binary
-        run: go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe .
+        run: go build -ldflags "-H=windowsgui -s -w" -o DeskRemote.exe ./cmd/deskremote

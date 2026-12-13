@@ -79,7 +79,7 @@ func TestUICriticalDOMAndVersionSync(t *testing.T) {
 		}
 	}
 
-	versionRaw, err := os.ReadFile(filepath.Join(".", "VERSION"))
+	versionRaw, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
 	if err != nil {
 		t.Fatalf("Failed to read VERSION: %v", err)
 	}

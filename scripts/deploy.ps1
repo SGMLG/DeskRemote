@@ -24,7 +24,7 @@ if (-not $isAdmin) {
     exit
 }
 
-$SourceDir = $PSScriptRoot
+$SourceDir = Split-Path -Parent $PSScriptRoot
 $TargetDir = "C:\Program Files\DeskRemote"
 $ServiceName = "DeskRemoteService"
 
@@ -74,7 +74,7 @@ if ($Rebuild -or (-not (Test-Path $sourceExe))) {
     Write-Host ">>> [2/5] Compiling release DeskRemote.exe (-H=windowsgui -s -w)..." -ForegroundColor Cyan
     Push-Location $SourceDir
     try {
-        go build -ldflags "-H=windowsgui -s -w" -o "deskremote.exe" .
+        go build -ldflags "-H=windowsgui -s -w" -o "deskremote.exe" ./cmd/deskremote
         Write-Host ">>> Compilation successful!" -ForegroundColor Green
     } finally {
         Pop-Location

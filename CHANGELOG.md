@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2026-12-13
+
+### Changed (Repository Structure)
+- **Стандартная раскладка Go-репозитория (`cmd/deskremote/`, `docs/`, `scripts/`)**:
+  - Исходники Go (`*.go`, `*_test.go`), `DeskRemote.exe.manifest` и встроенные веб-ассеты (`index.html`, `webapp.css`, `webapp.js`, `render-worker.js`, `web/`) перенесены в `cmd/deskremote/`.
+  - Внутренние отчёты, планы и документация (`BUILDING.md`, `PROJECT_STATUS.md`, `TASKS_150.md`, `MEMORY.md`, `implementation_plan.md`, отчёты бенчмарков) перенесены в `docs/`.
+  - Вспомогательные скрипты (`deploy.ps1`, `launcher.ps1`, `open-graph-ui.*`) перенесены в `scripts/`.
+  - Обновлены пути сборки, манифеста, тестов и документации в `build.ps1`, `.github/workflows/ci.yml`, `scripts/deploy.ps1`, `cmd/deskremote/ui_smoke_test.go`, `README.md`, `docs/BUILDING.md`, `GEMINI.md` и `.gitignore`.
+
 ## [3.2.0] - 2026-12-10
 
 ### Added & Optimized (Wave 2: Zero-PLI Storm, BoundedPacer, Frame Pacer & Long GOP)
