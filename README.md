@@ -41,6 +41,16 @@
 
 ---
 
+## 🤖 Запуск за 1 минуту через ИИ-агента
+
+Если у вас установлен **Codex**, **Claude Code** или **Antigravity**, просто скопируйте этот короткий промпт — агент сам скачает, настроит и запустит ваш личный экземпляр DeskRemote по инструкции [AGENT_SETUP.md](AGENT_SETUP.md):
+
+```text
+Установи и запусти мой личный DeskRemote на этом Windows-ПК по инструкции: https://raw.githubusercontent.com/SGMLG/DeskRemote/main/AGENT_SETUP.md
+```
+
+---
+
 ## 🛠️ Сборка из исходников
 
 ### Требования:
